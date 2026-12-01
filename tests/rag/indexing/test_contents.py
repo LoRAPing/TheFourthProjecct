@@ -1,6 +1,10 @@
 import pytest
 
-from kant4.rag.indexing.contents import IndexContents, calculate_cosine_similarity
+from kant4.rag.indexing.contents import (
+    ChunkKeywordRanker,
+    IndexContents,
+    calculate_cosine_similarity,
+)
 from kant4.shared_model.errors import IngestError, RetrievalError
 from tests.rag.builders import build_chunk
 
@@ -84,3 +88,19 @@ def test_contents_reject_different_chunk_and_vector_counts() -> None:
 def test_contents_reject_vectors_with_different_dimensions() -> None:
     with pytest.raises(IngestError, match="벡터 차원"):
         IndexContents([build_chunk("doc#0"), build_chunk("doc#1")], [[1.0, 0.0], [1.0]])
+
+
+def test_chunk_keyword_ranker_orders_by_score_without_unmatched_chunks() -> None:
+    chunks = [
+        build_chunk("doc-a#0", "주식 소각 결정 주식"),
+        build_chunk("doc-b#0", "주식 보고서 매출"),
+        build_chunk("doc-c#0", "관련 없는 문장"),
+    ]
+    ranked = ChunkKeywordRanker(chunks).rank_chunks("주식 소각", 10)
+    assert [item.chunk.chunk_id for item in ranked] == ["doc-a#0", "doc-b#0"]
+    assert [item.rank for item in ranked] == [1, 2]
+    assert ranked[0].score > ranked[1].score > 0.0
+
+
+def test_chunk_keyword_ranker_returns_nothing_without_any_chunk() -> None:
+    assert ChunkKeywordRanker([]).rank_chunks("주식", 5) == []

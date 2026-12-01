@@ -30,6 +30,21 @@ def rank_scored_chunks(
     ]
 
 
+class ChunkKeywordRanker:
+    def __init__(self, chunks: Sequence[Chunk]) -> None:
+        self._chunks = list(chunks)
+        self._keyword_index = Bm25KeywordIndex(self._chunks)
+
+    def rank_chunks(self, query_text: str, limit: int) -> list[RetrievedChunk]:
+        scores = self._keyword_index.score_chunks(split_into_keywords(query_text))
+        scored_chunks = [
+            (chunk, score)
+            for chunk, score in zip(self._chunks, scores, strict=True)
+            if score > 0.0
+        ]
+        return rank_scored_chunks(scored_chunks, limit)
+
+
 class IndexContents:
     def __init__(
         self, chunks: Sequence[Chunk], vectors: Sequence[Sequence[float]]
@@ -44,7 +59,7 @@ class IndexContents:
         self._chunks = list(chunks)
         self._vectors = [list(vector) for vector in vectors]
         self._dimension = dimensions.pop() if dimensions else 0
-        self._keyword_index = Bm25KeywordIndex(self._chunks)
+        self._keyword_ranker = ChunkKeywordRanker(self._chunks)
 
     def rank_by_vector(
         self, query_vector: Sequence[float], limit: int
@@ -61,10 +76,4 @@ class IndexContents:
         return rank_scored_chunks(scored_chunks, limit)
 
     def rank_by_keywords(self, query_text: str, limit: int) -> list[RetrievedChunk]:
-        scores = self._keyword_index.score_chunks(split_into_keywords(query_text))
-        scored_chunks = [
-            (chunk, score)
-            for chunk, score in zip(self._chunks, scores, strict=True)
-            if score > 0.0
-        ]
-        return rank_scored_chunks(scored_chunks, limit)
+        return self._keyword_ranker.rank_chunks(query_text, limit)

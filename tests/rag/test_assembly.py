@@ -13,7 +13,7 @@ from kant4.rag.assembly import (
     create_indexer,
     create_retriever,
 )
-from kant4.rag.indexing import JsonFileIndexStore
+from kant4.rag.indexing import JsonFileIndexStore, QdrantIndexStore
 from kant4.rag.prompting import AnswerPromptTemplate
 from kant4.shared_model.errors import IndexNotReadyError, InvalidInputError
 from kant4.shared_model.interfaces import AnswerService, Indexer, Retriever
@@ -29,6 +29,8 @@ from kant4.util import (
     ContextSettings,
     EmbeddingSettings,
     GenerationSettings,
+    IndexSettings,
+    IndexStoreKind,
     ModelEndpointSettings,
     RerankSettings,
     RetrievalModeSetting,
@@ -86,6 +88,31 @@ def build_settings_with_embedding(
 
 def test_create_index_store_returns_file_store() -> None:
     assert isinstance(create_index_store(Settings()), JsonFileIndexStore)
+
+
+def test_create_index_store_returns_file_store_when_json_is_chosen_explicitly() -> None:
+    settings = Settings(index=IndexSettings(store=IndexStoreKind.JSON))
+    assert isinstance(create_index_store(settings), JsonFileIndexStore)
+
+
+def test_create_index_store_ignores_qdrant_address_for_json_store() -> None:
+    settings = Settings(index=IndexSettings(qdrant_url="http://qdrant.invalid:6333"))
+    assert isinstance(create_index_store(settings), JsonFileIndexStore)
+
+
+def test_create_index_store_returns_qdrant_store_without_connecting() -> None:
+    settings = Settings(
+        index=IndexSettings(
+            store=IndexStoreKind.QDRANT, qdrant_url="http://qdrant.invalid:6333"
+        )
+    )
+    assert isinstance(create_index_store(settings), QdrantIndexStore)
+
+
+def test_create_index_store_requires_qdrant_address_for_qdrant_store() -> None:
+    settings = Settings(index=IndexSettings(store=IndexStoreKind.QDRANT))
+    with pytest.raises(InvalidInputError, match="QDRANT_URL"):
+        create_index_store(settings)
 
 
 def test_create_indexer_builds_index_file_in_the_configured_folder(

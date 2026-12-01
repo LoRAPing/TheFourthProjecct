@@ -6,7 +6,13 @@ import pytest
 from kant4.rag.indexing import IndexStore, InMemoryIndexStore, JsonFileIndexStore
 from kant4.shared_model.errors import IndexNotReadyError, IngestError
 from kant4.shared_model.types import IndexManifest
-from tests.rag.builders import FIXTURE_INDEX_NAME, STORE_CHUNKS, STORE_VECTORS
+from tests.rag.builders import (
+    FIXTURE_INDEX_NAME,
+    STORE_CHUNKS,
+    STORE_VECTORS,
+    build_chunk,
+)
+from tests.rag.indexing.qdrant_builders import build_memory_qdrant_store
 from tests.shared_model.factories import build_index_manifest
 
 StoreFactory = Callable[[Path], IndexStore]
@@ -23,7 +29,14 @@ def create_json_store(directory: Path) -> IndexStore:
     return JsonFileIndexStore(directory)
 
 
-@pytest.fixture(params=[create_memory_store, create_json_store], ids=["memory", "json"])
+def create_qdrant_store(directory: Path) -> IndexStore:
+    return build_memory_qdrant_store()
+
+
+@pytest.fixture(
+    params=[create_memory_store, create_json_store, create_qdrant_store],
+    ids=["memory", "json", "qdrant"],
+)
 def store(request: pytest.FixtureRequest, tmp_path: Path) -> IndexStore:
     create_store: StoreFactory = request.param
     return create_store(tmp_path / "index")
@@ -88,6 +101,32 @@ def test_search_by_vector_returns_nearest_chunk_first(store: IndexStore) -> None
     ranked = store.search_by_vector(FIXTURE_INDEX_NAME, [0.1, 0.9], 10)
     assert [item.chunk.chunk_id for item in ranked] == ["doc-b#0", "doc-a#0"]
     assert [item.rank for item in ranked] == [1, 2]
+
+
+def test_search_by_vector_breaks_score_ties_by_chunk_id(store: IndexStore) -> None:
+    chunks = [build_chunk(f"doc-{name}#0", f"본문 {name}") for name in "cab"]
+    store.write_chunks(FIXTURE_INDEX_NAME, chunks, [[1.0, 0.0]] * len(chunks))
+    ranked = store.search_by_vector(FIXTURE_INDEX_NAME, [1.0, 0.0], 10)
+    assert [item.chunk.chunk_id for item in ranked] == ["doc-a#0", "doc-b#0", "doc-c#0"]
+    assert [item.rank for item in ranked] == [1, 2, 3]
+
+
+def test_search_by_keywords_breaks_score_ties_by_chunk_id(store: IndexStore) -> None:
+    chunks = [build_chunk(f"doc-{name}#0", "주식 소각") for name in "cab"]
+    store.write_chunks(FIXTURE_INDEX_NAME, chunks, [[1.0, 0.0]] * len(chunks))
+    ranked = store.search_by_keywords(FIXTURE_INDEX_NAME, "소각", 10)
+    assert [item.chunk.chunk_id for item in ranked] == ["doc-a#0", "doc-b#0", "doc-c#0"]
+
+
+def test_write_chunks_again_replaces_previous_keyword_matches(
+    store: IndexStore,
+) -> None:
+    store.write_chunks(FIXTURE_INDEX_NAME, CHUNKS, VECTORS)
+    assert store.search_by_keywords(FIXTURE_INDEX_NAME, "소각", 10)
+    store.write_chunks(FIXTURE_INDEX_NAME, CHUNKS[1:], VECTORS[1:])
+    assert store.search_by_keywords(FIXTURE_INDEX_NAME, "소각", 10) == []
+    ranked = store.search_by_keywords(FIXTURE_INDEX_NAME, "보고서", 10)
+    assert [item.chunk.chunk_id for item in ranked] == ["doc-b#0"]
 
 
 def test_search_by_keywords_returns_chunks_with_matching_words(

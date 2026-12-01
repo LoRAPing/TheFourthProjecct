@@ -17,7 +17,12 @@ from kant4.model_client.transports import (
 from kant4.observability import create_trace_recorder
 from kant4.rag.answering import AnswerDefaults, RagAnswerService
 from kant4.rag.context import ContextAssembler, TokenBudget
-from kant4.rag.indexing import IndexStore, JsonFileIndexStore, RagIndexer
+from kant4.rag.indexing import (
+    IndexStore,
+    JsonFileIndexStore,
+    RagIndexer,
+    create_qdrant_index_store,
+)
 from kant4.rag.prompting import extract_source_ids
 from kant4.rag.retrieval import (
     Bm25Searcher,
@@ -26,7 +31,7 @@ from kant4.rag.retrieval import (
     ModeRetriever,
     RerankStep,
 )
-from kant4.shared_model.errors import IndexNotReadyError
+from kant4.shared_model.errors import IndexNotReadyError, InvalidInputError
 from kant4.shared_model.interfaces import (
     AnswerService,
     Generator,
@@ -34,14 +39,32 @@ from kant4.shared_model.interfaces import (
     Retriever,
 )
 from kant4.shared_model.types import GenConfig, IndexManifest, ModelRole, RetrievalMode
-from kant4.util import ContextSettings, Settings, TransportKind
+from kant4.util import (
+    ContextSettings,
+    IndexSettings,
+    IndexStoreKind,
+    Settings,
+    TransportKind,
+)
 
 FAKE_ANSWER_TEXT = "[가짜 답변] 첫 번째 자료를 근거로 답합니다."
 FAKE_ABSTAIN_TEXT = "[가짜 답변] 근거로 삼을 자료가 없습니다."
 FAKE_REASON_TEXT = "가짜 생성 규칙이 첫 번째 출처를 인용했다"
 
 
+def create_qdrant_store_from_settings(settings: IndexSettings) -> IndexStore:
+    if settings.qdrant_url is None:
+        raise InvalidInputError(
+            "INDEX_STORE=qdrant 인데 QDRANT_URL 이 없다. 환경변수 QDRANT_URL 을 채운다"
+        )
+    return create_qdrant_index_store(
+        settings.qdrant_url, settings.qdrant_timeout_seconds
+    )
+
+
 def create_index_store(settings: Settings) -> IndexStore:
+    if settings.index.store is IndexStoreKind.QDRANT:
+        return create_qdrant_store_from_settings(settings.index)
     return JsonFileIndexStore(settings.index.directory)
 
 
