@@ -14,11 +14,13 @@ dependencies = [
     "psycopg[binary,pool]>=3.3.9",
     "pydantic>=2.11",
     "qdrant-client>=1.20.0",
+    "redis>=8.2.0",
     "uvicorn>=0.34",
 ]
 
 [dependency-groups]
 dev = [
+    "fakeredis>=2.41.0",
     "httpx>=0.28,<0.29",
     "mypy>=1.15",
     "pyright>=1.1.400",
@@ -67,6 +69,17 @@ warn_required_dynamic_aliases = true
 typeCheckingMode = "strict"
 include = ["src", "tests"]
 pythonVersion = "3.12"
+
+[[tool.pyright.executionEnvironments]]
+root = "src/kant4/rag/cache"
+reportUnknownMemberType = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "src/kant4/rag/session"
+reportUnknownMemberType = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "."
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
