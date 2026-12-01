@@ -10,6 +10,7 @@ from kant4.app.api.routers.user_query import build_query_json_response
 from kant4.app.request_context import RequestContextFactory
 from kant4.model_client.transports import ChatTransport, FakeChatTransport
 from kant4.observability import NoopTraceRecorder
+from kant4.rag.session import NoSessionStore
 from kant4.shared_model.types import (
     AnswerStatus,
     ErrorCode,
@@ -44,7 +45,9 @@ USER_QUERY_PATH = "/userquery"
 def build_stub_client(response: QueryResponse) -> ApiTestClient:
     readiness = build_ready_readiness(StubAnswerService(response))
     return ApiTestClient(
-        assemble_api_app(readiness, RequestContextFactory(NoopTraceRecorder()))
+        assemble_api_app(
+            readiness, RequestContextFactory(NoopTraceRecorder()), NoSessionStore()
+        )
     )
 
 
@@ -160,7 +163,9 @@ def test_post_user_query_rejects_invalid_body_with_422_without_calling_the_servi
     service = StubAnswerService(build_stub_response(AnswerStatus.ANSWERED))
     client = ApiTestClient(
         assemble_api_app(
-            build_ready_readiness(service), RequestContextFactory(NoopTraceRecorder())
+            build_ready_readiness(service),
+            RequestContextFactory(NoopTraceRecorder()),
+            NoSessionStore(),
         )
     )
     http_response = client.post(USER_QUERY_PATH, request_body)
@@ -263,6 +268,7 @@ def test_post_user_query_fills_meta_trace_id_and_records_the_whole_trace() -> No
         assemble_api_app(
             build_ready_readiness(harness.service),
             RequestContextFactory(harness.recorder),
+            NoSessionStore(),
         )
     )
     http_response = client.post(USER_QUERY_PATH, {"question": SAMPLE_QUESTION})
@@ -285,6 +291,7 @@ def test_post_user_query_proceeds_when_the_trace_cannot_be_opened() -> None:
         assemble_api_app(
             build_ready_readiness(harness.service),
             RequestContextFactory(NoopTraceRecorder()),
+            NoSessionStore(),
         )
     )
     http_response = client.post(USER_QUERY_PATH, {"question": SAMPLE_QUESTION})

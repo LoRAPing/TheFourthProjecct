@@ -7,6 +7,8 @@ from kant4.app.api.routers.user_query import build_user_query_router
 from kant4.app.api.user_query_handler import UserQueryHandler
 from kant4.app.request_context import RequestContextFactory
 from kant4.observability import create_trace_recorder
+from kant4.rag.assembly import create_session_service
+from kant4.shared_model.interfaces import SessionService
 from kant4.shared_model.version import CONTRACT_VERSION
 from kant4.util import Settings, configure_logging, load_settings
 
@@ -14,14 +16,16 @@ API_TITLE = "KANT 4 RAG API"
 
 
 def assemble_api_app(
-    readiness: ServiceReadiness, context_factory: RequestContextFactory
+    readiness: ServiceReadiness,
+    context_factory: RequestContextFactory,
+    session_service: SessionService,
 ) -> FastAPI:
     app = FastAPI(title=API_TITLE, version=CONTRACT_VERSION)
     app.include_router(build_health_router(readiness))
     app.include_router(
         build_user_query_router(UserQueryHandler(readiness, context_factory))
     )
-    app.include_router(build_session_router())
+    app.include_router(build_session_router(session_service))
     return app
 
 
@@ -31,4 +35,5 @@ def create_api_app(settings: Settings | None = None) -> FastAPI:
     return assemble_api_app(
         inspect_service_readiness(resolved_settings),
         RequestContextFactory(create_trace_recorder(resolved_settings)),
+        create_session_service(resolved_settings),
     )

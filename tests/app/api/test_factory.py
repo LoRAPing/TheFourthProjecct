@@ -8,6 +8,7 @@ from kant4.app.api.factory import API_TITLE, assemble_api_app, create_api_app
 from kant4.app.cli import run_build_index_command
 from kant4.app.request_context import RequestContextFactory
 from kant4.observability import NoopTraceRecorder
+from kant4.rag.session import NoSessionStore
 from kant4.shared_model.errors import InvalidInputError
 from kant4.shared_model.types import AnswerStatus, HealthResponse, RetrievalMode
 from kant4.shared_model.version import CONTRACT_VERSION
@@ -45,7 +46,9 @@ def test_assemble_api_app_exposes_the_three_contract_paths() -> None:
     readiness = build_ready_readiness(
         StubAnswerService(build_stub_response(AnswerStatus.ABSTAINED))
     )
-    app = assemble_api_app(readiness, RequestContextFactory(NoopTraceRecorder()))
+    app = assemble_api_app(
+        readiness, RequestContextFactory(NoopTraceRecorder()), NoSessionStore()
+    )
     assert set(app.openapi()["paths"]) == EXPECTED_PATHS
     assert app.title == API_TITLE
     assert app.version == CONTRACT_VERSION

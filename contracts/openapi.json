@@ -502,7 +502,7 @@
   },
   "info": {
     "title": "KANT 4 RAG API",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -581,9 +581,19 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "internal (세션 이력 저장소 조회 실패)"
           }
         },
-        "summary": "세션 이력을 조회한다 (아직 구현되지 않아 항상 404)"
+        "summary": "세션 이력을 조회한다"
       }
     },
     "/userquery": {

@@ -15,6 +15,7 @@ EXPORT_SCRIPT_PATH = REPOSITORY_ROOT / "scripts" / "export_openapi.py"
 EXPORT_COMMAND = "uv run python scripts/export_openapi.py"
 CONTRACT_ENDPOINT_COUNT = 3
 EXPECTED_QUERY_RESPONSE_CODES = {"200", "400", "422", "500", "502", "503", "504"}
+EXPECTED_SESSION_RESPONSE_CODES = {"200", "404", "422", "503"}
 
 
 def assert_openapi_file_matches_the_code(path: Path) -> None:
@@ -87,15 +88,26 @@ def test_openapi_document_describes_userquery_responses() -> None:
     assert set(post_operation["responses"]) == EXPECTED_QUERY_RESPONSE_CODES
 
 
-def test_openapi_document_keeps_session_info_as_the_200_schema_of_the_stub() -> None:
+def test_openapi_document_describes_session_responses() -> None:
     document = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
     responses = document["paths"]["/session/{session_id}"]["get"]["responses"]
+    assert set(responses) == EXPECTED_SESSION_RESPONSE_CODES
     assert responses["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/SessionInfo"
     }
     assert responses["404"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/ApiError"
     }
+    assert responses["503"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/ApiError"
+    }
+
+
+def test_openapi_document_no_longer_calls_the_session_endpoint_a_stub() -> None:
+    document = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+    summary = document["paths"]["/session/{session_id}"]["get"]["summary"]
+    assert "항상 404" not in summary
+    assert "구현되지 않아" not in summary
 
 
 def test_openapi_document_gives_every_endpoint_a_summary() -> None:

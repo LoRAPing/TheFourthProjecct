@@ -5,6 +5,7 @@ from kant4.app.api.readiness import ServiceReadiness
 from kant4.app.api.routers.health import build_health_response
 from kant4.app.request_context import RequestContextFactory
 from kant4.observability import NoopTraceRecorder
+from kant4.rag.session import NoSessionStore
 from kant4.shared_model.types import AnswerStatus, HealthResponse, RetrievalMode
 from tests.app.api.client import ApiTestClient
 from tests.app.builders import (
@@ -17,7 +18,9 @@ from tests.model_client.builders import build_embedder
 
 def build_client(readiness: ServiceReadiness) -> ApiTestClient:
     return ApiTestClient(
-        assemble_api_app(readiness, RequestContextFactory(NoopTraceRecorder()))
+        assemble_api_app(
+            readiness, RequestContextFactory(NoopTraceRecorder()), NoSessionStore()
+        )
     )
 
 

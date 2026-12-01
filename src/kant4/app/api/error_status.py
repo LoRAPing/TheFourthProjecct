@@ -3,6 +3,7 @@ from kant4.shared_model.types import AnswerStatus, ErrorCode, QueryResponse
 HTTP_OK = 200
 HTTP_SESSION_NOT_FOUND = 404
 HTTP_INTERNAL_SERVER_ERROR = 500
+HTTP_SESSION_READ_FAILED = 503
 
 ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.INVALID_INPUT: 400,
