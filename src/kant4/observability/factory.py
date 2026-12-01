@@ -1,5 +1,4 @@
 import logging
-import threading
 
 from kant4.observability.errors import (
     LangfuseClientInitializationError,
@@ -8,7 +7,7 @@ from kant4.observability.errors import (
 from kant4.observability.langfuse_recorder import LangfuseTraceRecorder
 from kant4.observability.noop import NoopTraceRecorder
 from kant4.shared_model.interfaces import TraceRecorder
-from kant4.util import ObservabilitySettings, Settings
+from kant4.util import InstanceCache, ObservabilitySettings, Settings
 from kant4.util.secret_masking import collect_secret_values
 
 CREATE_CLIENT_ACTION = "create_langfuse_client"
@@ -16,30 +15,9 @@ CREATE_CLIENT_ACTION = "create_langfuse_client"
 logger = logging.getLogger(__name__)
 
 
-class TraceRecorderCache:
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._recorders: dict[ObservabilitySettings, TraceRecorder] = {}
-
-    def find_or_build_recorder(self, settings: Settings) -> TraceRecorder:
-        with self._lock:
-            cached_recorder = self._recorders.get(settings.observability)
-            if cached_recorder is not None:
-                return cached_recorder
-            try:
-                recorder = build_langfuse_trace_recorder(settings)
-            except LangfuseClientInitializationError as error:
-                log_client_initialization_failure(error)
-                return NoopTraceRecorder()
-            self._recorders[settings.observability] = recorder
-            return recorder
-
-    def clear_recorders(self) -> None:
-        with self._lock:
-            self._recorders.clear()
-
-
-TRACE_RECORDER_CACHE = TraceRecorderCache()
+TRACE_RECORDER_CACHE: InstanceCache[ObservabilitySettings, TraceRecorder] = (
+    InstanceCache()
+)
 
 
 def build_langfuse_trace_recorder(settings: Settings) -> LangfuseTraceRecorder:
@@ -64,8 +42,14 @@ def log_client_initialization_failure(error: LangfuseClientInitializationError) 
 def create_trace_recorder(settings: Settings) -> TraceRecorder:
     if not settings.observability.enabled:
         return NoopTraceRecorder()
-    return TRACE_RECORDER_CACHE.find_or_build_recorder(settings)
+    try:
+        return TRACE_RECORDER_CACHE.find_or_build_instance(
+            settings.observability, lambda: build_langfuse_trace_recorder(settings)
+        )
+    except LangfuseClientInitializationError as error:
+        log_client_initialization_failure(error)
+        return NoopTraceRecorder()
 
 
 def clear_trace_recorder_cache() -> None:
-    TRACE_RECORDER_CACHE.clear_recorders()
+    TRACE_RECORDER_CACHE.clear_instances()
