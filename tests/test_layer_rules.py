@@ -28,15 +28,29 @@ ALLOWED_RAG_SLOT_IMPORTS: dict[str, frozenset[str]] = {
     "retrieval": frozenset({"indexing"}),
     "context": frozenset(),
     "prompting": frozenset(),
-    "answering": frozenset({"retrieval", "context", "prompting"}),
+    "session": frozenset(),
+    "cache": frozenset(),
+    "answering": frozenset({"retrieval", "context", "prompting", "session", "cache"}),
     "assembly": frozenset(
-        {"indexing", "retrieval", "context", "prompting", "answering"}
+        {
+            "indexing",
+            "retrieval",
+            "context",
+            "prompting",
+            "answering",
+            "session",
+            "cache",
+        }
     ),
 }
 
-EXTERNAL_PACKAGE_OWNER_PREFIXES: dict[str, tuple[str, ...]] = {
-    "langfuse": ("observability",),
-    "fastapi": ("app", "api"),
+EXTERNAL_PACKAGE_OWNER_PREFIXES: dict[str, tuple[tuple[str, ...], ...]] = {
+    "langfuse": (("observability",),),
+    "fastapi": (("app", "api"),),
+    "qdrant_client": (("rag", "indexing"),),
+    "psycopg": (("rag", "session"),),
+    "psycopg_pool": (("rag", "session"),),
+    "redis": (("rag", "session"), ("rag", "cache")),
 }
 
 
@@ -173,10 +187,13 @@ def check_rag_slot_rule_violated(
 def check_external_rule_violated(
     source_parts: tuple[str, ...], target_module: str
 ) -> bool:
-    owner_prefix = EXTERNAL_PACKAGE_OWNER_PREFIXES.get(target_module.split(".")[0])
-    if owner_prefix is None:
+    owner_prefixes = EXTERNAL_PACKAGE_OWNER_PREFIXES.get(target_module.split(".")[0])
+    if owner_prefixes is None:
         return False
-    return source_parts[: len(owner_prefix)] != owner_prefix
+    return not any(
+        source_parts[: len(owner_prefix)] == owner_prefix
+        for owner_prefix in owner_prefixes
+    )
 
 
 def check_layer_rule_violated(edge: ImportEdge) -> bool:
@@ -235,6 +252,8 @@ SKELETON_PACKAGES = (
     "rag/context",
     "rag/prompting",
     "rag/answering",
+    "rag/session",
+    "rag/cache",
     "model_client",
     "model_client/embedding",
     "observability",
@@ -468,6 +487,66 @@ FORBIDDEN_RAG_SLOT_CASES = [
         "kant4.rag.indexing.store → kant4.rag.assembly",
         id="indexing-to-assembly-relative",
     ),
+    pytest.param(
+        "rag/session/store.py",
+        "from kant4.rag.answering import flow",
+        "kant4.rag.session.store → kant4.rag.answering",
+        id="session-to-answering",
+    ),
+    pytest.param(
+        "rag/cache/store.py",
+        "from kant4.rag.answering import flow",
+        "kant4.rag.cache.store → kant4.rag.answering",
+        id="cache-to-answering",
+    ),
+    pytest.param(
+        "rag/session/store.py",
+        "from kant4.rag.cache import store",
+        "kant4.rag.session.store → kant4.rag.cache",
+        id="session-to-cache",
+    ),
+    pytest.param(
+        "rag/cache/store.py",
+        "from kant4.rag.session import store",
+        "kant4.rag.cache.store → kant4.rag.session",
+        id="cache-to-session",
+    ),
+    pytest.param(
+        "rag/retrieval/search.py",
+        "from kant4.rag.session import store",
+        "kant4.rag.retrieval.search → kant4.rag.session",
+        id="retrieval-to-session",
+    ),
+    pytest.param(
+        "rag/context/budget.py",
+        "from kant4.rag.cache import store",
+        "kant4.rag.context.budget → kant4.rag.cache",
+        id="context-to-cache",
+    ),
+    pytest.param(
+        "rag/indexing/store.py",
+        "from kant4.rag.session import store",
+        "kant4.rag.indexing.store → kant4.rag.session",
+        id="indexing-to-session",
+    ),
+    pytest.param(
+        "rag/prompting/templates.py",
+        "import kant4.rag.cache",
+        "kant4.rag.prompting.templates → kant4.rag.cache",
+        id="prompting-to-cache",
+    ),
+    pytest.param(
+        "rag/session/store.py",
+        "from ..indexing import store",
+        "kant4.rag.session.store → kant4.rag.indexing",
+        id="session-to-indexing-relative",
+    ),
+    pytest.param(
+        "rag/cache/store.py",
+        "from kant4.rag import assembly",
+        "kant4.rag.cache.store → kant4.rag.assembly",
+        id="cache-to-assembly",
+    ),
 ]
 
 FORBIDDEN_EXTERNAL_CASES = [
@@ -500,6 +579,72 @@ FORBIDDEN_EXTERNAL_CASES = [
         "import fastapi.routing",
         "kant4.rag.retrieval.search → fastapi.routing",
         id="fastapi-submodule-in-rag",
+    ),
+    pytest.param(
+        "rag/retrieval/search.py",
+        "from qdrant_client import QdrantClient",
+        "kant4.rag.retrieval.search → qdrant_client",
+        id="qdrant_client-in-rag-retrieval",
+    ),
+    pytest.param(
+        "rag/assembly.py",
+        "import qdrant_client",
+        "kant4.rag.assembly → qdrant_client",
+        id="qdrant_client-in-rag-assembly",
+    ),
+    pytest.param(
+        "rag/cache/store.py",
+        "import psycopg",
+        "kant4.rag.cache.store → psycopg",
+        id="psycopg-in-rag-cache",
+    ),
+    pytest.param(
+        "app/api/routes.py",
+        "import psycopg",
+        "kant4.app.api.routes → psycopg",
+        id="psycopg-in-app-api",
+    ),
+    pytest.param(
+        "rag/cache/store.py",
+        "from psycopg_pool import ConnectionPool",
+        "kant4.rag.cache.store → psycopg_pool",
+        id="psycopg_pool-in-rag-cache",
+    ),
+    pytest.param(
+        "rag/answering/service.py",
+        "import redis",
+        "kant4.rag.answering.service → redis",
+        id="redis-in-rag-answering",
+    ),
+    pytest.param(
+        "rag/indexing/store.py",
+        "import redis.asyncio",
+        "kant4.rag.indexing.store → redis.asyncio",
+        id="redis-submodule-in-rag-indexing",
+    ),
+    pytest.param(
+        "rag/indexing/store.py",
+        "from redis.asyncio import Redis",
+        "kant4.rag.indexing.store → redis.asyncio",
+        id="redis-from-submodule-in-rag-indexing",
+    ),
+    pytest.param(
+        "rag/indexing_extra/store.py",
+        "import qdrant_client",
+        "kant4.rag.indexing_extra.store → qdrant_client",
+        id="qdrant_client-in-rag-indexing-lookalike",
+    ),
+    pytest.param(
+        "rag/cache_extra/store.py",
+        "import redis",
+        "kant4.rag.cache_extra.store → redis",
+        id="redis-in-rag-cache-lookalike",
+    ),
+    pytest.param(
+        "app/apix/routes.py",
+        "import fastapi",
+        "kant4.app.apix.routes → fastapi",
+        id="fastapi-in-app-apix-lookalike",
     ),
 ]
 
@@ -570,6 +715,51 @@ ALLOWED_IMPORT_CASES = [
         "import os\nfrom pydantic import BaseModel\n"
         "from kant4.shared_model.types import index\n",
         id="shared_model-self-and-external",
+    ),
+    pytest.param(
+        "rag/answering/service.py",
+        "from kant4.rag.session import store",
+        id="answering-to-session",
+    ),
+    pytest.param(
+        "rag/answering/service.py",
+        "from kant4.rag.cache import store",
+        id="answering-to-cache",
+    ),
+    pytest.param(
+        "rag/assembly.py",
+        "from kant4.rag.session import store",
+        id="assembly-to-session",
+    ),
+    pytest.param(
+        "rag/assembly.py",
+        "from kant4.rag.cache import store",
+        id="assembly-to-cache",
+    ),
+    pytest.param(
+        "rag/indexing/store.py",
+        "import qdrant_client\nfrom qdrant_client.models import PointStruct\n",
+        id="qdrant_client-in-rag-indexing",
+    ),
+    pytest.param(
+        "rag/session/store.py",
+        "import psycopg\nfrom psycopg_pool import ConnectionPool\n",
+        id="psycopg-in-rag-session",
+    ),
+    pytest.param(
+        "rag/session/cache.py",
+        "import redis\n",
+        id="redis-in-rag-session",
+    ),
+    pytest.param(
+        "rag/cache/store.py",
+        "import redis\nfrom redis.asyncio import Redis\n",
+        id="redis-in-rag-cache",
+    ),
+    pytest.param(
+        "rag/answering/service.py",
+        "import redis_om\nimport psycopg2\nimport qdrant_client_extra\n",
+        id="similar-named-packages-in-rag-answering",
     ),
 ]
 
