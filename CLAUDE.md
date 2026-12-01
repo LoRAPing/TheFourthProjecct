@@ -25,4 +25,14 @@ KANT 4번째 팀프로젝트. Qwen3-14B를 SFT(LoRA/QLoRA)로 학습하고, 학�
 
 ## 검사 명령
 
-코드와 `pyproject.toml` 이 생기면 여기에 확정한다. 지금 기준은 `coding-guide` 스킬의 「검사」 절.
+파이썬 코드는 ruff · pyright · mypy · pytest 로 검사하고, 설정은 루트 `pyproject.toml` 한 곳에 둔다. 줄 길이는 ruff 설정을 따른다.
+
+```bash
+uv run ruff check src tests
+uv run ruff format --check src tests
+uv run pyright
+uv run mypy src tests
+uv run pytest -q tests/<바뀐 폴더>
+```
+
+`demo/` 는 Node 프로젝트라 이 검사 대상이 아니고 `npm run lint` · `typecheck` · `build` 를 쓴다.

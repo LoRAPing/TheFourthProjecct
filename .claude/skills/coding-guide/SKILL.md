@@ -29,6 +29,8 @@ description: 이 저장소의 코드 작성 규칙([필수]/[권장])과 리뷰 
 - [필수] `from x import *` 를 쓰지 않는다.
 - [필수] 함수가 50줄을 넘으면 무조건 나눈다.
 - [필수] 변수명도 구체적으로 풀어쓴다.
+- [필수] 줄 길이와 포맷은 ruff 설정을 따른다. 별도 길이 규칙을 두지 않는다.
+- [필수] `type: ignore` · `pyright: ignore` 같은 줄 주석을 쓰지 않는다(1장의 주석 금지). 외부 라이브러리 경계는 `pyproject.toml` 의 모듈별 설정으로 처리한다.
 - [권장] 매직 넘버(검색 개수 `k`, 토큰 길이 등)는 이름 있는 상수나 설정으로 뺀다.
 
 ## 3. 구조와 import
@@ -78,15 +80,18 @@ description: 이 저장소의 코드 작성 규칙([필수]/[권장])과 리뷰 
 
 ## 10. 검사
 
-`pyproject.toml` 이 생기면 아래 명령을 기준으로 하고, CLAUDE.md 에 확정한다.
+아래 명령이 기준이고 CLAUDE.md 의 「검사 명령」과 같다. 설정은 `pyproject.toml` 에 있다.
 
 ```bash
 uv run ruff check src tests
 uv run ruff format --check src tests
+uv run pyright
+uv run mypy src tests
 uv run pytest -q tests/<바뀐 폴더>
 ```
 
-- [필수] 코드를 바꾸면 위 검사를 통과시킨다. 도구가 아직 없으면 리포트에 "검사 도구 없음"이라고 적는다.
+- [필수] 코드를 바꾸면 위 검사를 모두 통과시킨다. 도구가 아직 없으면 리포트에 "검사 도구 없음"이라고 적는다.
+- 도구가 잡지 못하는 규칙(주석 금지, 함수 이름의 동사와 목적어, 외부 호출 타임아웃, 함수 줄 수)은 리뷰가 확인한다.
 
 ## 11. 리뷰 체크리스트 (`code-reviewer` 용)
 
