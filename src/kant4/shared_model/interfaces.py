@@ -17,6 +17,7 @@ from kant4.shared_model.types import (
     RetrievalMode,
     RetrievalRequest,
     RetrievalResult,
+    SessionInfo,
 )
 
 ProgressCallback = Callable[[IndexProgress], None]
@@ -100,6 +101,11 @@ class AnswerService(Protocol):
     async def answer_question(
         self, request: QueryRequest, ctx: RequestContext
     ) -> QAResult: ...
+
+
+@runtime_checkable
+class SessionService(Protocol):
+    async def get_session(self, session_id: str, limit: int) -> SessionInfo | None: ...
 
 
 @runtime_checkable

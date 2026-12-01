@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
 import pytest
 
@@ -11,6 +12,7 @@ from kant4.shared_model.interfaces import (
     ProgressCallback,
     Reranker,
     Retriever,
+    SessionService,
     TraceRecorder,
 )
 from kant4.shared_model.types import (
@@ -29,6 +31,7 @@ from kant4.shared_model.types import (
     RetrievalMode,
     RetrievalRequest,
     RetrievalResult,
+    SessionInfo,
 )
 from tests.shared_model.factories import (
     build_gen_config,
@@ -44,6 +47,9 @@ from tests.shared_model.factories import (
 
 EMBEDDING_DIMENSION = 4
 MAXIMUM_INPUT_TOKENS = 128
+SESSION_ID = "session-0001"
+SESSION_TIME = datetime(2026, 12, 1, tzinfo=UTC)
+SESSION_PAGE_LIMIT = 20
 
 
 class FakeEmbedder:
@@ -140,6 +146,18 @@ class FakeAnswerService:
         return build_qa_result()
 
 
+class FakeSessionService:
+    async def get_session(self, session_id: str, limit: int) -> SessionInfo | None:
+        if session_id != SESSION_ID:
+            return None
+        return SessionInfo(
+            session_id=session_id,
+            created_at=SESSION_TIME,
+            last_active_at=SESSION_TIME,
+            turn_count=0,
+        )
+
+
 class FakeTraceRecorder:
     def open_request_trace(self, request_id: str, question: str) -> str | None:
         return None
@@ -184,6 +202,7 @@ PROTOCOL_CASES = [
     pytest.param(Indexer, FakeIndexer, id="indexer"),
     pytest.param(Retriever, FakeRetriever, id="retriever"),
     pytest.param(AnswerService, FakeAnswerService, id="answer_service"),
+    pytest.param(SessionService, FakeSessionService, id="session_service"),
     pytest.param(TraceRecorder, FakeTraceRecorder, id="trace_recorder"),
 ]
 
@@ -247,6 +266,18 @@ async def test_answer_service_returns_qa_result() -> None:
         QueryRequest(question="질문"), RequestContext(request_id="request-1")
     )
     assert result.response.request_id == "request-1"
+
+
+async def test_session_service_returns_session_info_for_a_known_session() -> None:
+    service: SessionService = FakeSessionService()
+    session_info = await service.get_session(SESSION_ID, SESSION_PAGE_LIMIT)
+    assert session_info is not None
+    assert session_info.session_id == SESSION_ID
+
+
+async def test_session_service_returns_none_for_a_session_never_written() -> None:
+    service: SessionService = FakeSessionService()
+    assert await service.get_session("session-0002", SESSION_PAGE_LIMIT) is None
 
 
 def test_trace_recorder_accepts_missing_trace_id() -> None:
