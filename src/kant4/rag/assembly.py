@@ -1,0 +1,133 @@
+import json
+
+from kant4.model_client.factory import (
+    build_model_ref,
+    create_embedder,
+    create_generator,
+    create_reranker,
+    select_generation_settings,
+)
+from kant4.model_client.generation import TransportBackedGenerator
+from kant4.model_client.transports import (
+    ChatReply,
+    ChatRequest,
+    FakeChatTransport,
+    count_whitespace_tokens,
+)
+from kant4.observability import create_trace_recorder
+from kant4.rag.answering import AnswerDefaults, RagAnswerService
+from kant4.rag.context import ContextAssembler, TokenBudget
+from kant4.rag.indexing import IndexStore, JsonFileIndexStore, RagIndexer
+from kant4.rag.prompting import extract_source_ids
+from kant4.rag.retrieval import (
+    Bm25Searcher,
+    DenseSearcher,
+    HybridSearcher,
+    ModeRetriever,
+    RerankStep,
+)
+from kant4.shared_model.errors import IndexNotReadyError
+from kant4.shared_model.interfaces import (
+    AnswerService,
+    Generator,
+    Indexer,
+    Retriever,
+)
+from kant4.shared_model.types import GenConfig, IndexManifest, ModelRole, RetrievalMode
+from kant4.util import ContextSettings, Settings, TransportKind
+
+FAKE_ANSWER_TEXT = "[가짜 답변] 첫 번째 자료를 근거로 답합니다."
+FAKE_ABSTAIN_TEXT = "[가짜 답변] 근거로 삼을 자료가 없습니다."
+FAKE_REASON_TEXT = "가짜 생성 규칙이 첫 번째 출처를 인용했다"
+
+
+def create_index_store(settings: Settings) -> IndexStore:
+    return JsonFileIndexStore(settings.index.directory)
+
+
+def create_indexer(settings: Settings) -> Indexer:
+    return RagIndexer(create_embedder(settings), create_index_store(settings))
+
+
+def create_retriever(settings: Settings, manifest: IndexManifest) -> Retriever:
+    embedder = create_embedder(settings)
+    if embedder.embedder_id != manifest.embedder_id:
+        raise IndexNotReadyError(
+            f"임베더({embedder.embedder_id})와 색인({manifest.embedder_id})이 다르다. "
+            "색인을 다시 만들거나 임베딩 설정을 맞춘다"
+        )
+    reranker = create_reranker(settings)
+    if reranker.max_input_tokens < manifest.max_chunk_tokens:
+        raise IndexNotReadyError(
+            f"재순위 입력 한도({reranker.max_input_tokens})가 색인의 최대 청크 토큰"
+            f"({manifest.max_chunk_tokens})보다 작다. 재순위 설정을 맞춘다"
+        )
+    store = create_index_store(settings)
+    dense_searcher = DenseSearcher(embedder, store, manifest.index_name)
+    bm25_searcher = Bm25Searcher(store, manifest.index_name)
+    return ModeRetriever(
+        manifest,
+        dense_searcher,
+        HybridSearcher(dense_searcher, bm25_searcher),
+        RerankStep(reranker),
+    )
+
+
+def build_grounded_reply(request: ChatRequest) -> ChatReply:
+    prompt_text = request.messages[-1].content if request.messages else ""
+    source_ids = extract_source_ids(prompt_text)[:1]
+    reply_text = json.dumps(
+        {
+            "status": "answered" if source_ids else "abstained",
+            "answer": FAKE_ANSWER_TEXT if source_ids else FAKE_ABSTAIN_TEXT,
+            "reason": FAKE_REASON_TEXT,
+            "source_ids": source_ids,
+        },
+        ensure_ascii=False,
+    )
+    return ChatReply(
+        text=reply_text,
+        finish_reason="stop",
+        input_tokens=sum(
+            count_whitespace_tokens(message.content) for message in request.messages
+        ),
+        output_tokens=count_whitespace_tokens(reply_text),
+    )
+
+
+def create_answer_generator(settings: Settings, role: ModelRole) -> Generator:
+    generation_settings = select_generation_settings(settings, role)
+    if generation_settings.endpoint.transport is not TransportKind.FAKE:
+        return create_generator(settings, role)
+    return TransportBackedGenerator(
+        FakeChatTransport(reply_rule=build_grounded_reply),
+        build_model_ref(generation_settings, role),
+        generation_settings.endpoint.timeout_seconds,
+    )
+
+
+def build_token_budget(settings: ContextSettings) -> TokenBudget:
+    return TokenBudget(
+        max_input_tokens=settings.max_input_tokens,
+        reserved_output_tokens=settings.reserved_output_tokens,
+    )
+
+
+def create_answer_service(
+    settings: Settings, retriever: Retriever, role: ModelRole = ModelRole.BASE
+) -> AnswerService:
+    budget = build_token_budget(settings.context)
+    defaults = AnswerDefaults(
+        retrieval_mode=RetrievalMode(settings.retrieval.default_mode.value),
+        retrieval_count=settings.retrieval.default_count,
+        gen_config=GenConfig(
+            do_sample=False, max_new_tokens=budget.reserved_output_tokens
+        ),
+    )
+    return RagAnswerService(
+        retriever,
+        create_answer_generator(settings, role),
+        ContextAssembler(budget, count_whitespace_tokens),
+        create_trace_recorder(settings),
+        defaults,
+    )

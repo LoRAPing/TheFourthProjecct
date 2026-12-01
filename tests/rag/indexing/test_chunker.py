@@ -1,0 +1,197 @@
+import pytest
+
+from kant4.model_client.transports import count_whitespace_tokens
+from kant4.rag.indexing import DocumentChunker
+from kant4.shared_model.errors import IngestError, InvalidInputError
+from kant4.shared_model.types import SourceDocument
+
+SMALL_LIMIT = 12
+MERGE_LIMIT = 25
+MERGED_CHUNK_COUNT = 2
+HUGE_LIMIT = 10_000
+SENTENCE_LIMIT = 6
+ROW_LIMIT = 8
+
+SECTIONED_TEXT = (
+    "### 첫째 항목\n- 값 하나 둘\n- 값 셋 넷\n\n"
+    "### 둘째 항목\n- 값 다섯 여섯\n- 값 일곱 여덟\n\n"
+    "### 셋째 항목\n- 값 아홉 열"
+)
+TABLE_TEXT = (
+    "표 앞 설명 문장입니다\n\n"
+    "| 열A | 열B | 열C |\n| --- | --- | --- |\n"
+    "| 가 | 나 | 다 |\n| 라 | 마 | 바 |\n| 사 | 아 | 자 |\n| 차 | 카 | 타 |"
+)
+SENTENCE_LINE = (
+    "첫째 문장 입니다. 둘째 문장 입니다. 셋째 문장 입니다. 넷째 문장 입니다."
+)
+BREAK_TAG_ROW = (
+    "| 항목 | 첫째 줄 내용<br>둘째 줄 내용<br>셋째 줄 내용<br>넷째 줄 내용 |"
+)
+
+
+def build_document(text: str, doc_id: str = "doc-1") -> SourceDocument:
+    return SourceDocument(doc_id=doc_id, source=f"{doc_id}.md", text=text)
+
+
+def build_chunker(limit: int) -> DocumentChunker:
+    return DocumentChunker(count_whitespace_tokens, limit)
+
+
+def collect_content_lines(texts: list[str]) -> list[str]:
+    return [line for text in texts for line in text.split("\n") if line.strip()]
+
+
+def test_split_document_keeps_small_document_in_one_chunk() -> None:
+    chunks = build_chunker(HUGE_LIMIT).split_document(build_document(SECTIONED_TEXT))
+    assert len(chunks) == 1
+    assert chunks[0].text == SECTIONED_TEXT
+
+
+def test_split_document_numbers_chunks_after_document_id() -> None:
+    chunks = build_chunker(SMALL_LIMIT).split_document(
+        build_document(SECTIONED_TEXT, doc_id="가나")
+    )
+    assert len(chunks) > 1
+    assert [chunk.chunk_id for chunk in chunks] == [
+        f"가나#{number}" for number in range(len(chunks))
+    ]
+    assert {chunk.doc_id for chunk in chunks} == {"가나"}
+    assert {chunk.source for chunk in chunks} == {"가나.md"}
+
+
+def test_split_document_returns_same_chunks_for_same_input() -> None:
+    document = build_document(SECTIONED_TEXT + "\n\n" + TABLE_TEXT)
+    first_chunks = build_chunker(SMALL_LIMIT).split_document(document)
+    second_chunks = build_chunker(SMALL_LIMIT).split_document(document)
+    assert first_chunks == second_chunks
+
+
+def test_split_document_keeps_every_chunk_within_token_limit() -> None:
+    document = build_document(SECTIONED_TEXT + "\n\n" + TABLE_TEXT)
+    chunks = build_chunker(SMALL_LIMIT).split_document(document)
+    assert all(count_whitespace_tokens(chunk.text) <= SMALL_LIMIT for chunk in chunks)
+
+
+def test_split_document_loses_no_content_line_and_keeps_order() -> None:
+    text = SECTIONED_TEXT + "\n\n" + TABLE_TEXT
+    chunks = build_chunker(SMALL_LIMIT).split_document(build_document(text))
+    assert collect_content_lines([chunk.text for chunk in chunks]) == (
+        collect_content_lines([text])
+    )
+
+
+def test_split_document_prefers_heading_boundaries() -> None:
+    chunks = build_chunker(SMALL_LIMIT).split_document(build_document(SECTIONED_TEXT))
+    assert all(chunk.text.startswith("###") for chunk in chunks)
+    for chunk in chunks:
+        assert chunk.text.count("###") >= 1
+
+
+def test_split_document_never_cuts_inside_a_table_row() -> None:
+    chunks = build_chunker(SMALL_LIMIT).split_document(build_document(TABLE_TEXT))
+    table_lines = [line for line in TABLE_TEXT.split("\n") if line.startswith("|")]
+    chunk_lines = collect_content_lines([chunk.text for chunk in chunks])
+    assert [line for line in chunk_lines if line.startswith("|")] == table_lines
+
+
+def test_split_document_cuts_at_blank_line_before_splitting_rows() -> None:
+    paragraphs = "첫 문단 줄 하나\n첫 문단 줄 둘\n\n둘째 문단 줄 하나\n둘째 문단 줄 둘"
+    chunks = build_chunker(8).split_document(build_document(paragraphs))
+    assert [chunk.text for chunk in chunks] == [
+        "첫 문단 줄 하나\n첫 문단 줄 둘",
+        "둘째 문단 줄 하나\n둘째 문단 줄 둘",
+    ]
+
+
+def test_split_document_merges_neighbouring_sections_while_they_fit() -> None:
+    chunks = build_chunker(MERGE_LIMIT).split_document(build_document(SECTIONED_TEXT))
+    assert len(chunks) == MERGED_CHUNK_COUNT
+    assert "### 첫째 항목" in chunks[0].text
+    assert "### 둘째 항목" in chunks[0].text
+    assert chunks[1].text.startswith("### 셋째 항목")
+
+
+def test_split_document_titles_chunks_with_their_section_heading() -> None:
+    chunks = build_chunker(SMALL_LIMIT).split_document(build_document(SECTIONED_TEXT))
+    assert chunks[0].title == "첫째 항목"
+    assert chunks[-1].title == "셋째 항목"
+
+
+def test_split_document_carries_section_title_into_continuation_chunk() -> None:
+    long_section = "### 긴 항목\n" + "\n".join(
+        f"- 줄 {number} 값" for number in range(8)
+    )
+    chunks = build_chunker(8).split_document(build_document(long_section))
+    assert len(chunks) > 1
+    assert {chunk.title for chunk in chunks} == {"긴 항목"}
+
+
+def test_split_document_leaves_title_empty_without_heading() -> None:
+    chunks = build_chunker(HUGE_LIMIT).split_document(build_document("제목 없는 본문"))
+    assert chunks[0].title is None
+
+
+def collect_words(texts: list[str]) -> list[str]:
+    return [word for text in texts for word in text.split()]
+
+
+def test_split_document_cuts_one_long_line_at_sentence_ends() -> None:
+    chunks = build_chunker(SENTENCE_LIMIT).split_document(build_document(SENTENCE_LINE))
+    assert [chunk.text for chunk in chunks] == [
+        "첫째 문장 입니다. 둘째 문장 입니다.",
+        "셋째 문장 입니다. 넷째 문장 입니다.",
+    ]
+
+
+def test_split_document_cuts_one_long_row_at_break_tags() -> None:
+    chunks = build_chunker(ROW_LIMIT).split_document(build_document(BREAK_TAG_ROW))
+    assert len(chunks) > 1
+    assert all(count_whitespace_tokens(chunk.text) <= ROW_LIMIT for chunk in chunks)
+    assert collect_words([chunk.text for chunk in chunks]) == (
+        BREAK_TAG_ROW.replace("<br>", "<br> ").split()
+    )
+    assert all(chunk.text.rstrip().endswith("<br>") for chunk in chunks[:-1])
+
+
+def test_split_document_keeps_every_word_when_cutting_a_long_line() -> None:
+    chunks = build_chunker(SENTENCE_LIMIT).split_document(build_document(SENTENCE_LINE))
+    assert collect_words([chunk.text for chunk in chunks]) == SENTENCE_LINE.split()
+
+
+def test_split_document_returns_same_chunks_when_cutting_a_long_line() -> None:
+    document = build_document(f"### 제목\n{SENTENCE_LINE}")
+    first_chunks = build_chunker(SENTENCE_LIMIT).split_document(document)
+    second_chunks = build_chunker(SENTENCE_LIMIT).split_document(document)
+    assert first_chunks == second_chunks
+
+
+def test_split_document_raises_ingest_error_when_one_sentence_exceeds_limit() -> None:
+    document = build_document(
+        "짧은 문장 입니다. 아주 긴 문장은 끊을 곳이 없어 한도를 넘습니다."
+    )
+    with pytest.raises(IngestError, match="한 문장"):
+        build_chunker(5).split_document(document)
+
+
+@pytest.mark.parametrize("blank_text", ["", "   ", "\n\n  \n"])
+def test_split_document_returns_no_chunk_for_blank_document(blank_text: str) -> None:
+    assert build_chunker(SMALL_LIMIT).split_document(build_document(blank_text)) == []
+
+
+def test_split_document_raises_ingest_error_when_one_line_exceeds_limit() -> None:
+    long_line = " ".join(f"단어{number}" for number in range(SMALL_LIMIT + 5))
+    document = build_document(f"### 제목\n{long_line}", doc_id="긴줄문서")
+    with pytest.raises(IngestError, match="긴줄문서") as raised:
+        build_chunker(SMALL_LIMIT).split_document(document)
+    assert str(SMALL_LIMIT) in raised.value.message
+
+
+def test_split_document_raises_ingest_error_for_single_long_line_document() -> None:
+    with pytest.raises(IngestError):
+        build_chunker(3).split_document(build_document("하나 둘 셋 넷 다섯"))
+
+
+def test_chunker_rejects_non_positive_limit() -> None:
+    with pytest.raises(InvalidInputError):
+        DocumentChunker(count_whitespace_tokens, 0)
