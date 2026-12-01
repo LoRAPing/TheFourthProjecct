@@ -11,6 +11,7 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
     "langfuse>=5.2",
+    "psycopg[binary,pool]>=3.3.9",
     "pydantic>=2.11",
     "qdrant-client>=1.20.0",
     "uvicorn>=0.34",
