@@ -16,6 +16,8 @@ from kant4.util import (
     RerankSettings,
     RetrievalModeSetting,
     RetrievalSettings,
+    SessionSettings,
+    SessionStoreKind,
     Settings,
     TransportKind,
 )
@@ -24,6 +26,9 @@ from tests.shared_model.helpers import assign_attribute
 SAMPLE_CREDENTIAL = "sample-credential-value"
 DEFAULT_PORT = 8000
 DEFAULT_QDRANT_TIMEOUT_SECONDS = 10.0
+DEFAULT_DATABASE_TIMEOUT_SECONDS = 2.0
+DEFAULT_DATABASE_POOL_MAX = 4
+SAMPLE_DATABASE_URL = "postgresql://kant4:sample-credential-value@postgres:5432/kant4"
 DEFAULT_RETRIEVAL_COUNT = 5
 OUT_OF_RANGE_PORT = 70000
 OUT_OF_RANGE_RETRIEVAL_COUNT = 51
@@ -109,6 +114,48 @@ def test_index_settings_reject_negative_wait_seconds() -> None:
 def test_index_settings_reject_unknown_store() -> None:
     with pytest.raises(ValidationError):
         IndexSettings.model_validate({"store": "sqlite"})
+
+
+def test_default_session_settings_store_nothing_and_hold_no_address() -> None:
+    session_settings = Settings().session
+    assert session_settings.store is SessionStoreKind.NONE
+    assert session_settings.database_url is None
+    assert session_settings.database_timeout_seconds == DEFAULT_DATABASE_TIMEOUT_SECONDS
+    assert session_settings.database_pool_max == DEFAULT_DATABASE_POOL_MAX
+
+
+def test_session_store_kind_values_are_the_names_used_in_environment_variables() -> (
+    None
+):
+    assert [kind.value for kind in SessionStoreKind] == ["none", "postgres"]
+
+
+@pytest.mark.parametrize("timeout_seconds", [0.0, -1.0])
+def test_session_settings_reject_non_positive_database_timeout(
+    timeout_seconds: float,
+) -> None:
+    with pytest.raises(ValidationError):
+        SessionSettings(database_timeout_seconds=timeout_seconds)
+
+
+@pytest.mark.parametrize("pool_max", [0, -1])
+def test_session_settings_reject_pool_max_below_one(pool_max: int) -> None:
+    with pytest.raises(ValidationError):
+        SessionSettings(database_pool_max=pool_max)
+
+
+def test_session_settings_reject_unknown_store() -> None:
+    with pytest.raises(ValidationError):
+        SessionSettings.model_validate({"store": "sqlite"})
+
+
+def test_session_settings_hide_the_database_address_in_repr_and_dump() -> None:
+    settings = Settings(
+        session=SessionSettings(database_url=SecretStr(SAMPLE_DATABASE_URL))
+    )
+    assert SAMPLE_CREDENTIAL not in repr(settings)
+    assert SAMPLE_CREDENTIAL not in str(settings)
+    assert SAMPLE_CREDENTIAL not in settings.model_dump_json()
 
 
 def test_retrieval_mode_setting_values_match_shared_model_retrieval_mode() -> None:

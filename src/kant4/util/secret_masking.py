@@ -1,9 +1,10 @@
 import re
 from collections.abc import Sequence
+from urllib.parse import unquote, urlsplit
 
 from pydantic import SecretStr
 
-from kant4.util.settings import ModelEndpointSettings, Settings
+from kant4.util.settings import ModelEndpointSettings, SessionSettings, Settings
 
 MASK_PLACEHOLDER = "***"
 MIN_SECRET_LENGTH = 4
@@ -40,6 +41,23 @@ def collect_endpoint_secrets(endpoint: ModelEndpointSettings) -> list[SecretStr]
     return [] if endpoint.api_token is None else [endpoint.api_token]
 
 
+def find_url_password(url: str) -> str | None:
+    try:
+        return urlsplit(url).password
+    except ValueError:
+        return None
+
+
+def collect_database_secret_values(session: SessionSettings) -> list[str]:
+    if session.database_url is None:
+        return []
+    database_url = session.database_url.get_secret_value()
+    password = find_url_password(database_url)
+    if password is None:
+        return [database_url]
+    return list(dict.fromkeys([database_url, password, unquote(password)]))
+
+
 def collect_secret_values(settings: Settings) -> tuple[str, ...]:
     secrets = [
         *collect_endpoint_secrets(settings.embedding.endpoint),
@@ -54,4 +72,6 @@ def collect_secret_values(settings: Settings) -> tuple[str, ...]:
     ):
         if observability_secret is not None:
             secrets.append(observability_secret)
-    return tuple(secret.get_secret_value() for secret in secrets)
+    secret_values = [secret.get_secret_value() for secret in secrets]
+    secret_values.extend(collect_database_secret_values(settings.session))
+    return tuple(secret_values)

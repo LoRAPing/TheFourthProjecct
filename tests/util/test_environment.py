@@ -169,3 +169,47 @@ def test_read_enum_error_lists_allowed_values_but_not_given_value() -> None:
     assert "red" in raised.value.reason
     assert "blue" in raised.value.reason
     assert "leaky-value" not in str(raised.value)
+
+
+def test_read_postgres_url_accepts_both_postgres_schemes_as_a_secret() -> None:
+    reader = build_reader(
+        LONG="postgresql://user:pw@host:5432/db", SHORT="postgres://host/db"
+    )
+    long_url = reader.read_postgres_url("LONG")
+    assert long_url is not None
+    assert long_url.get_secret_value() == "postgresql://user:pw@host:5432/db"
+    assert "pw@host" not in repr(long_url)
+    short_url = reader.read_postgres_url("SHORT")
+    assert short_url is not None
+    assert short_url.get_secret_value() == "postgres://host/db"
+
+
+def test_read_postgres_url_returns_none_when_missing_or_blank() -> None:
+    reader = build_reader(BLANK="  ")
+    assert reader.read_postgres_url("MISSING") is None
+    assert reader.read_postgres_url("BLANK") is None
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["host:5432/db", "mysql://host/db", "http://host/db", "POSTGRESQL://host/db"],
+)
+def test_read_postgres_url_rejects_other_addresses_without_echoing_them(
+    address: str,
+) -> None:
+    with pytest.raises(SettingsError) as raised:
+        build_reader(ADDRESS=address).read_postgres_url("ADDRESS")
+    assert raised.value.variable_name == "ADDRESS"
+    assert address not in str(raised.value)
+    assert "postgresql://" in raised.value.reason
+
+
+def test_require_postgres_url_raises_settings_error_when_missing() -> None:
+    with pytest.raises(SettingsError) as raised:
+        build_reader().require_postgres_url("ADDRESS")
+    assert raised.value.variable_name == "ADDRESS"
+
+
+def test_require_postgres_url_returns_the_address_when_present() -> None:
+    url = build_reader(ADDRESS="postgresql://host/db").require_postgres_url("ADDRESS")
+    assert url.get_secret_value() == "postgresql://host/db"

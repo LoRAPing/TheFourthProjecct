@@ -25,6 +25,9 @@ DEFAULT_INDEX_NAME = "default"
 DEFAULT_DOCUMENTS_DIRECTORY = "data/raw"
 DEFAULT_QDRANT_TIMEOUT_SECONDS = 10.0
 DEFAULT_INDEX_WAIT_SECONDS = 0
+DEFAULT_DATABASE_TIMEOUT_SECONDS = 2.0
+DEFAULT_DATABASE_POOL_MAX = 4
+MIN_DATABASE_POOL_MAX = 1
 DEFAULT_API_PORT = 8000
 MIN_PORT = 1
 MAX_PORT = 65535
@@ -43,6 +46,11 @@ class TransportKind(StrEnum):
 class IndexStoreKind(StrEnum):
     JSON = "json"
     QDRANT = "qdrant"
+
+
+class SessionStoreKind(StrEnum):
+    NONE = "none"
+    POSTGRES = "postgres"
 
 
 class RetrievalModeSetting(StrEnum):
@@ -147,6 +155,17 @@ class IndexSettings(SettingsModel):
     wait_seconds: int = Field(default=DEFAULT_INDEX_WAIT_SECONDS, ge=0)
 
 
+class SessionSettings(SettingsModel):
+    store: SessionStoreKind = SessionStoreKind.NONE
+    database_url: SecretStr | None = None
+    database_timeout_seconds: float = Field(
+        default=DEFAULT_DATABASE_TIMEOUT_SECONDS, gt=0
+    )
+    database_pool_max: int = Field(
+        default=DEFAULT_DATABASE_POOL_MAX, ge=MIN_DATABASE_POOL_MAX
+    )
+
+
 class ObservabilitySettings(SettingsModel):
     enabled: bool = False
     public_key: SecretStr | None = None
@@ -170,6 +189,7 @@ class Settings(SettingsModel):
     retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     index: IndexSettings = Field(default_factory=IndexSettings)
+    session: SessionSettings = Field(default_factory=SessionSettings)
     observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
     api: ApiSettings = Field(default_factory=ApiSettings)
     log_level: LogLevel = LogLevel.INFO

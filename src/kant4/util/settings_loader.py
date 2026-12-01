@@ -11,6 +11,8 @@ from kant4.util.settings import (
     DEFAULT_BASE_MODEL_NAME,
     DEFAULT_CONTEXT_MAX_INPUT_TOKENS,
     DEFAULT_CONTEXT_RESERVED_OUTPUT_TOKENS,
+    DEFAULT_DATABASE_POOL_MAX,
+    DEFAULT_DATABASE_TIMEOUT_SECONDS,
     DEFAULT_DOCUMENTS_DIRECTORY,
     DEFAULT_EMBEDDING_DIMENSION,
     DEFAULT_EMBEDDING_DOCUMENT_PREFIX,
@@ -29,6 +31,7 @@ from kant4.util.settings import (
     DEFAULT_TUNED_MODEL_NAME,
     MAX_PORT,
     MAX_RETRIEVAL_COUNT,
+    MIN_DATABASE_POOL_MAX,
     MIN_PORT,
     MIN_RETRIEVAL_COUNT,
     ApiSettings,
@@ -44,6 +47,8 @@ from kant4.util.settings import (
     RerankSettings,
     RetrievalModeSetting,
     RetrievalSettings,
+    SessionSettings,
+    SessionStoreKind,
     Settings,
     TransportKind,
 )
@@ -73,6 +78,10 @@ QDRANT_URL_NAME = "QDRANT_URL"
 QDRANT_TIMEOUT_SECONDS_NAME = "QDRANT_TIMEOUT_SECONDS"
 INDEX_WAIT_SECONDS_NAME = "INDEX_WAIT_SECONDS"
 MIN_WAIT_SECONDS = 0
+SESSION_STORE_NAME = "SESSION_STORE"
+DATABASE_URL_NAME = "DATABASE_URL"
+DATABASE_TIMEOUT_SECONDS_NAME = "DATABASE_TIMEOUT_SECONDS"
+DATABASE_POOL_MAX_NAME = "DATABASE_POOL_MAX"
 API_PORT_NAME = "API_PORT"
 LOG_LEVEL_NAME = "LOG_LEVEL"
 MIN_TOKEN_LIMIT = 1
@@ -222,6 +231,26 @@ def load_index_settings(reader: EnvironmentReader) -> IndexSettings:
     )
 
 
+def load_session_settings(reader: EnvironmentReader) -> SessionSettings:
+    store = reader.read_enum(
+        SESSION_STORE_NAME, SessionStoreKind, SessionStoreKind.NONE
+    )
+    return SessionSettings(
+        store=store,
+        database_url=(
+            reader.require_postgres_url(DATABASE_URL_NAME)
+            if store is SessionStoreKind.POSTGRES
+            else reader.read_postgres_url(DATABASE_URL_NAME)
+        ),
+        database_timeout_seconds=reader.read_positive_float(
+            DATABASE_TIMEOUT_SECONDS_NAME, DEFAULT_DATABASE_TIMEOUT_SECONDS
+        ),
+        database_pool_max=reader.read_int(
+            DATABASE_POOL_MAX_NAME, DEFAULT_DATABASE_POOL_MAX, MIN_DATABASE_POOL_MAX
+        ),
+    )
+
+
 def read_langfuse_secret(
     reader: EnvironmentReader, name: str, enabled: bool
 ) -> SecretStr | None:
@@ -255,6 +284,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         retrieval=load_retrieval_settings(reader),
         context=load_context_settings(reader),
         index=load_index_settings(reader),
+        session=load_session_settings(reader),
         observability=load_observability_settings(reader),
         api=load_api_settings(reader),
         log_level=reader.read_enum(LOG_LEVEL_NAME, LogLevel, LogLevel.INFO),

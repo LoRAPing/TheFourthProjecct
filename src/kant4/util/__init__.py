@@ -1,4 +1,5 @@
 from kant4.util.errors import SettingsError
+from kant4.util.instance_cache import InstanceCache
 from kant4.util.logging_setup import configure_logging
 from kant4.util.secret_masking import mask_secret_values
 from kant4.util.settings import (
@@ -15,6 +16,8 @@ from kant4.util.settings import (
     RerankSettings,
     RetrievalModeSetting,
     RetrievalSettings,
+    SessionSettings,
+    SessionStoreKind,
     Settings,
     TransportKind,
 )
@@ -28,12 +31,15 @@ __all__ = [
     "GenerationSettings",
     "IndexSettings",
     "IndexStoreKind",
+    "InstanceCache",
     "LogLevel",
     "ModelEndpointSettings",
     "ObservabilitySettings",
     "RerankSettings",
     "RetrievalModeSetting",
     "RetrievalSettings",
+    "SessionSettings",
+    "SessionStoreKind",
     "Settings",
     "SettingsError",
     "TransportKind",

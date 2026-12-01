@@ -8,6 +8,8 @@ from kant4.util import (
     ModelEndpointSettings,
     ObservabilitySettings,
     RerankSettings,
+    SessionSettings,
+    SessionStoreKind,
     Settings,
     mask_secret_values,
 )
@@ -21,6 +23,9 @@ ENDPOINT_VALUES = [
     "judge-credential",
 ]
 OBSERVABILITY_VALUES = ["public-credential", "private-credential"]
+DATABASE_CREDENTIAL = "p@ss/word"
+ENCODED_CREDENTIAL = "p%40ss%2Fword"
+DATABASE_URL_TEMPLATE = "postgresql://kant4:{credential}@postgres:5432/kant4"
 
 
 def build_endpoint_with_token(token_value: str) -> ModelEndpointSettings:
@@ -116,3 +121,60 @@ def test_collect_secret_values_gathers_every_token_and_key() -> None:
 
 def test_collect_secret_values_returns_nothing_for_default_settings() -> None:
     assert collect_secret_values(Settings()) == ()
+
+
+def build_settings_with_database_url(database_url: str) -> Settings:
+    return Settings(
+        session=SessionSettings(
+            store=SessionStoreKind.POSTGRES, database_url=SecretStr(database_url)
+        )
+    )
+
+
+def test_collect_secret_values_includes_the_database_address_and_its_password() -> None:
+    database_url = DATABASE_URL_TEMPLATE.format(credential=ENCODED_CREDENTIAL)
+    collected_values = collect_secret_values(
+        build_settings_with_database_url(database_url)
+    )
+    assert database_url in collected_values
+    assert ENCODED_CREDENTIAL in collected_values
+    assert DATABASE_CREDENTIAL in collected_values
+
+
+def test_collect_secret_values_lists_a_plain_password_once() -> None:
+    database_url = DATABASE_URL_TEMPLATE.format(credential="plain-credential")
+    collected_values = collect_secret_values(
+        build_settings_with_database_url(database_url)
+    )
+    assert sorted(collected_values) == sorted([database_url, "plain-credential"])
+
+
+def test_collect_secret_values_keeps_the_whole_address_when_it_has_no_password() -> (
+    None
+):
+    database_url = "postgresql://kant4@postgres:5432/kant4"
+    collected_values = collect_secret_values(
+        build_settings_with_database_url(database_url)
+    )
+    assert collected_values == (database_url,)
+
+
+def test_collect_secret_values_survives_an_address_the_url_parser_rejects() -> None:
+    database_url = "postgresql://kant4:secret-value@[broken/kant4"
+    collected_values = collect_secret_values(
+        build_settings_with_database_url(database_url)
+    )
+    assert collected_values == (database_url,)
+
+
+def test_database_password_is_masked_in_text_once_collected() -> None:
+    database_url = DATABASE_URL_TEMPLATE.format(credential=ENCODED_CREDENTIAL)
+    secret_values = collect_secret_values(
+        build_settings_with_database_url(database_url)
+    )
+    masked_text = mask_known_secret_values(
+        f"connection to {DATABASE_CREDENTIAL} and {ENCODED_CREDENTIAL} failed",
+        secret_values,
+    )
+    assert DATABASE_CREDENTIAL not in masked_text
+    assert ENCODED_CREDENTIAL not in masked_text

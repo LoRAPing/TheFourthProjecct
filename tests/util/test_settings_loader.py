@@ -8,6 +8,8 @@ from kant4.util import (
     IndexStoreKind,
     LogLevel,
     RetrievalModeSetting,
+    SessionSettings,
+    SessionStoreKind,
     Settings,
     SettingsError,
     TransportKind,
@@ -25,6 +27,8 @@ SAMPLE_RESERVED_OUTPUT_TOKENS = 512
 SAMPLE_URL = "https://models.invalid/v1"
 SAMPLE_QDRANT_URL = "http://qdrant:6333"
 SAMPLE_WAIT_SECONDS = 30
+SAMPLE_POOL_MAX = 6
+SAMPLE_DATABASE_URL = "postgresql://kant4:sample-credential-value@postgres:5432/kant4"
 SAMPLE_CREDENTIAL = "sample-credential-value"
 SAMPLE_KEY_NAME_PAIR = ("sample-public-value", "sample-private-value")
 COMPOSE_ONLY_VARIABLE_NAMES = frozenset(
@@ -224,6 +228,59 @@ def test_load_settings_reads_wait_seconds_zero_as_single_check() -> None:
     assert load_settings({"INDEX_WAIT_SECONDS": "0"}).index.wait_seconds == 0
 
 
+def test_load_settings_defaults_to_no_session_store_and_no_database_address() -> None:
+    session_settings = load_settings({}).session
+    assert session_settings.store is SessionStoreKind.NONE
+    assert session_settings.database_url is None
+    assert session_settings == SessionSettings()
+
+
+def test_load_settings_reads_postgres_session_store_variables() -> None:
+    settings = load_settings(
+        {
+            "SESSION_STORE": "Postgres",
+            "DATABASE_URL": SAMPLE_DATABASE_URL,
+            "DATABASE_TIMEOUT_SECONDS": str(SAMPLE_TIMEOUT_SECONDS),
+            "DATABASE_POOL_MAX": str(SAMPLE_POOL_MAX),
+        }
+    )
+    session_settings = settings.session
+    assert session_settings.store is SessionStoreKind.POSTGRES
+    assert session_settings.database_url is not None
+    assert session_settings.database_url.get_secret_value() == SAMPLE_DATABASE_URL
+    assert session_settings.database_timeout_seconds == SAMPLE_TIMEOUT_SECONDS
+    assert session_settings.database_pool_max == SAMPLE_POOL_MAX
+
+
+def test_load_settings_accepts_the_short_postgres_scheme() -> None:
+    settings = load_settings(
+        {"SESSION_STORE": "postgres", "DATABASE_URL": "postgres://kant4@postgres/kant4"}
+    )
+    assert settings.session.database_url is not None
+
+
+def test_load_settings_keeps_the_database_address_unused_for_the_none_store() -> None:
+    settings = load_settings(
+        {"SESSION_STORE": "none", "DATABASE_URL": SAMPLE_DATABASE_URL}
+    )
+    assert settings.session.store is SessionStoreKind.NONE
+    assert settings.session.database_url is not None
+
+
+def test_load_settings_error_for_the_database_address_does_not_contain_the_value() -> (
+    None
+):
+    with pytest.raises(SettingsError) as raised:
+        load_settings(
+            {
+                "SESSION_STORE": "postgres",
+                "DATABASE_URL": "mysql://kant4:sample-credential-value@host/db",
+            }
+        )
+    assert "sample-credential-value" not in str(raised.value)
+    assert "mysql://" not in str(raised.value)
+
+
 def test_load_settings_reads_observability_variables_when_enabled() -> None:
     public_value, private_value = SAMPLE_KEY_NAME_PAIR
     settings = load_settings(
@@ -327,6 +384,23 @@ def test_load_settings_ignores_os_environ_when_mapping_given(
         ({"INDEX_WAIT_SECONDS": "-1"}, "INDEX_WAIT_SECONDS"),
         ({"INDEX_WAIT_SECONDS": "soon"}, "INDEX_WAIT_SECONDS"),
         ({"INDEX_WAIT_SECONDS": "1.5"}, "INDEX_WAIT_SECONDS"),
+        ({"SESSION_STORE": "sqlite"}, "SESSION_STORE"),
+        ({"SESSION_STORE": "postgres"}, "DATABASE_URL"),
+        (
+            {"SESSION_STORE": "postgres", "DATABASE_URL": "postgres-host:5432/db"},
+            "DATABASE_URL",
+        ),
+        (
+            {"SESSION_STORE": "postgres", "DATABASE_URL": "http://postgres:5432/db"},
+            "DATABASE_URL",
+        ),
+        ({"DATABASE_URL": "not-an-address"}, "DATABASE_URL"),
+        ({"DATABASE_TIMEOUT_SECONDS": "0"}, "DATABASE_TIMEOUT_SECONDS"),
+        ({"DATABASE_TIMEOUT_SECONDS": "-2"}, "DATABASE_TIMEOUT_SECONDS"),
+        ({"DATABASE_TIMEOUT_SECONDS": "soon"}, "DATABASE_TIMEOUT_SECONDS"),
+        ({"DATABASE_POOL_MAX": "0"}, "DATABASE_POOL_MAX"),
+        ({"DATABASE_POOL_MAX": "many"}, "DATABASE_POOL_MAX"),
+        ({"DATABASE_POOL_MAX": "2.5"}, "DATABASE_POOL_MAX"),
         ({"API_PORT": "70000"}, "API_PORT"),
         ({"API_PORT": "http"}, "API_PORT"),
         ({"LOG_LEVEL": "loud"}, "LOG_LEVEL"),
