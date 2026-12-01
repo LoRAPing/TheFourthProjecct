@@ -1,0 +1,112 @@
+# 인프라(qdrant · redis · postgres)와 백엔드(api · cli)를 구동한다. 모든 서비스가 같은 네트워크에서 서비스 이름으로 서로를 찾는다.
+#   docker compose up -d --build                                   # 전체 구동 (.env 에 POSTGRES_PASSWORD 필요)
+#   docker compose --profile tools run --rm cli index --rebuild    # 색인. 끝나면 docker compose restart api
+#   docker compose down                                            # 중지 (볼륨 유지). down -v 는 색인 · 데이터 볼륨까지 삭제
+
+name: kant4
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.3
+    ports:
+      - "127.0.0.1:${QDRANT_HTTP_PORT:-6333}:6333"
+      - "127.0.0.1:${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\r\n\r\n' >&3 && head -n 1 <&3 | grep -q ' 200 '
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4.12-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16.16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kant4}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 가 없다. .env.example 을 .env 로 복사해 POSTGRES_PASSWORD 를 채우거나 셸 환경변수로 준다. down · run 에도 필요하다}
+      POSTGRES_DB: ${POSTGRES_DB:-kant4}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kant4-app:local
+    command: ["uvicorn", "kant4.app.api:create_api_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      INDEX_DIR: /index
+      INDEX_NAME: ${INDEX_NAME:-default}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - index_data:/index
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+
+  cli:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kant4-app:local
+    entrypoint: ["python", "-m", "kant4.app.cli"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      INDEX_DIR: /index
+      INDEX_NAME: ${INDEX_NAME:-default}
+      DOCUMENTS_DIR: /data/raw
+    volumes:
+      - index_data:/index
+      - ./data:/data:ro
+
+volumes:
+  qdrant_data:
+  redis_data:
+  postgres_data:
+  index_data:

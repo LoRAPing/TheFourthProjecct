@@ -24,6 +24,17 @@ SAMPLE_RESERVED_OUTPUT_TOKENS = 512
 SAMPLE_URL = "https://models.invalid/v1"
 SAMPLE_CREDENTIAL = "sample-credential-value"
 SAMPLE_KEY_NAME_PAIR = ("sample-public-value", "sample-private-value")
+COMPOSE_ONLY_VARIABLE_NAMES = frozenset(
+    {
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_DB",
+        "QDRANT_HTTP_PORT",
+        "QDRANT_GRPC_PORT",
+        "REDIS_PORT",
+        "POSTGRES_PORT",
+    }
+)
 
 
 class RecordingEnvironment(Mapping[str, str]):
@@ -49,6 +60,12 @@ def read_env_example_entries() -> dict[str, str]:
             name, value = line.split("=", maxsplit=1)
             entries[name] = value
     return entries
+
+
+def read_names_the_loader_requests() -> set[str]:
+    environment = RecordingEnvironment({})
+    load_settings(environment)
+    return environment.requested_names
 
 
 def test_load_settings_without_variables_returns_default_settings() -> None:
@@ -287,9 +304,13 @@ def test_load_settings_error_for_token_does_not_contain_token_value() -> None:
 
 
 def test_env_example_lists_every_variable_the_loader_reads() -> None:
-    environment = RecordingEnvironment({})
-    load_settings(environment)
-    assert environment.requested_names == set(read_env_example_entries())
+    missing_names = read_names_the_loader_requests() - set(read_env_example_entries())
+    assert missing_names == set()
+
+
+def test_env_example_names_unread_by_the_loader_match_compose_only_names() -> None:
+    ignored_names = set(read_env_example_entries()) - read_names_the_loader_requests()
+    assert ignored_names == COMPOSE_ONLY_VARIABLE_NAMES
 
 
 def test_env_example_leaves_every_value_blank() -> None:
