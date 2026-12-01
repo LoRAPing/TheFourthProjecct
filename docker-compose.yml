@@ -2,6 +2,7 @@
 #   docker compose up -d --build                                   # 전체 구동 (.env 에 POSTGRES_PASSWORD 필요)
 #   docker compose --profile tools run --rm cli index --rebuild    # 색인. 끝나면 docker compose restart api
 #   docker compose down                                            # 중지 (볼륨 유지). down -v 는 색인 · 데이터 볼륨까지 삭제
+# POSTGRES_PASSWORD 는 api 의 DATABASE_URL 에 그대로 들어가므로 URL 에 안전한 값(영문 · 숫자 · - _ . ~)이어야 한다.
 
 name: kant4
 
@@ -71,6 +72,8 @@ services:
       INDEX_STORE: ${INDEX_STORE:-qdrant}
       QDRANT_URL: http://qdrant:6333
       INDEX_WAIT_SECONDS: ${INDEX_WAIT_SECONDS:-30}
+      SESSION_STORE: ${SESSION_STORE:-postgres}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-kant4}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kant4}
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     volumes:
