@@ -231,6 +231,9 @@ _workspace/
 data/raw/*
 !data/raw/.gitkeep
 
+# 색인 결과 — rag 색인을 만드는 cli 가 쓰고 api 가 읽는 로컬 파일
+.index/
+
 # 파인튜닝 데이터 — jsonl · zip 은 커밋하지 않는다. 분할 목록(final_eval_list.json 등)은 커밋한다
 data/finetune/**/*.jsonl
 data/finetune/**/*.zip
