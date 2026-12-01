@@ -5,6 +5,7 @@ import pytest
 
 from kant4.util import (
     IndexSettings,
+    IndexStoreKind,
     LogLevel,
     RetrievalModeSetting,
     Settings,
@@ -22,6 +23,8 @@ SAMPLE_THRESHOLD = 0.35
 SAMPLE_MAX_INPUT_TOKENS = 4096
 SAMPLE_RESERVED_OUTPUT_TOKENS = 512
 SAMPLE_URL = "https://models.invalid/v1"
+SAMPLE_QDRANT_URL = "http://qdrant:6333"
+SAMPLE_WAIT_SECONDS = 30
 SAMPLE_CREDENTIAL = "sample-credential-value"
 SAMPLE_KEY_NAME_PAIR = ("sample-public-value", "sample-private-value")
 COMPOSE_ONLY_VARIABLE_NAMES = frozenset(
@@ -186,6 +189,41 @@ def test_load_settings_uses_default_index_settings_when_variables_are_blank() ->
     assert settings.index == IndexSettings()
 
 
+def test_load_settings_defaults_to_json_store_without_qdrant_or_waiting() -> None:
+    index_settings = load_settings({}).index
+    assert index_settings.store is IndexStoreKind.JSON
+    assert index_settings.qdrant_url is None
+    assert (
+        index_settings.qdrant_timeout_seconds == IndexSettings().qdrant_timeout_seconds
+    )
+    assert index_settings.wait_seconds == 0
+
+
+def test_load_settings_reads_qdrant_index_store_variables() -> None:
+    settings = load_settings(
+        {
+            "INDEX_STORE": "Qdrant",
+            "QDRANT_URL": SAMPLE_QDRANT_URL,
+            "QDRANT_TIMEOUT_SECONDS": str(SAMPLE_TIMEOUT_SECONDS),
+            "INDEX_WAIT_SECONDS": str(SAMPLE_WAIT_SECONDS),
+        }
+    )
+    assert settings.index.store is IndexStoreKind.QDRANT
+    assert settings.index.qdrant_url == SAMPLE_QDRANT_URL
+    assert settings.index.qdrant_timeout_seconds == SAMPLE_TIMEOUT_SECONDS
+    assert settings.index.wait_seconds == SAMPLE_WAIT_SECONDS
+
+
+def test_load_settings_keeps_qdrant_url_unused_for_json_store() -> None:
+    settings = load_settings({"INDEX_STORE": "json", "QDRANT_URL": SAMPLE_QDRANT_URL})
+    assert settings.index.store is IndexStoreKind.JSON
+    assert settings.index.qdrant_url == SAMPLE_QDRANT_URL
+
+
+def test_load_settings_reads_wait_seconds_zero_as_single_check() -> None:
+    assert load_settings({"INDEX_WAIT_SECONDS": "0"}).index.wait_seconds == 0
+
+
 def test_load_settings_reads_observability_variables_when_enabled() -> None:
     public_value, private_value = SAMPLE_KEY_NAME_PAIR
     settings = load_settings(
@@ -275,6 +313,20 @@ def test_load_settings_ignores_os_environ_when_mapping_given(
             "LANGFUSE_HOST",
         ),
         ({"LANGFUSE_HOST": "not-an-address"}, "LANGFUSE_HOST"),
+        ({"INDEX_STORE": "sqlite"}, "INDEX_STORE"),
+        ({"INDEX_STORE": "qdrant"}, "QDRANT_URL"),
+        ({"INDEX_STORE": "qdrant", "QDRANT_URL": "qdrant:6333"}, "QDRANT_URL"),
+        (
+            {"INDEX_STORE": "qdrant", "QDRANT_URL": "ftp://qdrant:6333"},
+            "QDRANT_URL",
+        ),
+        ({"QDRANT_URL": "not-an-address"}, "QDRANT_URL"),
+        ({"QDRANT_TIMEOUT_SECONDS": "0"}, "QDRANT_TIMEOUT_SECONDS"),
+        ({"QDRANT_TIMEOUT_SECONDS": "-3"}, "QDRANT_TIMEOUT_SECONDS"),
+        ({"QDRANT_TIMEOUT_SECONDS": "soon"}, "QDRANT_TIMEOUT_SECONDS"),
+        ({"INDEX_WAIT_SECONDS": "-1"}, "INDEX_WAIT_SECONDS"),
+        ({"INDEX_WAIT_SECONDS": "soon"}, "INDEX_WAIT_SECONDS"),
+        ({"INDEX_WAIT_SECONDS": "1.5"}, "INDEX_WAIT_SECONDS"),
         ({"API_PORT": "70000"}, "API_PORT"),
         ({"API_PORT": "http"}, "API_PORT"),
         ({"LOG_LEVEL": "loud"}, "LOG_LEVEL"),

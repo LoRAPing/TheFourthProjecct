@@ -9,6 +9,7 @@ from kant4.util import (
     ContextSettings,
     EmbeddingSettings,
     IndexSettings,
+    IndexStoreKind,
     LogLevel,
     ModelEndpointSettings,
     ObservabilitySettings,
@@ -22,6 +23,7 @@ from tests.shared_model.helpers import assign_attribute
 
 SAMPLE_CREDENTIAL = "sample-credential-value"
 DEFAULT_PORT = 8000
+DEFAULT_QDRANT_TIMEOUT_SECONDS = 10.0
 DEFAULT_RETRIEVAL_COUNT = 5
 OUT_OF_RANGE_PORT = 70000
 OUT_OF_RANGE_RETRIEVAL_COUNT = 51
@@ -77,6 +79,36 @@ def test_default_settings_have_usable_search_context_and_api_values() -> None:
     assert settings.api.port == DEFAULT_PORT
     assert settings.log_level is LogLevel.INFO
     assert settings.observability.enabled is False
+
+
+def test_default_index_settings_use_the_json_store_without_waiting() -> None:
+    index_settings = Settings().index
+    assert index_settings.store is IndexStoreKind.JSON
+    assert index_settings.qdrant_url is None
+    assert index_settings.qdrant_timeout_seconds == DEFAULT_QDRANT_TIMEOUT_SECONDS
+    assert index_settings.wait_seconds == 0
+
+
+def test_index_store_kind_values_are_the_names_used_in_environment_variables() -> None:
+    assert [kind.value for kind in IndexStoreKind] == ["json", "qdrant"]
+
+
+@pytest.mark.parametrize("timeout_seconds", [0.0, -1.0])
+def test_index_settings_reject_non_positive_qdrant_timeout(
+    timeout_seconds: float,
+) -> None:
+    with pytest.raises(ValidationError):
+        IndexSettings(qdrant_timeout_seconds=timeout_seconds)
+
+
+def test_index_settings_reject_negative_wait_seconds() -> None:
+    with pytest.raises(ValidationError):
+        IndexSettings(wait_seconds=-1)
+
+
+def test_index_settings_reject_unknown_store() -> None:
+    with pytest.raises(ValidationError):
+        IndexSettings.model_validate({"store": "sqlite"})
 
 
 def test_retrieval_mode_setting_values_match_shared_model_retrieval_mode() -> None:

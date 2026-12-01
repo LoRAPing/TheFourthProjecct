@@ -19,7 +19,9 @@ from kant4.util.settings import (
     DEFAULT_EMBEDDING_QUERY_PREFIX,
     DEFAULT_INDEX_DIRECTORY,
     DEFAULT_INDEX_NAME,
+    DEFAULT_INDEX_WAIT_SECONDS,
     DEFAULT_JUDGE_MODEL_NAME,
+    DEFAULT_QDRANT_TIMEOUT_SECONDS,
     DEFAULT_RERANK_MAX_INPUT_TOKENS,
     DEFAULT_RERANK_MODEL_NAME,
     DEFAULT_RETRIEVAL_COUNT,
@@ -35,6 +37,7 @@ from kant4.util.settings import (
     EmbeddingSettings,
     GenerationSettings,
     IndexSettings,
+    IndexStoreKind,
     LogLevel,
     ModelEndpointSettings,
     ObservabilitySettings,
@@ -65,6 +68,11 @@ CONTEXT_RESERVED_OUTPUT_TOKENS_NAME = "CONTEXT_RESERVED_OUTPUT_TOKENS"
 INDEX_DIRECTORY_NAME = "INDEX_DIR"
 INDEX_NAME_NAME = "INDEX_NAME"
 DOCUMENTS_DIRECTORY_NAME = "DOCUMENTS_DIR"
+INDEX_STORE_NAME = "INDEX_STORE"
+QDRANT_URL_NAME = "QDRANT_URL"
+QDRANT_TIMEOUT_SECONDS_NAME = "QDRANT_TIMEOUT_SECONDS"
+INDEX_WAIT_SECONDS_NAME = "INDEX_WAIT_SECONDS"
+MIN_WAIT_SECONDS = 0
 API_PORT_NAME = "API_PORT"
 LOG_LEVEL_NAME = "LOG_LEVEL"
 MIN_TOKEN_LIMIT = 1
@@ -192,11 +200,24 @@ def load_context_settings(reader: EnvironmentReader) -> ContextSettings:
 
 
 def load_index_settings(reader: EnvironmentReader) -> IndexSettings:
+    store = reader.read_enum(INDEX_STORE_NAME, IndexStoreKind, IndexStoreKind.JSON)
     return IndexSettings(
         directory=Path(reader.read_text(INDEX_DIRECTORY_NAME, DEFAULT_INDEX_DIRECTORY)),
         name=reader.read_text(INDEX_NAME_NAME, DEFAULT_INDEX_NAME),
         documents_directory=Path(
             reader.read_text(DOCUMENTS_DIRECTORY_NAME, DEFAULT_DOCUMENTS_DIRECTORY)
+        ),
+        store=store,
+        qdrant_url=(
+            reader.require_url(QDRANT_URL_NAME)
+            if store is IndexStoreKind.QDRANT
+            else reader.read_url(QDRANT_URL_NAME)
+        ),
+        qdrant_timeout_seconds=reader.read_positive_float(
+            QDRANT_TIMEOUT_SECONDS_NAME, DEFAULT_QDRANT_TIMEOUT_SECONDS
+        ),
+        wait_seconds=reader.read_int(
+            INDEX_WAIT_SECONDS_NAME, DEFAULT_INDEX_WAIT_SECONDS, MIN_WAIT_SECONDS
         ),
     )
 

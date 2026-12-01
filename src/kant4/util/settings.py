@@ -23,6 +23,8 @@ DEFAULT_CONTEXT_RESERVED_OUTPUT_TOKENS = 1024
 DEFAULT_INDEX_DIRECTORY = ".index"
 DEFAULT_INDEX_NAME = "default"
 DEFAULT_DOCUMENTS_DIRECTORY = "data/raw"
+DEFAULT_QDRANT_TIMEOUT_SECONDS = 10.0
+DEFAULT_INDEX_WAIT_SECONDS = 0
 DEFAULT_API_PORT = 8000
 MIN_PORT = 1
 MAX_PORT = 65535
@@ -36,6 +38,11 @@ class TransportKind(StrEnum):
     FAKE = "fake"
     HTTP = "http"
     LOCAL = "local"
+
+
+class IndexStoreKind(StrEnum):
+    JSON = "json"
+    QDRANT = "qdrant"
 
 
 class RetrievalModeSetting(StrEnum):
@@ -134,6 +141,10 @@ class IndexSettings(SettingsModel):
     directory: Path = Path(DEFAULT_INDEX_DIRECTORY)
     name: str = Field(default=DEFAULT_INDEX_NAME, min_length=1)
     documents_directory: Path = Path(DEFAULT_DOCUMENTS_DIRECTORY)
+    store: IndexStoreKind = IndexStoreKind.JSON
+    qdrant_url: str | None = None
+    qdrant_timeout_seconds: float = Field(default=DEFAULT_QDRANT_TIMEOUT_SECONDS, gt=0)
+    wait_seconds: int = Field(default=DEFAULT_INDEX_WAIT_SECONDS, ge=0)
 
 
 class ObservabilitySettings(SettingsModel):
