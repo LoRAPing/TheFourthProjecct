@@ -17,9 +17,11 @@ from kant4.model_client.transports import (
 from kant4.observability import create_trace_recorder
 from kant4.rag.answering import (
     AnswerDefaults,
+    CachingAnswerService,
     RagAnswerService,
     SessionRecordingAnswerService,
 )
+from kant4.rag.cache import AnswerCacheScope, create_answer_cache
 from kant4.rag.context import ContextAssembler, TokenBudget
 from kant4.rag.indexing import (
     IndexStore,
@@ -27,7 +29,7 @@ from kant4.rag.indexing import (
     RagIndexer,
     create_qdrant_index_store,
 )
-from kant4.rag.prompting import extract_source_ids
+from kant4.rag.prompting import PROMPT_VERSION, extract_source_ids
 from kant4.rag.retrieval import (
     Bm25Searcher,
     DenseSearcher,
@@ -44,7 +46,13 @@ from kant4.shared_model.interfaces import (
     Retriever,
     SessionService,
 )
-from kant4.shared_model.types import GenConfig, IndexManifest, ModelRole, RetrievalMode
+from kant4.shared_model.types import (
+    GenConfig,
+    IndexManifest,
+    ModelRef,
+    ModelRole,
+    RetrievalMode,
+)
 from kant4.util import (
     ContextSettings,
     IndexSettings,
@@ -142,6 +150,28 @@ def build_token_budget(settings: ContextSettings) -> TokenBudget:
     )
 
 
+def build_answer_cache_scope(
+    settings: Settings,
+    retriever: Retriever,
+    defaults: AnswerDefaults,
+    model_ref: ModelRef,
+) -> AnswerCacheScope:
+    manifest = retriever.index
+    return AnswerCacheScope(
+        index_name=manifest.index_name,
+        embedder_id=manifest.embedder_id,
+        index_fingerprint=manifest.fingerprint,
+        reranker_id=create_reranker(settings).reranker_id,
+        retrieval_count=defaults.retrieval_count,
+        default_retrieval_mode=defaults.retrieval_mode,
+        prompt_version=PROMPT_VERSION,
+        model_ref=model_ref,
+        gen_config=defaults.gen_config,
+        context_max_input_tokens=settings.context.max_input_tokens,
+        context_reserved_output_tokens=settings.context.reserved_output_tokens,
+    )
+
+
 def create_answer_service(
     settings: Settings, retriever: Retriever, role: ModelRole = ModelRole.BASE
 ) -> AnswerService:
@@ -153,13 +183,24 @@ def create_answer_service(
             do_sample=False, max_new_tokens=budget.reserved_output_tokens
         ),
     )
-    answer_service = RagAnswerService(
+    generator = create_answer_generator(settings, role)
+    trace_recorder = create_trace_recorder(settings)
+    answer_service: AnswerService = RagAnswerService(
         retriever,
-        create_answer_generator(settings, role),
+        generator,
         ContextAssembler(budget, count_whitespace_tokens),
-        create_trace_recorder(settings),
+        trace_recorder,
         defaults,
     )
+    if settings.cache.answer_cache_enabled:
+        answer_service = CachingAnswerService(
+            answer_service,
+            create_answer_cache(settings.cache),
+            build_answer_cache_scope(
+                settings, retriever, defaults, generator.model_ref
+            ),
+            trace_recorder,
+        )
     return SessionRecordingAnswerService(answer_service, create_session_store(settings))
 
 
