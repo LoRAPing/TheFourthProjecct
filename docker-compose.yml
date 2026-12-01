@@ -68,6 +68,9 @@ services:
     environment:
       INDEX_DIR: /index
       INDEX_NAME: ${INDEX_NAME:-default}
+      INDEX_STORE: ${INDEX_STORE:-qdrant}
+      QDRANT_URL: http://qdrant:6333
+      INDEX_WAIT_SECONDS: ${INDEX_WAIT_SECONDS:-30}
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     volumes:
@@ -100,10 +103,15 @@ services:
     environment:
       INDEX_DIR: /index
       INDEX_NAME: ${INDEX_NAME:-default}
+      INDEX_STORE: ${INDEX_STORE:-qdrant}
+      QDRANT_URL: http://qdrant:6333
       DOCUMENTS_DIR: /data/raw
     volumes:
       - index_data:/index
       - ./data:/data:ro
+    depends_on:
+      qdrant:
+        condition: service_healthy
 
 volumes:
   qdrant_data:
