@@ -1,9 +1,10 @@
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 
 from kant4.model_client.transports import ChatRequest
-from kant4.rag.answering import AnswerValidator
+from kant4.rag.answering import AnswerValidator, SessionRecordingAnswerService
 from kant4.rag.assembly import (
     build_grounded_reply,
     build_token_budget,
@@ -12,16 +13,24 @@ from kant4.rag.assembly import (
     create_index_store,
     create_indexer,
     create_retriever,
+    create_session_service,
 )
 from kant4.rag.indexing import JsonFileIndexStore, QdrantIndexStore
 from kant4.rag.prompting import AnswerPromptTemplate
+from kant4.rag.session import NoSessionStore, PostgresSessionStore
 from kant4.shared_model.errors import IndexNotReadyError, InvalidInputError
-from kant4.shared_model.interfaces import AnswerService, Indexer, Retriever
+from kant4.shared_model.interfaces import (
+    AnswerService,
+    Indexer,
+    Retriever,
+    SessionService,
+)
 from kant4.shared_model.types import (
     AnswerStatus,
     ChatMessage,
     ContextItem,
     ModelRole,
+    QueryRequest,
     RetrievalMode,
 )
 from kant4.util import (
@@ -35,6 +44,8 @@ from kant4.util import (
     RerankSettings,
     RetrievalModeSetting,
     RetrievalSettings,
+    SessionSettings,
+    SessionStoreKind,
     Settings,
     TransportKind,
 )
@@ -50,10 +61,14 @@ from tests.rag.builders import (
     build_test_settings,
 )
 from tests.rag.conformance import assert_qa_result_follows_contract
+from tests.rag.session.builders import LEAKED_DATABASE_URL
+from tests.rag.session.fakes import FakeSessionDatabase
 
 MAX_INPUT = 500
 RESERVED = 100
 CONFIGURED_COUNT = 2
+ASSEMBLY_SESSION_ID = "session-assembly-1"
+SESSION_PAGE_LIMIT = 20
 
 
 def build_chat_request(user_text: str) -> ChatRequest:
@@ -357,3 +372,66 @@ async def test_create_answer_service_reports_tuned_model_identity(
     assert (
         result.response.meta.model_name == settings.generation.tuned.endpoint.model_name
     )
+
+
+def build_postgres_session_settings(settings: Settings) -> Settings:
+    return settings.model_copy(
+        update={
+            "session": SessionSettings(
+                store=SessionStoreKind.POSTGRES,
+                database_url=SecretStr(LEAKED_DATABASE_URL),
+            )
+        }
+    )
+
+
+def test_create_session_service_returns_the_no_op_store_by_default() -> None:
+    service = create_session_service(Settings())
+    assert isinstance(service, SessionService)
+    assert isinstance(service, NoSessionStore)
+
+
+def test_create_session_service_returns_a_postgres_store_for_postgres_settings(
+    fake_session_database: FakeSessionDatabase,
+) -> None:
+    settings = build_postgres_session_settings(Settings())
+    service = create_session_service(settings)
+    assert isinstance(service, PostgresSessionStore)
+    assert fake_session_database.connection_count == 0
+
+
+def test_create_session_service_returns_the_store_the_answer_service_writes_to(
+    tmp_path: Path, fake_session_database: FakeSessionDatabase
+) -> None:
+    settings = build_postgres_session_settings(build_test_settings(tmp_path))
+    retriever = create_retriever(settings, build_manifest_for_settings(settings))
+    create_answer_service(settings, retriever)
+    create_session_service(settings)
+    assert len(fake_session_database.pool_requests) == 1
+
+
+def test_create_answer_service_wraps_the_service_so_that_sessions_get_recorded(
+    tmp_path: Path,
+) -> None:
+    settings = build_test_settings(tmp_path)
+    retriever = create_retriever(settings, build_manifest_for_settings(settings))
+    assert isinstance(
+        create_answer_service(settings, retriever), SessionRecordingAnswerService
+    )
+
+
+async def test_create_answer_service_records_a_session_question_for_later_lookup(
+    tmp_path: Path, fake_session_database: FakeSessionDatabase
+) -> None:
+    settings = build_postgres_session_settings(build_test_settings(tmp_path))
+    retriever = create_retriever(settings, build_manifest_for_settings(settings))
+    service = create_answer_service(settings, retriever)
+    request = QueryRequest(question=SAMPLE_QUESTION, session_id=ASSEMBLY_SESSION_ID)
+    result = await service.answer_question(request, build_request_context())
+    session_info = await create_session_service(settings).get_session(
+        ASSEMBLY_SESSION_ID, SESSION_PAGE_LIMIT
+    )
+    assert session_info is not None
+    assert session_info.turn_count == 1
+    assert session_info.turns[0].answer == result.response.answer
+    assert fake_session_database.sessions[ASSEMBLY_SESSION_ID].turn_count == 1

@@ -15,7 +15,11 @@ from kant4.model_client.transports import (
     count_whitespace_tokens,
 )
 from kant4.observability import create_trace_recorder
-from kant4.rag.answering import AnswerDefaults, RagAnswerService
+from kant4.rag.answering import (
+    AnswerDefaults,
+    RagAnswerService,
+    SessionRecordingAnswerService,
+)
 from kant4.rag.context import ContextAssembler, TokenBudget
 from kant4.rag.indexing import (
     IndexStore,
@@ -31,12 +35,14 @@ from kant4.rag.retrieval import (
     ModeRetriever,
     RerankStep,
 )
+from kant4.rag.session import create_session_store
 from kant4.shared_model.errors import IndexNotReadyError, InvalidInputError
 from kant4.shared_model.interfaces import (
     AnswerService,
     Generator,
     Indexer,
     Retriever,
+    SessionService,
 )
 from kant4.shared_model.types import GenConfig, IndexManifest, ModelRole, RetrievalMode
 from kant4.util import (
@@ -147,10 +153,15 @@ def create_answer_service(
             do_sample=False, max_new_tokens=budget.reserved_output_tokens
         ),
     )
-    return RagAnswerService(
+    answer_service = RagAnswerService(
         retriever,
         create_answer_generator(settings, role),
         ContextAssembler(budget, count_whitespace_tokens),
         create_trace_recorder(settings),
         defaults,
     )
+    return SessionRecordingAnswerService(answer_service, create_session_store(settings))
+
+
+def create_session_service(settings: Settings) -> SessionService:
+    return create_session_store(settings)
