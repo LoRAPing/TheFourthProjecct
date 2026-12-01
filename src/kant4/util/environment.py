@@ -11,6 +11,7 @@ TRUE_WORDS = frozenset({"true", "1", "yes", "on"})
 FALSE_WORDS = frozenset({"false", "0", "no", "off"})
 ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
 POSTGRES_URL_PREFIXES = ("postgresql://", "postgres://")
+REDIS_URL_PREFIXES = ("redis://", "rediss://")
 
 
 def check_number_range(
@@ -44,6 +45,12 @@ def check_postgres_url(name: str, raw_value: str) -> str:
         raise SettingsError(
             name, "postgresql:// 또는 postgres:// 로 시작하는 주소여야 한다"
         )
+    return raw_value
+
+
+def check_redis_url(name: str, raw_value: str) -> str:
+    if not raw_value.startswith(REDIS_URL_PREFIXES):
+        raise SettingsError(name, "redis:// 또는 rediss:// 로 시작하는 주소여야 한다")
     return raw_value
 
 
@@ -90,6 +97,16 @@ class EnvironmentReader:
 
     def require_postgres_url(self, name: str) -> SecretStr:
         url = self.read_postgres_url(name)
+        if url is None:
+            raise SettingsError(name, "값이 필요하다")
+        return url
+
+    def read_redis_url(self, name: str) -> SecretStr | None:
+        value = self.read_optional_text(name)
+        return None if value is None else SecretStr(check_redis_url(name, value))
+
+    def require_redis_url(self, name: str) -> SecretStr:
+        url = self.read_redis_url(name)
         if url is None:
             raise SettingsError(name, "값이 필요하다")
         return url

@@ -9,6 +9,7 @@ from kant4.util.errors import SettingsError
 from kant4.util.settings import (
     DEFAULT_API_PORT,
     DEFAULT_BASE_MODEL_NAME,
+    DEFAULT_CACHE_TTL_SECONDS,
     DEFAULT_CONTEXT_MAX_INPUT_TOKENS,
     DEFAULT_CONTEXT_RESERVED_OUTPUT_TOKENS,
     DEFAULT_DATABASE_POOL_MAX,
@@ -24,6 +25,7 @@ from kant4.util.settings import (
     DEFAULT_INDEX_WAIT_SECONDS,
     DEFAULT_JUDGE_MODEL_NAME,
     DEFAULT_QDRANT_TIMEOUT_SECONDS,
+    DEFAULT_REDIS_TIMEOUT_SECONDS,
     DEFAULT_RERANK_MAX_INPUT_TOKENS,
     DEFAULT_RERANK_MODEL_NAME,
     DEFAULT_RETRIEVAL_COUNT,
@@ -31,10 +33,12 @@ from kant4.util.settings import (
     DEFAULT_TUNED_MODEL_NAME,
     MAX_PORT,
     MAX_RETRIEVAL_COUNT,
+    MIN_CACHE_TTL_SECONDS,
     MIN_DATABASE_POOL_MAX,
     MIN_PORT,
     MIN_RETRIEVAL_COUNT,
     ApiSettings,
+    CacheSettings,
     ChatModelSettings,
     ContextSettings,
     EmbeddingSettings,
@@ -82,6 +86,12 @@ SESSION_STORE_NAME = "SESSION_STORE"
 DATABASE_URL_NAME = "DATABASE_URL"
 DATABASE_TIMEOUT_SECONDS_NAME = "DATABASE_TIMEOUT_SECONDS"
 DATABASE_POOL_MAX_NAME = "DATABASE_POOL_MAX"
+REDIS_URL_NAME = "REDIS_URL"
+CACHE_ENABLED_NAME = "CACHE_ENABLED"
+CACHE_TTL_SECONDS_NAME = "CACHE_TTL_SECONDS"
+SESSION_CACHE_ENABLED_NAME = "SESSION_CACHE_ENABLED"
+SESSION_CACHE_TTL_SECONDS_NAME = "SESSION_CACHE_TTL_SECONDS"
+REDIS_TIMEOUT_SECONDS_NAME = "REDIS_TIMEOUT_SECONDS"
 API_PORT_NAME = "API_PORT"
 LOG_LEVEL_NAME = "LOG_LEVEL"
 MIN_TOKEN_LIMIT = 1
@@ -251,6 +261,31 @@ def load_session_settings(reader: EnvironmentReader) -> SessionSettings:
     )
 
 
+def load_cache_settings(reader: EnvironmentReader) -> CacheSettings:
+    answer_cache_enabled = reader.read_bool(CACHE_ENABLED_NAME, default=False)
+    session_cache_enabled = reader.read_bool(SESSION_CACHE_ENABLED_NAME, default=False)
+    return CacheSettings(
+        redis_url=(
+            reader.require_redis_url(REDIS_URL_NAME)
+            if answer_cache_enabled or session_cache_enabled
+            else reader.read_redis_url(REDIS_URL_NAME)
+        ),
+        answer_cache_enabled=answer_cache_enabled,
+        answer_cache_ttl_seconds=reader.read_int(
+            CACHE_TTL_SECONDS_NAME, DEFAULT_CACHE_TTL_SECONDS, MIN_CACHE_TTL_SECONDS
+        ),
+        session_cache_enabled=session_cache_enabled,
+        session_cache_ttl_seconds=reader.read_int(
+            SESSION_CACHE_TTL_SECONDS_NAME,
+            DEFAULT_CACHE_TTL_SECONDS,
+            MIN_CACHE_TTL_SECONDS,
+        ),
+        redis_timeout_seconds=reader.read_positive_float(
+            REDIS_TIMEOUT_SECONDS_NAME, DEFAULT_REDIS_TIMEOUT_SECONDS
+        ),
+    )
+
+
 def read_langfuse_secret(
     reader: EnvironmentReader, name: str, enabled: bool
 ) -> SecretStr | None:
@@ -285,6 +320,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         context=load_context_settings(reader),
         index=load_index_settings(reader),
         session=load_session_settings(reader),
+        cache=load_cache_settings(reader),
         observability=load_observability_settings(reader),
         api=load_api_settings(reader),
         log_level=reader.read_enum(LOG_LEVEL_NAME, LogLevel, LogLevel.INFO),

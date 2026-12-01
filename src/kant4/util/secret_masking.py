@@ -4,7 +4,12 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import SecretStr
 
-from kant4.util.settings import ModelEndpointSettings, SessionSettings, Settings
+from kant4.util.settings import (
+    CacheSettings,
+    ModelEndpointSettings,
+    SessionSettings,
+    Settings,
+)
 
 MASK_PLACEHOLDER = "***"
 MIN_SECRET_LENGTH = 4
@@ -48,14 +53,22 @@ def find_url_password(url: str) -> str | None:
         return None
 
 
-def collect_database_secret_values(session: SessionSettings) -> list[str]:
-    if session.database_url is None:
+def collect_url_secret_values(url_secret: SecretStr | None) -> list[str]:
+    if url_secret is None:
         return []
-    database_url = session.database_url.get_secret_value()
-    password = find_url_password(database_url)
+    url = url_secret.get_secret_value()
+    password = find_url_password(url)
     if password is None:
-        return [database_url]
-    return list(dict.fromkeys([database_url, password, unquote(password)]))
+        return [url]
+    return list(dict.fromkeys([url, password, unquote(password)]))
+
+
+def collect_database_secret_values(session: SessionSettings) -> list[str]:
+    return collect_url_secret_values(session.database_url)
+
+
+def collect_redis_secret_values(cache: CacheSettings) -> list[str]:
+    return collect_url_secret_values(cache.redis_url)
 
 
 def collect_secret_values(settings: Settings) -> tuple[str, ...]:
@@ -74,4 +87,5 @@ def collect_secret_values(settings: Settings) -> tuple[str, ...]:
             secrets.append(observability_secret)
     secret_values = [secret.get_secret_value() for secret in secrets]
     secret_values.extend(collect_database_secret_values(settings.session))
+    secret_values.extend(collect_redis_secret_values(settings.cache))
     return tuple(secret_values)

@@ -28,6 +28,9 @@ DEFAULT_INDEX_WAIT_SECONDS = 0
 DEFAULT_DATABASE_TIMEOUT_SECONDS = 2.0
 DEFAULT_DATABASE_POOL_MAX = 4
 MIN_DATABASE_POOL_MAX = 1
+DEFAULT_CACHE_TTL_SECONDS = 3600
+DEFAULT_REDIS_TIMEOUT_SECONDS = 0.5
+MIN_CACHE_TTL_SECONDS = 1
 DEFAULT_API_PORT = 8000
 MIN_PORT = 1
 MAX_PORT = 65535
@@ -166,6 +169,19 @@ class SessionSettings(SettingsModel):
     )
 
 
+class CacheSettings(SettingsModel):
+    redis_url: SecretStr | None = None
+    answer_cache_enabled: bool = False
+    answer_cache_ttl_seconds: int = Field(
+        default=DEFAULT_CACHE_TTL_SECONDS, ge=MIN_CACHE_TTL_SECONDS
+    )
+    session_cache_enabled: bool = False
+    session_cache_ttl_seconds: int = Field(
+        default=DEFAULT_CACHE_TTL_SECONDS, ge=MIN_CACHE_TTL_SECONDS
+    )
+    redis_timeout_seconds: float = Field(default=DEFAULT_REDIS_TIMEOUT_SECONDS, gt=0)
+
+
 class ObservabilitySettings(SettingsModel):
     enabled: bool = False
     public_key: SecretStr | None = None
@@ -190,6 +206,7 @@ class Settings(SettingsModel):
     context: ContextSettings = Field(default_factory=ContextSettings)
     index: IndexSettings = Field(default_factory=IndexSettings)
     session: SessionSettings = Field(default_factory=SessionSettings)
+    cache: CacheSettings = Field(default_factory=CacheSettings)
     observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
     api: ApiSettings = Field(default_factory=ApiSettings)
     log_level: LogLevel = LogLevel.INFO
