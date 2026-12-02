@@ -150,7 +150,3 @@ def build_target_dataset() -> int:
         return 1
     print_dataset_summary(input_line_count, kept_doc_type_counts, arguments.output)
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(build_target_dataset())
