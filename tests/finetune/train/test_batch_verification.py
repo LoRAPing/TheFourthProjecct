@@ -1,7 +1,10 @@
 import pytest
 
-from finetune.train.batch_verification import CapturedBatch, compare_example_with_batch
-from finetune.train.chat_tokenization import IGNORE_LABEL_ID, TrainingExample
+from kant4.finetune.train.batch_verification import (
+    CapturedBatch,
+    compare_example_with_batch,
+)
+from kant4.finetune.train.chat_tokenization import IGNORE_LABEL_ID, TrainingExample
 
 END_OF_TURN_ID = 2
 PAD_ID = 0
@@ -16,7 +19,9 @@ SHORT_ROW_IDS = [31, 32, END_OF_TURN_ID]
 
 def build_batch(long_row_labels: list[int], pad_side: str) -> CapturedBatch:
     padding = [PAD_ID] * 3
-    short_ids = SHORT_ROW_IDS + padding if pad_side == "right" else padding + SHORT_ROW_IDS
+    short_ids = (
+        SHORT_ROW_IDS + padding if pad_side == "right" else padding + SHORT_ROW_IDS
+    )
     short_mask = [1, 1, 1, 0, 0, 0] if pad_side == "right" else [0, 0, 0, 1, 1, 1]
     short_labels = [
         label if mask else IGNORE_LABEL_ID for label, mask in zip(short_ids, short_mask)
@@ -31,7 +36,11 @@ def build_batch(long_row_labels: list[int], pad_side: str) -> CapturedBatch:
 @pytest.mark.parametrize("pad_side", ["right", "left"])
 def test_compare_example_with_batch_passes_for_same_tokens_and_labels(pad_side):
     comparison = compare_example_with_batch(
-        LONG_EXAMPLE, build_batch(list(LONG_EXAMPLE.labels), pad_side), 1, END_OF_TURN_ID, 2048
+        LONG_EXAMPLE,
+        build_batch(list(LONG_EXAMPLE.labels), pad_side),
+        1,
+        END_OF_TURN_ID,
+        2048,
     )
 
     assert comparison["passed"] is True
@@ -47,7 +56,11 @@ def test_compare_example_with_batch_strips_padding_from_shorter_row():
     )
 
     comparison = compare_example_with_batch(
-        short_example, build_batch(list(LONG_EXAMPLE.labels), "left"), 0, END_OF_TURN_ID, 2048
+        short_example,
+        build_batch(list(LONG_EXAMPLE.labels), "left"),
+        0,
+        END_OF_TURN_ID,
+        2048,
     )
 
     assert comparison["passed"] is True
@@ -72,9 +85,15 @@ def test_compare_example_with_batch_detects_unmasked_padding_and_wrong_end_token
     batch = build_batch([IGNORE_LABEL_ID] * 3 + [21, 22, 23], "right")
     batch["labels"][0] = [31, 32, END_OF_TURN_ID, PAD_ID, PAD_ID, PAD_ID]
 
-    long_comparison = compare_example_with_batch(LONG_EXAMPLE, batch, 1, END_OF_TURN_ID, 2048)
+    long_comparison = compare_example_with_batch(
+        LONG_EXAMPLE, batch, 1, END_OF_TURN_ID, 2048
+    )
     short_comparison = compare_example_with_batch(
-        TrainingExample(SHORT_ROW_IDS, [1, 1, 1], SHORT_ROW_IDS, 0), batch, 0, END_OF_TURN_ID, 2048
+        TrainingExample(SHORT_ROW_IDS, [1, 1, 1], SHORT_ROW_IDS, 0),
+        batch,
+        0,
+        END_OF_TURN_ID,
+        2048,
     )
 
     assert long_comparison["last_label_is_end_of_turn"] is False

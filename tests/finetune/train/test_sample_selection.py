@@ -1,6 +1,6 @@
-from finetune.train.chat_tokenization import TrainingExample
-from finetune.train.jsonl_source import QaRecord
-from finetune.train.sample_selection import PreparedRow, order_training_rows
+from kant4.finetune.train.chat_tokenization import TrainingExample
+from kant4.finetune.train.jsonl_source import QaRecord
+from kant4.finetune.train.sample_selection import PreparedRow, order_training_rows
 
 
 def build_prepared_row(row_number: int, token_count: int) -> PreparedRow:
@@ -17,13 +17,15 @@ def build_prepared_row(row_number: int, token_count: int) -> PreparedRow:
 
 
 def build_rows() -> list[PreparedRow]:
-    return [build_prepared_row(row_number, 10 + row_number) for row_number in range(1, 11)] + [
-        build_prepared_row(20, 2000)
-    ]
+    return [
+        build_prepared_row(row_number, 10 + row_number) for row_number in range(1, 11)
+    ] + [build_prepared_row(20, 2000)]
 
 
 def test_order_training_rows_is_deterministic_for_same_rows_and_seed():
-    first_order = order_training_rows(build_rows(), data_seed=3407, max_train_samples=None)
+    first_order = order_training_rows(
+        build_rows(), data_seed=3407, max_train_samples=None
+    )
     reversed_input_order = order_training_rows(
         list(reversed(build_rows())), data_seed=3407, max_train_samples=None
     )

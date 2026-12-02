@@ -2,7 +2,7 @@ import hashlib
 
 import pytest
 
-from finetune.train.jsonl_source import (
+from kant4.finetune.train.jsonl_source import (
     QaRecord,
     build_qa_record,
     compute_file_sha256,
@@ -17,7 +17,10 @@ def test_compute_file_sha256_hashes_file_bytes(tmp_path):
     source_path = tmp_path / "rows.jsonl"
     source_path.write_bytes("한글\n".encode())
 
-    assert compute_file_sha256(source_path) == hashlib.sha256("한글\n".encode()).hexdigest()
+    assert (
+        compute_file_sha256(source_path)
+        == hashlib.sha256("한글\n".encode()).hexdigest()
+    )
 
 
 def test_read_jsonl_rows_keeps_original_line_numbers_across_blank_lines(tmp_path):
@@ -46,7 +49,11 @@ def test_find_missing_required_fields_lists_empty_or_non_text_fields():
     record = {"context": "지문", "question": "  ", "reference_answer": 3}
 
     assert find_missing_required_fields(record) == ["question", "reference_answer"]
-    assert find_missing_required_fields({}) == ["context", "question", "reference_answer"]
+    assert find_missing_required_fields({}) == [
+        "context",
+        "question",
+        "reference_answer",
+    ]
 
 
 def test_build_qa_record_reads_fields_and_optional_ids():
@@ -58,6 +65,8 @@ def test_build_qa_record_reads_fields_and_optional_ids():
         "reference_answer": "답",
     }
 
-    assert build_qa_record(record) == QaRecord("지문", "질문", "답", record_id="7", doc_id=None)
+    assert build_qa_record(record) == QaRecord(
+        "지문", "질문", "답", record_id="7", doc_id=None
+    )
     with pytest.raises(ValueError, match="reference_answer"):
         build_qa_record({"context": "지문", "question": "질문"})

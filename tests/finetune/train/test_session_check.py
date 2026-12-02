@@ -6,8 +6,8 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("trl")
 
-from finetune.train import session_check
-from finetune.train.session_check import (
+from kant4.finetune.train import session_check
+from kant4.finetune.train.session_check import (
     GIB,
     collect_session_report,
     inspect_resume_run_dir,
@@ -21,7 +21,7 @@ from finetune.train.session_check import (
     read_peak_vram,
     reset_peak_vram_stats,
 )
-from finetune.train.sft_training import REQUIRED_CHECKPOINT_FILES
+from kant4.finetune.train.sft_training import REQUIRED_CHECKPOINT_FILES
 
 
 @pytest.fixture
@@ -31,7 +31,9 @@ def fake_cuda(monkeypatch):
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (20 * GIB, 24 * GIB))
     monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda: 21 * GIB)
     monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda: 18.5 * GIB)
-    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda: calls.append("reset"))
+    monkeypatch.setattr(
+        torch.cuda, "reset_peak_memory_stats", lambda: calls.append("reset")
+    )
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda index: "NVIDIA L4")
     return calls
 
@@ -73,7 +75,9 @@ def test_is_l4_gpu_matches_whole_model_name(gpu_name, expected):
 
 def test_read_nvidia_driver_version_uses_timeout(monkeypatch):
     run_calls = []
-    monkeypatch.setattr(session_check.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(
+        session_check.shutil, "which", lambda name: "/usr/bin/nvidia-smi"
+    )
     monkeypatch.setattr(
         session_check.subprocess,
         "run",
@@ -94,7 +98,9 @@ def test_read_nvidia_driver_version_handles_missing_tool_and_timeout(monkeypatch
     def raise_timeout(command, **options):
         raise subprocess.TimeoutExpired(command, options["timeout"])
 
-    monkeypatch.setattr(session_check.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(
+        session_check.shutil, "which", lambda name: "/usr/bin/nvidia-smi"
+    )
     monkeypatch.setattr(session_check.subprocess, "run", raise_timeout)
     assert read_nvidia_driver_version() is None
 
@@ -132,11 +138,16 @@ def test_inspect_resume_run_dir_reports_manifests_and_checkpoint_files(tmp_path)
 
 def test_is_drive_path_used_checks_all_configured_paths(sft_settings):
     drive_resume = dataclasses.replace(
-        sft_settings, output_root="/tmp/runs", resume_run_dir="/content/drive/MyDrive/run"
+        sft_settings,
+        output_root="/tmp/runs",
+        resume_run_dir="/content/drive/MyDrive/run",
     )
 
     assert is_drive_path_used(sft_settings) is True
-    assert is_drive_path_used(dataclasses.replace(sft_settings, output_root="/tmp/runs")) is False
+    assert (
+        is_drive_path_used(dataclasses.replace(sft_settings, output_root="/tmp/runs"))
+        is False
+    )
     assert is_drive_path_used(drive_resume) is True
 
 

@@ -8,8 +8,8 @@ huggingface_hub = pytest.importorskip("huggingface_hub")
 from huggingface_hub.utils import get_session
 from huggingface_hub.utils._http import default_client_factory
 
-from finetune.train import hub_publishing
-from finetune.train.hub_publishing import (
+from kant4.finetune.train import hub_publishing
+from kant4.finetune.train.hub_publishing import (
     FINAL_MODEL_UPLOAD_PATTERNS,
     configure_hub_timeout,
     download_model_snapshot,
@@ -35,7 +35,9 @@ class FakeHubApi:
         return SimpleNamespace(private=self.private)
 
     def list_repo_refs(self, repo_id):
-        return SimpleNamespace(branches=[SimpleNamespace(name=name) for name in self.branches])
+        return SimpleNamespace(
+            branches=[SimpleNamespace(name=name) for name in self.branches]
+        )
 
     def create_branch(self, repo_id, *, branch, exist_ok):
         self.created_branches.append((branch, exist_ok))
@@ -59,7 +61,11 @@ def fake_colab_secrets(monkeypatch):
 
 @pytest.fixture
 def final_model_dir(tmp_path):
-    for filename in ("adapter_model.safetensors", "adapter_config.json", "tokenizer_config.json"):
+    for filename in (
+        "adapter_model.safetensors",
+        "adapter_config.json",
+        "tokenizer_config.json",
+    ):
         (tmp_path / filename).write_text("{}", encoding="utf-8")
     return tmp_path
 
@@ -101,7 +107,10 @@ def test_verify_private_repo_branch_creates_only_missing_branch():
     existing_report = verify_private_repo_branch(existing_api, "team/model", "smoke")
     missing_report = verify_private_repo_branch(missing_api, "team/model", "smoke")
 
-    assert (existing_report.branch_created, existing_api.created_branches) == (False, [])
+    assert (existing_report.branch_created, existing_api.created_branches) == (
+        False,
+        [],
+    )
     assert (missing_report.branch_created, missing_api.created_branches) == (
         True,
         [("smoke", True)],
@@ -111,7 +120,9 @@ def test_verify_private_repo_branch_creates_only_missing_branch():
 def test_upload_final_model_uploads_allowed_files_in_one_commit(final_model_dir):
     hub_api = FakeHubApi()
 
-    commit_sha = upload_final_model(hub_api, "team/model", "smoke", final_model_dir, "smoke run")
+    commit_sha = upload_final_model(
+        hub_api, "team/model", "smoke", final_model_dir, "smoke run"
+    )
 
     assert commit_sha == COMMIT_SHA
     assert hub_api.upload_arguments == {
@@ -123,7 +134,9 @@ def test_upload_final_model_uploads_allowed_files_in_one_commit(final_model_dir)
     }
 
 
-def test_upload_final_model_rejects_missing_files_and_bad_commit_sha(tmp_path, final_model_dir):
+def test_upload_final_model_rejects_missing_files_and_bad_commit_sha(
+    tmp_path, final_model_dir
+):
     with pytest.raises(FileNotFoundError, match="adapter_model.safetensors"):
         upload_final_model(FakeHubApi(), "team/model", "smoke", tmp_path / "empty", "m")
     with pytest.raises(ValueError, match="40자리"):
@@ -149,7 +162,9 @@ def test_download_model_snapshot_pins_commit_and_timeout(monkeypatch, tmp_path):
         lambda **arguments: download_arguments.update(arguments) or str(tmp_path),
     )
 
-    downloaded_dir = download_model_snapshot("team/model", COMMIT_SHA, "hf_x", tmp_path, 30.0)
+    downloaded_dir = download_model_snapshot(
+        "team/model", COMMIT_SHA, "hf_x", tmp_path, 30.0
+    )
 
     assert downloaded_dir == str(tmp_path)
     assert download_arguments == {

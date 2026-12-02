@@ -1,0 +1,6 @@
+PATH_HEALTH = "/health"
+PATH_USER_QUERY = "/userquery"
+PATH_SESSION = "/session/{session_id}"
+SESSION_DEFAULT_LIMIT = 20
+SESSION_MIN_LIMIT = 1
+SESSION_MAX_LIMIT = 100

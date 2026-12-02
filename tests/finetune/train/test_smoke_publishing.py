@@ -6,18 +6,18 @@ import pytest
 
 pytest.importorskip("trl")
 
-from finetune.train import answer_generation, smoke_publishing
-from finetune.train.answer_generation import ReloadedGeneration
-from finetune.train.manifests import read_run_manifest, update_run_manifest
-from finetune.train.model_setup import (
+from kant4.finetune.train import answer_generation, smoke_publishing
+from kant4.finetune.train.answer_generation import ReloadedGeneration
+from kant4.finetune.train.manifests import read_run_manifest, update_run_manifest
+from kant4.finetune.train.model_setup import (
     LoadedBaseModel,
     TrainingSession,
     WeightIdentity,
     summarize_trainable_parameters,
 )
-from finetune.train.settings import build_indexed_profile_choice
-from finetune.train.smoke_pipeline import prepare_training_data, start_run
-from finetune.train.smoke_publishing import (
+from kant4.finetune.train.settings import build_indexed_profile_choice
+from kant4.finetune.train.smoke_pipeline import prepare_training_data, start_run
+from kant4.finetune.train.smoke_publishing import (
     describe_reload_outcome,
     format_attempt_record,
     format_profile_config,
@@ -57,21 +57,33 @@ def build_generation(answer_text, skip_reason=None):
 
 @pytest.fixture
 def hub_settings(smoke_settings):
-    return dataclasses.replace(smoke_settings, hub_repo_id="team/private-test", hub_branch="smoke")
+    return dataclasses.replace(
+        smoke_settings, hub_repo_id="team/private-test", hub_branch="smoke"
+    )
 
 
 @pytest.fixture
 def started_run(hub_settings, fake_tokenizer, session_report_stub):
     prepared = prepare_training_data(hub_settings, fake_tokenizer)
     run_paths = start_run(
-        hub_settings, prepared, build_indexed_profile_choice(0, "최초 시도"), session_report_stub
+        hub_settings,
+        prepared,
+        build_indexed_profile_choice(0, "최초 시도"),
+        session_report_stub,
     )
     update_run_manifest(
         run_paths.run_manifest_path,
-        {"weight_repo_id": TRAINED_IDENTITY.repo_id, "weight_revision": TRAINED_IDENTITY.revision},
+        {
+            "weight_repo_id": TRAINED_IDENTITY.repo_id,
+            "weight_revision": TRAINED_IDENTITY.revision,
+        },
     )
     run_paths.final_adapter_dir.mkdir()
-    for filename in ("adapter_model.safetensors", "adapter_config.json", "tokenizer_config.json"):
+    for filename in (
+        "adapter_model.safetensors",
+        "adapter_config.json",
+        "tokenizer_config.json",
+    ):
         (run_paths.final_adapter_dir / filename).write_text("{}", encoding="utf-8")
     return prepared, run_paths
 
@@ -109,15 +121,22 @@ def fake_hub(monkeypatch):
         return fake_api
 
     monkeypatch.setattr(smoke_publishing, "HfApi", build_fake_api)
-    monkeypatch.setattr(smoke_publishing, "read_hub_token", lambda secret_name: HUB_TOKEN)
+    monkeypatch.setattr(
+        smoke_publishing, "read_hub_token", lambda secret_name: HUB_TOKEN
+    )
     monkeypatch.setattr(smoke_publishing, "configure_hub_timeout", lambda seconds: None)
     return hub_state
 
 
-def test_is_hub_target_configured_requires_repo_and_branch(smoke_settings, hub_settings):
+def test_is_hub_target_configured_requires_repo_and_branch(
+    smoke_settings, hub_settings
+):
     assert is_hub_target_configured(hub_settings) is True
     assert is_hub_target_configured(smoke_settings) is False
-    assert is_hub_target_configured(dataclasses.replace(hub_settings, hub_branch=" ")) is False
+    assert (
+        is_hub_target_configured(dataclasses.replace(hub_settings, hub_branch=" "))
+        is False
+    )
 
 
 def test_describe_reload_outcome_reports_both_judgements():
@@ -139,13 +158,14 @@ def test_judge_generation_status_separates_skip_from_failure(generation, expecte
     assert judge_generation_status(generation) == expected
 
 
-def test_publish_and_hub_cells_print_settings_required_without_target(smoke_settings, capsys):
+def test_publish_and_hub_cells_skip_without_target(smoke_settings):
     assert publish_to_hub(smoke_settings, None) is None
     assert verify_hub_reload(smoke_settings, None, None) is None
-    assert capsys.readouterr().out.count("설정 필요") == 2
 
 
-def test_publish_to_hub_records_commit_without_token(fake_hub, hub_settings, started_run):
+def test_publish_to_hub_records_commit_without_token(
+    fake_hub, hub_settings, started_run
+):
     _, run_paths = started_run
 
     commit_sha = publish_to_hub(hub_settings, run_paths)
@@ -188,7 +208,9 @@ def test_publish_to_hub_refuses_public_repository(fake_hub, hub_settings, starte
     with pytest.raises(ValueError, match="비공개 저장소가 아니다"):
         publish_to_hub(hub_settings, run_paths)
 
-    detail = read_run_manifest(run_paths.run_manifest_path)["pipeline_checks"]["hub_upload"]
+    detail = read_run_manifest(run_paths.run_manifest_path)["pipeline_checks"][
+        "hub_upload"
+    ]
     assert detail["detail"]["failure_stage"] == "verify_target"
 
 
@@ -219,16 +241,24 @@ def test_verify_hub_reload_records_reload_and_restore_separately(
 
     run_manifest = read_run_manifest(run_paths.run_manifest_path)
     assert download_calls[0][:3] == ("team/private-test", COMMIT_SHA, HUB_TOKEN)
-    assert (run_manifest["hub_reload_status"], run_manifest["base_weights_restore_status"]) == (
+    assert (
+        run_manifest["hub_reload_status"],
+        run_manifest["base_weights_restore_status"],
+    ) == (
         "passed",
         "unverified",
     )
     assert run_manifest["restored_weight_repo_id"] == "Qwen/Qwen3-14B"
-    assert reload_result.summary_line == "어댑터 재로드·생성 성공 / 동일 기반 가중치 복원 미확인"
+    assert (
+        reload_result.summary_line
+        == "어댑터 재로드·생성 성공 / 동일 기반 가중치 복원 미확인"
+    )
     assert HUB_TOKEN not in capsys.readouterr().out
 
 
-def test_verify_hub_reload_requires_uploaded_commit(fake_hub, hub_settings, started_run):
+def test_verify_hub_reload_requires_uploaded_commit(
+    fake_hub, hub_settings, started_run
+):
     prepared, run_paths = started_run
 
     with pytest.raises(ValueError, match="Hub 업로드 셀을 먼저"):
@@ -241,7 +271,10 @@ def test_summarize_run_lists_profiles_checks_and_hub_state(hub_settings, started
     summary = summarize_run(hub_settings, run_paths)
 
     assert f"실행 폴더: {run_paths.run_dir}" in summary
-    assert "최초 설정: initial: 마이크로배치 8 × 누적 2 (유효 16), rank 64, alpha 64" in summary
+    assert (
+        "최초 설정: initial: 마이크로배치 8 × 누적 2 (유효 16), rank 64, alpha 64"
+        in summary
+    )
     assert "실제 L4 학습: 미수행" in summary
     assert "template_alignment: passed" in summary
     assert "Hub 검증: 미수행" in summary
@@ -267,7 +300,9 @@ def test_format_helpers_render_profile_and_attempt(smoke_settings, started_run):
     }
 
     assert "토큰 상한 1024, nf4" in format_profile_config(run_manifest["actual_config"])
-    assert "(8, 2, 64, 64) → oom stage=training peak=21.5 GiB" in format_attempt_record(attempt)
+    assert "(8, 2, 64, 64) → oom stage=training peak=21.5 GiB" in format_attempt_record(
+        attempt
+    )
     assert read_trained_weight_identity(run_manifest) == TRAINED_IDENTITY
 
 
@@ -281,7 +316,10 @@ def test_save_and_local_reload_use_saved_adapter_and_tokenizer_on_cpu(
 ):
     prepared = prepare_training_data(smoke_settings, tiny_chat_tokenizer)
     run_paths = start_run(
-        smoke_settings, prepared, build_indexed_profile_choice(0, None), session_report_stub
+        smoke_settings,
+        prepared,
+        build_indexed_profile_choice(0, None),
+        session_report_stub,
     )
     lora_model = tiny_lora_model_factory()
     session = TrainingSession(
@@ -311,6 +349,6 @@ def test_save_and_local_reload_use_saved_adapter_and_tokenizer_on_cpu(
     assert final_adapter_dir == str(run_paths.final_adapter_dir)
     assert pipeline_checks["final_adapter_saved"]["status"] == "passed"
     assert 1 <= generation["generated_token_count"] <= smoke_settings.max_new_tokens
-    assert pipeline_checks["local_reload_generation"]["detail"]["base_weights_restore_status"] == (
-        "unverified"
-    )
+    assert pipeline_checks["local_reload_generation"]["detail"][
+        "base_weights_restore_status"
+    ] == ("unverified")

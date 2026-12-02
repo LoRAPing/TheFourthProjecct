@@ -25,11 +25,16 @@ KANT 4번째 팀프로젝트. Qwen3-14B를 SFT(LoRA/QLoRA)로 학습하고, 학�
 
 ## 검사 명령
 
+파이썬 코드는 ruff · pyright · mypy · pytest 로 검사하고, 설정은 루트 `pyproject.toml` 한 곳에 둔다. 줄 길이는 ruff 설정을 따른다.
+
 ```bash
-uv sync --group dev --group finetune-cpu
 uv run ruff check src tests
 uv run ruff format --check src tests
-uv run pytest -q tests
+uv run pyright
+uv run mypy src tests
+uv run pytest -q tests/<바뀐 폴더>
 ```
 
-`finetune-cpu` 그룹이 없으면 torch · transformers · trl 이 필요한 테스트는 skip 된다.
+`demo/` 는 Node 프로젝트라 이 검사 대상이 아니고 `npm run lint` · `typecheck` · `build` 를 쓴다.
+
+`finetune` 테스트 중 torch · transformers · trl 이 필요한 것은 `uv sync --group dev --group finetune-cpu` 뒤에 돈다. 이 그룹이 없으면 skip 된다.

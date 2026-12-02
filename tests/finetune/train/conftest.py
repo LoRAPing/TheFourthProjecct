@@ -4,15 +4,22 @@ from pathlib import Path
 
 import pytest
 
-from finetune.train.chat_tokenization import ChatMessage
-from finetune.train.settings import SftRunSettings
-from rag.prompts import DISCLOSURE_QA_SYSTEM_INSTRUCTION, DISCLOSURE_QA_USER_TEMPLATE
+from kant4.finetune.train.chat_tokenization import ChatMessage
+from kant4.finetune.train.prompts import (
+    DISCLOSURE_QA_SYSTEM_INSTRUCTION,
+    DISCLOSURE_QA_USER_TEMPLATE,
+)
+from kant4.finetune.train.settings import SftRunSettings
 
 SPECIAL_TOKEN_IDS = {"<|im_start|>": 1, "<|im_end|>": 2, "<think>": 3, "</think>": 4}
 CHARACTER_ID_OFFSET = 1000
-SPECIAL_TOKEN_PATTERN = re.compile("(" + "|".join(map(re.escape, SPECIAL_TOKEN_IDS)) + ")")
+SPECIAL_TOKEN_PATTERN = re.compile(
+    "(" + "|".join(map(re.escape, SPECIAL_TOKEN_IDS)) + ")"
+)
 EMPTY_THINK_BLOCK = "<think>\n\n</think>\n\n"
-QWEN3_STYLE_CHAT_TEMPLATE = "{%- if enable_thinking is defined and enable_thinking is false %}"
+QWEN3_STYLE_CHAT_TEMPLATE = (
+    "{%- if enable_thinking is defined and enable_thinking is false %}"
+)
 
 
 class FakeQwenTokenizer:
@@ -34,7 +41,9 @@ class FakeQwenTokenizer:
             if text_piece in SPECIAL_TOKEN_IDS:
                 token_ids.append(SPECIAL_TOKEN_IDS[text_piece])
             else:
-                token_ids.extend(CHARACTER_ID_OFFSET + ord(character) for character in text_piece)
+                token_ids.extend(
+                    CHARACTER_ID_OFFSET + ord(character) for character in text_piece
+                )
         return token_ids
 
     def decode(self, token_ids: list[int]) -> str:
@@ -60,12 +69,15 @@ class FakeQwenTokenizer:
         rendered_text = ""
         for message_index, message in enumerate(conversation):
             is_last_assistant = (
-                message["role"] == "assistant" and message_index == len(conversation) - 1
+                message["role"] == "assistant"
+                and message_index == len(conversation) - 1
             )
             think_block = EMPTY_THINK_BLOCK if is_last_assistant else ""
             if not self.think_block_on_last_assistant:
                 think_block = ""
-            rendered_text += f"<|im_start|>{message['role']}\n{think_block}{message['content']}"
+            rendered_text += (
+                f"<|im_start|>{message['role']}\n{think_block}{message['content']}"
+            )
             rendered_text += "<|im_end|>\n"
         if add_generation_prompt:
             rendered_text += "<|im_start|>assistant\n"
@@ -86,7 +98,9 @@ def fake_tokenizer_class() -> type[FakeQwenTokenizer]:
 
 @pytest.fixture
 def sft_settings() -> SftRunSettings:
-    return SftRunSettings(dataset_path="data/finetune/raw_test.jsonl", dataset_type="raw_test")
+    return SftRunSettings(
+        dataset_path="data/finetune/raw_test.jsonl", dataset_type="raw_test"
+    )
 
 
 SMOKE_SENTENCE = "당기 매출액은 전기 대비 12.5% 증가했다. "
@@ -129,8 +143,12 @@ def smoke_dataset_path(tmp_path) -> Path:
     dataset_lines[3:3] = [
         "",
         "{oops",
-        json.dumps({"id": "missing", "context": "지문", "question": "질문"}, ensure_ascii=False),
-        json.dumps(build_smoke_record("too-long", SMOKE_TOO_LONG_REPEATS), ensure_ascii=False),
+        json.dumps(
+            {"id": "missing", "context": "지문", "question": "질문"}, ensure_ascii=False
+        ),
+        json.dumps(
+            build_smoke_record("too-long", SMOKE_TOO_LONG_REPEATS), ensure_ascii=False
+        ),
     ]
     dataset_path = tmp_path / "raw_test.jsonl"
     dataset_path.write_text("\n".join(dataset_lines) + "\n", encoding="utf-8")
@@ -184,8 +202,12 @@ def tiny_chat_tokenizer():
         | set(map(chr, range(0xAC00, 0xD7A4)))
         | set(DISCLOSURE_QA_SYSTEM_INSTRUCTION + DISCLOSURE_QA_USER_TEMPLATE)
     )
-    vocabulary = {token: index for index, token in enumerate([*TINY_SPECIAL_TOKENS, *characters])}
-    backend = tokenizers.Tokenizer(tokenizers.models.WordLevel(vocab=vocabulary, unk_token="<unk>"))
+    vocabulary = {
+        token: index for index, token in enumerate([*TINY_SPECIAL_TOKENS, *characters])
+    }
+    backend = tokenizers.Tokenizer(
+        tokenizers.models.WordLevel(vocab=vocabulary, unk_token="<unk>")
+    )
     backend.pre_tokenizer = tokenizers.pre_tokenizers.Split(
         tokenizers.Regex(r"[\s\S]"), behavior="isolated"
     )
@@ -196,7 +218,9 @@ def tiny_chat_tokenizer():
         pad_token="<|endoftext|>",
         eos_token="<|im_end|>",
     )
-    tiny_tokenizer.add_tokens(["<|im_start|>", "<think>", "</think>"], special_tokens=True)
+    tiny_tokenizer.add_tokens(
+        ["<|im_start|>", "<think>", "</think>"], special_tokens=True
+    )
     tiny_tokenizer.chat_template = TINY_CHAT_TEMPLATE
     return tiny_tokenizer
 

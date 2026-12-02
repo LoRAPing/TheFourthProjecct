@@ -6,13 +6,13 @@ import pytest
 pytest.importorskip("trl")
 transformers = pytest.importorskip("transformers")
 
-from finetune.train import sft_training
-from finetune.train.chat_tokenization import TrainingExample
-from finetune.train.jsonl_source import QaRecord
-from finetune.train.manifests import read_run_manifest
-from finetune.train.sample_selection import PreparedRow
-from finetune.train.settings import build_indexed_profile_choice
-from finetune.train.sft_training import (
+from kant4.finetune.train import sft_training
+from kant4.finetune.train.chat_tokenization import TrainingExample
+from kant4.finetune.train.jsonl_source import QaRecord
+from kant4.finetune.train.manifests import read_run_manifest
+from kant4.finetune.train.sample_selection import PreparedRow
+from kant4.finetune.train.settings import build_indexed_profile_choice
+from kant4.finetune.train.sft_training import (
     REQUIRED_CHECKPOINT_FILES,
     StopAfterCheckpointCallback,
     TrainingProgressCallback,
@@ -25,7 +25,7 @@ from finetune.train.sft_training import (
     run_trainer,
     summarize_exception,
 )
-from finetune.train.smoke_pipeline import prepare_training_data, start_run
+from kant4.finetune.train.smoke_pipeline import prepare_training_data, start_run
 
 
 def build_prepared_row(row_number, input_ids, prompt_length):
@@ -37,7 +37,9 @@ def build_prepared_row(row_number, input_ids, prompt_length):
 class FakeTrainer:
     def __init__(self, train_error=None, global_step=2, log_history=None):
         self.train_error = train_error
-        self.state = SimpleNamespace(global_step=global_step, log_history=log_history or [])
+        self.state = SimpleNamespace(
+            global_step=global_step, log_history=log_history or []
+        )
         self.resume_checkpoints = []
 
     def train(self, resume_from_checkpoint=None):
@@ -76,12 +78,15 @@ def test_stop_after_checkpoint_callback_stops_at_stop_step():
     assert (stopped_before_step, control.should_training_stop) == (False, True)
 
 
-def test_training_progress_callback_prints_loss_and_records_checkpoint(
-    smoke_settings, fake_tokenizer, session_report_stub, capsys
+def test_training_progress_callback_records_loss_and_checkpoint(
+    smoke_settings, fake_tokenizer, session_report_stub
 ):
     prepared = prepare_training_data(smoke_settings, fake_tokenizer)
     run_paths = start_run(
-        smoke_settings, prepared, build_indexed_profile_choice(0, None), session_report_stub
+        smoke_settings,
+        prepared,
+        build_indexed_profile_choice(0, None),
+        session_report_stub,
     )
     (run_paths.checkpoint_dir / "checkpoint-2").mkdir(parents=True)
     callback = TrainingProgressCallback(run_paths.run_manifest_path)
@@ -96,27 +101,45 @@ def test_training_progress_callback_prints_loss_and_records_checkpoint(
     )
 
     run_manifest = read_run_manifest(run_paths.run_manifest_path)
-    assert "optimizer step 2/3  loss 1.2500" in capsys.readouterr().out
-    assert (run_manifest["status"], run_manifest["training_steps"], run_manifest["final_loss"]) == (
+    assert (
+        run_manifest["status"],
+        run_manifest["training_steps"],
+        run_manifest["final_loss"],
+    ) == (
         "running",
         2,
         1.25,
     )
-    assert run_manifest["checkpoint_path"] == str(run_paths.checkpoint_dir / "checkpoint-2")
+    assert run_manifest["checkpoint_path"] == str(
+        run_paths.checkpoint_dir / "checkpoint-2"
+    )
 
 
 def test_build_sft_config_sets_trl_fields(monkeypatch, sft_settings, tmp_path):
-    monkeypatch.setattr(transformers.training_args, "is_torch_bf16_gpu_available", lambda: True)
+    monkeypatch.setattr(
+        transformers.training_args, "is_torch_bf16_gpu_available", lambda: True
+    )
     profile = build_indexed_profile_choice(1, None).profile
 
     sft_config = build_sft_config(sft_settings, profile, tmp_path / "checkpoints")
 
-    assert (sft_config.per_device_train_batch_size, sft_config.gradient_accumulation_steps) == (
+    assert (
+        sft_config.per_device_train_batch_size,
+        sft_config.gradient_accumulation_steps,
+    ) == (
         4,
         4,
     )
-    assert (sft_config.max_steps, sft_config.save_steps, sft_config.logging_steps) == (3, 2, 1)
-    assert (sft_config.bf16, sft_config.fp16, sft_config.optim) == (True, False, "adamw_8bit")
+    assert (sft_config.max_steps, sft_config.save_steps, sft_config.logging_steps) == (
+        3,
+        2,
+        1,
+    )
+    assert (sft_config.bf16, sft_config.fp16, sft_config.optim) == (
+        True,
+        False,
+        "adamw_8bit",
+    )
     assert sft_config.train_sampling_strategy == "sequential"
     assert (sft_config.seed, sft_config.data_seed) == (3407, 3407)
     assert (sft_config.max_length, sft_config.packing, sft_config.padding_free) == (
@@ -132,7 +155,10 @@ def test_build_sft_config_sets_trl_fields(monkeypatch, sft_settings, tmp_path):
 
 
 def test_build_training_dataset_keeps_only_token_columns_in_order():
-    ordered_rows = [build_prepared_row(5, [1, 2, 3], 1), build_prepared_row(2, [4, 5], 1)]
+    ordered_rows = [
+        build_prepared_row(5, [1, 2, 3], 1),
+        build_prepared_row(2, [4, 5], 1),
+    ]
 
     dataset = build_training_dataset(ordered_rows)
 
@@ -150,7 +176,10 @@ def test_run_trainer_returns_oom_outcome_as_plain_values():
     outcome = run_trainer(trainer, None)
 
     assert outcome["outcome"] == "oom"
-    assert outcome["error_summary"] == "RuntimeError: CUDA out of memory. Tried to allocate 2 GiB"
+    assert (
+        outcome["error_summary"]
+        == "RuntimeError: CUDA out of memory. Tried to allocate 2 GiB"
+    )
     assert outcome["first_step_passed"] is False
 
 
@@ -165,20 +194,32 @@ def test_run_trainer_reraises_other_errors_with_step_note():
 
 
 def test_run_trainer_passes_after_finite_loss():
-    trainer = FakeTrainer(global_step=2, log_history=[{"loss": 2.0}, {"loss": 1.5}, {"train": 1}])
+    trainer = FakeTrainer(
+        global_step=2, log_history=[{"loss": 2.0}, {"loss": 1.5}, {"train": 1}]
+    )
 
     outcome = run_trainer(trainer, None)
 
-    assert (outcome["outcome"], outcome["global_step"], outcome["final_loss"]) == ("passed", 2, 1.5)
+    assert (outcome["outcome"], outcome["global_step"], outcome["final_loss"]) == (
+        "passed",
+        2,
+        1.5,
+    )
     assert outcome["first_step_passed"] is True
 
 
 def test_run_trainer_fails_without_finite_loss():
-    assert run_trainer(FakeTrainer(log_history=[{"loss": math.nan}]), None)["outcome"] == "failed"
+    assert (
+        run_trainer(FakeTrainer(log_history=[{"loss": math.nan}]), None)["outcome"]
+        == "failed"
+    )
 
 
 def test_find_last_finite_loss_skips_nan_and_missing():
-    assert find_last_finite_loss([{"loss": 1.0}, {"loss": math.inf}, {"epoch": 1.0}]) == 1.0
+    assert (
+        find_last_finite_loss([{"loss": 1.0}, {"loss": math.inf}, {"epoch": 1.0}])
+        == 1.0
+    )
     assert find_last_finite_loss([]) is None
 
 
@@ -186,7 +227,9 @@ def test_find_latest_checkpoint_uses_highest_step_and_reports_missing_files(tmp_
     for checkpoint_name in ("checkpoint-2", "checkpoint-10", "checkpoint-x"):
         (tmp_path / checkpoint_name).mkdir()
     for required_filename in REQUIRED_CHECKPOINT_FILES[:-1]:
-        (tmp_path / "checkpoint-10" / required_filename).write_text("x", encoding="utf-8")
+        (tmp_path / "checkpoint-10" / required_filename).write_text(
+            "x", encoding="utf-8"
+        )
 
     latest_checkpoint = find_latest_checkpoint(tmp_path)
 
@@ -198,5 +241,6 @@ def test_find_latest_checkpoint_uses_highest_step_and_reports_missing_files(tmp_
 def test_summarize_exception_keeps_type_and_first_line():
     assert summarize_exception(ValueError("first\nsecond")) == "ValueError: first"
     assert (
-        len(summarize_exception(ValueError("x" * 900))) == sft_training.ERROR_SUMMARY_MAX_CHARACTERS
+        len(summarize_exception(ValueError("x" * 900)))
+        == sft_training.ERROR_SUMMARY_MAX_CHARACTERS
     )

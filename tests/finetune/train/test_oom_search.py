@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from finetune.train.oom_search import (
+from kant4.finetune.train.oom_search import (
     AttemptRecord,
     append_attempt_record,
     build_run_id,
@@ -13,7 +13,11 @@ from finetune.train.oom_search import (
     is_out_of_memory_error,
     read_attempt_records,
 )
-from finetune.train.settings import OOM_FALLBACK_PROFILES, TrainProfile, build_profile_record
+from kant4.finetune.train.settings import (
+    OOM_FALLBACK_PROFILES,
+    TrainProfile,
+    build_profile_record,
+)
 
 FILE_SHA256 = "c" * 64
 
@@ -56,7 +60,10 @@ def test_attempt_records_append_in_order_and_start_empty(tmp_path, search_key):
     append_attempt_record(log_path, build_attempt(search_key, 0, "oom"))
     append_attempt_record(log_path, build_attempt(search_key, 1, "passed"))
 
-    assert [record["outcome"] for record in read_attempt_records(log_path)] == ["oom", "passed"]
+    assert [record["outcome"] for record in read_attempt_records(log_path)] == [
+        "oom",
+        "passed",
+    ]
     assert isinstance(json.loads(log_path.read_text(encoding="utf-8")), list)
 
 
@@ -71,16 +78,23 @@ def test_read_attempt_records_rejects_non_array(tmp_path):
 def test_choose_next_profile_steps_down_after_each_oom(sft_settings, search_key):
     attempts: list[AttemptRecord] = []
     chosen_indexes = []
-    while (choice := choose_next_profile(sft_settings, attempts, search_key)) is not None:
+    while (
+        choice := choose_next_profile(sft_settings, attempts, search_key)
+    ) is not None:
         chosen_indexes.append(choice.profile_index)
         attempts.append(build_attempt(search_key, choice.profile_index, "oom"))
 
     assert chosen_indexes == [0, 1, 2, 3, 4, 5]
 
 
-def test_choose_next_profile_ignores_other_keys_and_retries_failed(sft_settings, search_key):
+def test_choose_next_profile_ignores_other_keys_and_retries_failed(
+    sft_settings, search_key
+):
     other_key = {**search_key, "file_sha256": "d" * 64}
-    attempts = [build_attempt(other_key, 0, "oom"), build_attempt(search_key, 0, "failed")]
+    attempts = [
+        build_attempt(other_key, 0, "oom"),
+        build_attempt(search_key, 0, "failed"),
+    ]
 
     choice = choose_next_profile(sft_settings, attempts, search_key)
 
@@ -88,28 +102,40 @@ def test_choose_next_profile_ignores_other_keys_and_retries_failed(sft_settings,
 
 
 def test_choose_next_profile_reuses_passed_profile(sft_settings, search_key):
-    attempts = [build_attempt(search_key, 0, "oom"), build_attempt(search_key, 1, "passed")]
+    attempts = [
+        build_attempt(search_key, 0, "oom"),
+        build_attempt(search_key, 1, "passed"),
+    ]
 
     choice = choose_next_profile(sft_settings, attempts, search_key)
 
     assert (choice.profile_index, choice.profile) == (1, OOM_FALLBACK_PROFILES[1])
 
 
-def test_choose_next_profile_prefers_settings_and_requires_custom_reason(sft_settings, search_key):
-    custom_settings = dataclasses.replace(sft_settings, custom_profile=TrainProfile(1, 16, 32, 32))
+def test_choose_next_profile_prefers_settings_and_requires_custom_reason(
+    sft_settings, search_key
+):
+    custom_settings = dataclasses.replace(
+        sft_settings, custom_profile=TrainProfile(1, 16, 32, 32)
+    )
     indexed_settings = dataclasses.replace(sft_settings, profile_index=3)
     oom_attempts = [build_attempt(search_key, 0, "oom")]
 
     with pytest.raises(ValueError, match="profile_choice_reason"):
         choose_next_profile(custom_settings, oom_attempts, search_key)
     custom_choice = choose_next_profile(
-        dataclasses.replace(custom_settings, profile_choice_reason="optimizer 상태 병목"),
+        dataclasses.replace(
+            custom_settings, profile_choice_reason="optimizer 상태 병목"
+        ),
         oom_attempts,
         search_key,
     )
     indexed_choice = choose_next_profile(indexed_settings, oom_attempts, search_key)
 
-    assert (custom_choice.label, custom_choice.reason) == ("custom", "optimizer 상태 병목")
+    assert (custom_choice.label, custom_choice.reason) == (
+        "custom",
+        "optimizer 상태 병목",
+    )
     assert (indexed_choice.profile_index, indexed_choice.label) == (3, "fallback-3")
 
 

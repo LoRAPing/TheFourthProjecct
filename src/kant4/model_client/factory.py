@@ -1,0 +1,113 @@
+from typing import NoReturn
+
+from kant4.model_client.embedding import EmbedderSpec, TransportBackedEmbedder
+from kant4.model_client.generation import TransportBackedGenerator
+from kant4.model_client.judge import TransportBackedJudge
+from kant4.model_client.rerank import TransportBackedReranker
+from kant4.model_client.transports import (
+    ChatTransport,
+    EmbeddingTransport,
+    FakeChatTransport,
+    FakeEmbeddingTransport,
+    FakeRerankTransport,
+    RerankTransport,
+    build_echo_reply,
+    count_whitespace_tokens,
+)
+from kant4.shared_model.errors import InvalidInputError
+from kant4.shared_model.interfaces import Embedder, Generator, Judge, Reranker
+from kant4.shared_model.types import ModelRef, ModelRole
+from kant4.util import (
+    ChatModelSettings,
+    EmbeddingSettings,
+    RerankSettings,
+    Settings,
+    TransportKind,
+)
+
+
+def raise_unimplemented_transport(kind: TransportKind, role_label: str) -> NoReturn:
+    raise InvalidInputError(f"미구현 전달 방식: {kind.value} (역할: {role_label})")
+
+
+def create_embedding_transport(settings: EmbeddingSettings) -> EmbeddingTransport:
+    if settings.endpoint.transport is TransportKind.FAKE:
+        return FakeEmbeddingTransport(dimension=settings.dimension)
+    raise_unimplemented_transport(settings.endpoint.transport, "embedding")
+
+
+def create_rerank_transport(settings: RerankSettings) -> RerankTransport:
+    if settings.endpoint.transport is TransportKind.FAKE:
+        return FakeRerankTransport()
+    raise_unimplemented_transport(settings.endpoint.transport, "rerank")
+
+
+def create_chat_transport(
+    settings: ChatModelSettings, role: ModelRole
+) -> ChatTransport:
+    if settings.endpoint.transport is TransportKind.FAKE:
+        return FakeChatTransport(reply_rule=build_echo_reply)
+    raise_unimplemented_transport(settings.endpoint.transport, role.value)
+
+
+def build_model_ref(settings: ChatModelSettings, role: ModelRole) -> ModelRef:
+    return ModelRef(
+        role=role,
+        model_name=settings.endpoint.model_name,
+        base_model_id=settings.base_model_id,
+        adapter_commit_sha=settings.adapter_commit_sha,
+    )
+
+
+def create_embedder(settings: Settings) -> Embedder:
+    embedding = settings.embedding
+    spec = EmbedderSpec(
+        model_name=embedding.endpoint.model_name,
+        dimension=embedding.dimension,
+        max_input_tokens=embedding.max_input_tokens,
+        query_prefix=embedding.query_prefix,
+        document_prefix=embedding.document_prefix,
+        timeout_seconds=embedding.endpoint.timeout_seconds,
+    )
+    return TransportBackedEmbedder(
+        create_embedding_transport(embedding), spec, count_whitespace_tokens
+    )
+
+
+def create_reranker(settings: Settings) -> Reranker:
+    rerank = settings.rerank
+    return TransportBackedReranker(
+        create_rerank_transport(rerank),
+        rerank.endpoint.model_name,
+        rerank.max_input_tokens,
+        rerank.endpoint.timeout_seconds,
+    )
+
+
+def select_generation_settings(
+    settings: Settings, role: ModelRole
+) -> ChatModelSettings:
+    if role is ModelRole.BASE:
+        return settings.generation.base
+    if role is ModelRole.TUNED:
+        return settings.generation.tuned
+    raise InvalidInputError(
+        f"생성 모델 역할은 base 또는 tuned 여야 한다 (받은 값: {role.value})"
+    )
+
+
+def create_generator(settings: Settings, role: ModelRole) -> Generator:
+    generation_settings = select_generation_settings(settings, role)
+    return TransportBackedGenerator(
+        create_chat_transport(generation_settings, role),
+        build_model_ref(generation_settings, role),
+        generation_settings.endpoint.timeout_seconds,
+    )
+
+
+def create_judge(settings: Settings) -> Judge:
+    return TransportBackedJudge(
+        create_chat_transport(settings.judge, ModelRole.JUDGE),
+        build_model_ref(settings.judge, ModelRole.JUDGE),
+        settings.judge.endpoint.timeout_seconds,
+    )

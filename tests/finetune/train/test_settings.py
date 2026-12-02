@@ -1,6 +1,6 @@
 import pytest
 
-from finetune.train.settings import (
+from kant4.finetune.train.settings import (
     DEFAULT_LORA_TARGET_MODULES,
     OOM_FALLBACK_PROFILES,
     ProfileChoice,
@@ -44,7 +44,8 @@ def test_sft_run_settings_rejects_unknown_dataset_type():
 
 
 @pytest.mark.parametrize(
-    ("profile_index", "expected_label"), [(0, "initial"), (1, "fallback-1"), (5, "fallback-5")]
+    ("profile_index", "expected_label"),
+    [(0, "initial"), (1, "fallback-1"), (5, "fallback-5")],
 )
 def test_build_profile_label_names_initial_and_fallbacks(profile_index, expected_label):
     assert build_profile_label(profile_index) == expected_label
@@ -53,7 +54,9 @@ def test_build_profile_label_names_initial_and_fallbacks(profile_index, expected
 def test_build_indexed_profile_choice_picks_profile_and_rejects_out_of_range():
     choice = build_indexed_profile_choice(4, "rank 하향")
 
-    assert choice == ProfileChoice(4, TrainProfile(1, 16, 32, 32), "fallback-4", "rank 하향")
+    assert choice == ProfileChoice(
+        4, TrainProfile(1, 16, 32, 32), "fallback-4", "rank 하향"
+    )
     for invalid_index in (-1, len(OOM_FALLBACK_PROFILES)):
         with pytest.raises(ValueError, match="profile_index"):
             build_indexed_profile_choice(invalid_index, None)
@@ -66,7 +69,9 @@ def test_build_profile_record_round_trips_to_train_profile():
 
 
 def test_build_actual_config_records_profile_and_fixed_settings(sft_settings):
-    actual_config = build_actual_config(sft_settings, build_indexed_profile_choice(1, "OOM"))
+    actual_config = build_actual_config(
+        sft_settings, build_indexed_profile_choice(1, "OOM")
+    )
 
     assert actual_config["micro_batch_size"] == 4
     assert actual_config["gradient_accumulation_steps"] == 4
@@ -100,7 +105,9 @@ def test_build_actual_config_records_profile_and_fixed_settings(sft_settings):
 def test_resolve_tokenizer_source_follows_model_revision_for_same_repository(
     setting_overrides, expected_source
 ):
-    settings = SftRunSettings(dataset_path="x.jsonl", dataset_type="raw_test", **setting_overrides)
+    settings = SftRunSettings(
+        dataset_path="x.jsonl", dataset_type="raw_test", **setting_overrides
+    )
 
     assert resolve_tokenizer_source(settings) == expected_source
 

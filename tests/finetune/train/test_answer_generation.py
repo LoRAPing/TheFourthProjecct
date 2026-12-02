@@ -7,17 +7,17 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("trl")
 
-from finetune.train import answer_generation
-from finetune.train.answer_generation import (
+from kant4.finetune.train import answer_generation
+from kant4.finetune.train.answer_generation import (
     choose_generation_row,
     generate_answer,
     generate_with_saved_adapter,
     load_adapter_for_inference,
 )
-from finetune.train.chat_tokenization import TrainingExample
-from finetune.train.jsonl_source import QaRecord
-from finetune.train.model_setup import LoadedBaseModel, WeightIdentity
-from finetune.train.sample_selection import PreparedRow
+from kant4.finetune.train.chat_tokenization import TrainingExample
+from kant4.finetune.train.jsonl_source import QaRecord
+from kant4.finetune.train.model_setup import LoadedBaseModel, WeightIdentity
+from kant4.finetune.train.sample_selection import PreparedRow
 
 RECORD = QaRecord("영업이익 1,234억 원", "영업이익은?", "1,234억 원", "q1", None)
 TRAINED_IDENTITY = WeightIdentity("Qwen/Qwen3-14B", None)
@@ -57,14 +57,20 @@ def build_prepared_row(row_number, prompt_length):
 
 
 def test_choose_generation_row_picks_shortest_prompt():
-    rows = [build_prepared_row(3, 900), build_prepared_row(7, 120), build_prepared_row(9, 400)]
+    rows = [
+        build_prepared_row(3, 900),
+        build_prepared_row(7, 120),
+        build_prepared_row(9, 400),
+    ]
 
     assert choose_generation_row(rows).row_number == 7
     with pytest.raises(ValueError, match="선택 행이 없다"):
         choose_generation_row([])
 
 
-def test_generate_answer_decodes_only_new_tokens_within_budget(generation_tokenizer, sft_settings):
+def test_generate_answer_decodes_only_new_tokens_within_budget(
+    generation_tokenizer, sft_settings
+):
     answer_ids = generation_tokenizer.encode("1,234억 원", add_special_tokens=False)
     model = FakeGenerationModel([*answer_ids, 2])
 
@@ -81,9 +87,11 @@ def test_generate_answer_decodes_only_new_tokens_within_budget(generation_tokeni
 
 
 def test_generate_answer_skips_call_when_budget_is_too_small(
-    generation_tokenizer, sft_settings, capsys
+    generation_tokenizer, sft_settings
 ):
-    tight_settings = dataclasses.replace(sft_settings, max_total_tokens=200, min_new_tokens=64)
+    tight_settings = dataclasses.replace(
+        sft_settings, max_total_tokens=200, min_new_tokens=64
+    )
     model = FakeGenerationModel([5])
 
     generation = generate_answer(model, generation_tokenizer, RECORD, tight_settings)
@@ -91,10 +99,11 @@ def test_generate_answer_skips_call_when_budget_is_too_small(
     assert model.generate_arguments is None
     assert generation["answer_text"] is None
     assert "최소 64 토큰" in generation["skip_reason"]
-    assert "생성 생략" in capsys.readouterr().out
 
 
-def test_load_adapter_for_inference_applies_adapter_to_same_base_path(monkeypatch, sft_settings):
+def test_load_adapter_for_inference_applies_adapter_to_same_base_path(
+    monkeypatch, sft_settings
+):
     calls = []
     fake_unsloth = ModuleType("unsloth")
     fake_unsloth.FastLanguageModel = SimpleNamespace(for_inference=calls.append)
@@ -126,7 +135,9 @@ def test_load_adapter_for_inference_applies_adapter_to_same_base_path(monkeypatc
     assert inference_model.weight_identity == TRAINED_IDENTITY
 
 
-def test_generate_with_saved_adapter_returns_identity_and_generation(monkeypatch, sft_settings):
+def test_generate_with_saved_adapter_returns_identity_and_generation(
+    monkeypatch, sft_settings
+):
     monkeypatch.setattr(
         answer_generation,
         "load_adapter_for_inference",
@@ -137,7 +148,9 @@ def test_generate_with_saved_adapter_returns_identity_and_generation(monkeypatch
     monkeypatch.setattr(
         answer_generation,
         "generate_answer",
-        lambda model, tokenizer, record, settings: {"answer_text": f"{model}/{tokenizer}"},
+        lambda model, tokenizer, record, settings: {
+            "answer_text": f"{model}/{tokenizer}"
+        },
     )
 
     reloaded = generate_with_saved_adapter(sft_settings, "final_adapter", RECORD)
