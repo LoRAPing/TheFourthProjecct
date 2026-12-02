@@ -51,6 +51,7 @@ EXTERNAL_PACKAGE_OWNER_PREFIXES: dict[str, tuple[tuple[str, ...], ...]] = {
     "psycopg": (("rag", "session"),),
     "psycopg_pool": (("rag", "session"),),
     "redis": (("rag", "session"), ("rag", "cache")),
+    "tokenizers": (("model_client", "token_counting"),),
 }
 
 
@@ -629,6 +630,24 @@ FORBIDDEN_EXTERNAL_CASES = [
         id="redis-from-submodule-in-rag-indexing",
     ),
     pytest.param(
+        "rag/indexing/chunker.py",
+        "from tokenizers import Tokenizer",
+        "kant4.rag.indexing.chunker → tokenizers",
+        id="tokenizers-in-rag-indexing",
+    ),
+    pytest.param(
+        "rag/assembly.py",
+        "import tokenizers",
+        "kant4.rag.assembly → tokenizers",
+        id="tokenizers-in-rag-assembly",
+    ),
+    pytest.param(
+        "model_client/factory.py",
+        "import tokenizers",
+        "kant4.model_client.factory → tokenizers",
+        id="tokenizers-in-model-client-outside-token-counting",
+    ),
+    pytest.param(
         "rag/indexing_extra/store.py",
         "import qdrant_client",
         "kant4.rag.indexing_extra.store → qdrant_client",
@@ -755,6 +774,11 @@ ALLOWED_IMPORT_CASES = [
         "rag/cache/store.py",
         "import redis\nfrom redis.asyncio import Redis\n",
         id="redis-in-rag-cache",
+    ),
+    pytest.param(
+        "model_client/token_counting/tokenizer.py",
+        "from tokenizers import Tokenizer\n",
+        id="tokenizers-in-model-client",
     ),
     pytest.param(
         "rag/answering/service.py",

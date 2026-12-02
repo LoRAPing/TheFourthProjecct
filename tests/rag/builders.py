@@ -42,6 +42,7 @@ from kant4.shared_model.types import (
     RetrievedChunk,
 )
 from kant4.util import (
+    ChunkingSettings,
     ContextSettings,
     EmbeddingSettings,
     IndexSettings,
@@ -134,6 +135,9 @@ def build_test_settings(
 ) -> Settings:
     return Settings(
         embedding=EmbeddingSettings(max_input_tokens=chunk_token_limit),
+        chunking=ChunkingSettings(
+            target_tokens=chunk_token_limit, max_tokens=chunk_token_limit
+        ),
         retrieval=RetrievalSettings(default_count=DEFAULT_TEST_RETRIEVAL_COUNT),
         context=ContextSettings() if context_settings is None else context_settings,
         index=IndexSettings(

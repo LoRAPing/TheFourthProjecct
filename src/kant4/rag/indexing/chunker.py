@@ -4,14 +4,21 @@ from collections.abc import Callable
 from kant4.shared_model.errors import IngestError, InvalidInputError
 from kant4.shared_model.types import Chunk, SourceDocument
 
-HEADING_PREFIX = "###"
+HEADING_PATTERN = re.compile(r"#{1,6}\s")
+TABLE_LINE_PREFIX = "|"
+TABLE_SEPARATOR_ROW_PATTERN = re.compile(r"\|[\s:]*-[\s:|-]*\|?\s*")
+HEADER_REPEAT_MAX_SHARE = 2
 HEADING_LEVEL = 0
 BLANK_LINE_LEVEL = 1
-LINE_LEVEL = 2
+BLOCK_LEVEL = 2
 SENTENCE_LEVEL = 3
-LEVEL_SEPARATORS = ("\n\n", "\n\n", "\n", " ")
+CLAUSE_LEVEL = 4
+LEVEL_SEPARATORS = ("\n\n", "\n\n", "\n", " ", " ")
+CLAUSE_BOUNDARY_PATTERN = re.compile(r"(?<=[,;])\s+")
 BLANK_LINE_PATTERN = re.compile(r"\n(?:[ \t]*\n)+")
-SENTENCE_BOUNDARY_PATTERN = re.compile(r"(?<=<br>)\s*|(?<=[.!?])\s+")
+SENTENCE_BOUNDARY_PATTERN = re.compile(
+    r"(?<=<br>)\s*|(?<=<br/>)\s*|(?<=<br />)\s*|(?<=[.!?])\s+"
+)
 
 
 def trim_piece(piece: str) -> str:
@@ -26,11 +33,24 @@ def keep_non_blank_pieces(pieces: list[str]) -> list[str]:
     return [piece for piece in trimmed_pieces if piece]
 
 
+def is_heading_line(line: str) -> bool:
+    return HEADING_PATTERN.match(line) is not None
+
+
+def is_table_line(line: str) -> bool:
+    return line.startswith(TABLE_LINE_PREFIX)
+
+
+def is_table_text(text: str) -> bool:
+    lines = [line for line in text.split("\n") if line.strip()]
+    return bool(lines) and all(is_table_line(line) for line in lines)
+
+
 def split_before_headings(text: str) -> list[str]:
     line_groups: list[list[str]] = [[]]
     for line in text.split("\n"):
         group_has_content = any(group_line.strip() for group_line in line_groups[-1])
-        if line.startswith(HEADING_PREFIX) and group_has_content:
+        if is_heading_line(line) and group_has_content:
             line_groups.append([])
         line_groups[-1].append(line)
     return keep_non_blank_pieces(["\n".join(group) for group in line_groups])
@@ -40,8 +60,31 @@ def split_on_blank_lines(text: str) -> list[str]:
     return keep_non_blank_pieces(BLANK_LINE_PATTERN.split(text))
 
 
-def split_into_lines(text: str) -> list[str]:
-    return keep_non_blank_pieces(text.split("\n"))
+def split_into_blocks(text: str) -> list[str]:
+    blocks: list[list[str]] = []
+    previous_is_table_line = False
+    for line in text.split("\n"):
+        current_is_table_line = is_table_line(line)
+        if current_is_table_line and previous_is_table_line:
+            blocks[-1].append(line)
+        else:
+            blocks.append([line])
+        previous_is_table_line = current_is_table_line
+    return keep_non_blank_pieces(["\n".join(block) for block in blocks])
+
+
+def split_table_header_and_rows(
+    table_lines: list[str],
+) -> tuple[list[str], list[str]]:
+    has_separator_row = len(table_lines) > 1 and bool(
+        TABLE_SEPARATOR_ROW_PATTERN.fullmatch(table_lines[1])
+    )
+    header_line_count = 2 if has_separator_row else 0
+    return table_lines[:header_line_count], table_lines[header_line_count:]
+
+
+def split_into_clauses(text: str) -> list[str]:
+    return keep_non_blank_pieces(CLAUSE_BOUNDARY_PATTERN.split(text))
 
 
 def split_into_sentences(text: str) -> list[str]:
@@ -51,16 +94,15 @@ def split_into_sentences(text: str) -> list[str]:
 PIECE_SPLITTERS: tuple[Callable[[str], list[str]], ...] = (
     split_before_headings,
     split_on_blank_lines,
-    split_into_lines,
+    split_into_blocks,
     split_into_sentences,
+    split_into_clauses,
 )
 
 
 def extract_heading_titles(text: str) -> list[str]:
     return [
-        line.lstrip("#").strip()
-        for line in text.split("\n")
-        if line.startswith(HEADING_PREFIX)
+        line.lstrip("#").strip() for line in text.split("\n") if is_heading_line(line)
     ]
 
 
@@ -69,7 +111,7 @@ def build_chunks(document: SourceDocument, chunk_texts: list[str]) -> list[Chunk
     section_title: str | None = None
     for sequence_number, chunk_text in enumerate(chunk_texts):
         heading_titles = extract_heading_titles(chunk_text)
-        starts_with_heading = chunk_text.startswith(HEADING_PREFIX)
+        starts_with_heading = is_heading_line(chunk_text)
         chunk_title = heading_titles[0] if starts_with_heading else section_title
         section_title = heading_titles[-1] if heading_titles else section_title
         chunks.append(
@@ -86,12 +128,27 @@ def build_chunks(document: SourceDocument, chunk_texts: list[str]) -> list[Chunk
 
 class DocumentChunker:
     def __init__(
-        self, count_tokens: Callable[[str], int], max_chunk_tokens: int
+        self,
+        count_tokens: Callable[[str], int],
+        max_chunk_tokens: int,
+        target_chunk_tokens: int | None = None,
     ) -> None:
         if max_chunk_tokens < 1:
             raise InvalidInputError("최대 청크 토큰은 1 이상이어야 한다")
+        target_tokens = (
+            max_chunk_tokens if target_chunk_tokens is None else target_chunk_tokens
+        )
+        if not 1 <= target_tokens <= max_chunk_tokens:
+            raise InvalidInputError(
+                "목표 청크 토큰은 1 이상이고 최대 청크 토큰 이하여야 한다"
+            )
         self._count_tokens = count_tokens
         self._max_chunk_tokens = max_chunk_tokens
+        self._target_chunk_tokens = target_tokens
+
+    @property
+    def max_chunk_tokens(self) -> int:
+        return self._max_chunk_tokens
 
     def split_document(self, document: SourceDocument) -> list[Chunk]:
         text = trim_piece(document.text)
@@ -104,7 +161,9 @@ class DocumentChunker:
         token_count = self._count_tokens(text)
         if token_count <= self._max_chunk_tokens:
             return [text]
-        if level > SENTENCE_LEVEL:
+        if is_table_text(text) and len(text.split("\n")) > 1:
+            return self._split_table(text, doc_id)
+        if level > CLAUSE_LEVEL:
             raise IngestError(
                 f"문서 {doc_id}: 더 나눌 수 없는 한 문장이 청크 한도를 넘는다 "
                 f"({token_count} > {self._max_chunk_tokens} 토큰). "
@@ -120,6 +179,56 @@ class DocumentChunker:
         ]
         return self._merge_pieces(small_pieces, LEVEL_SEPARATORS[level])
 
+    def _split_table(self, table_text: str, doc_id: str) -> list[str]:
+        header_lines, row_lines = split_table_header_and_rows(table_text.split("\n"))
+        repeated_header_lines = self._pick_repeated_header_lines(
+            header_lines, row_lines
+        )
+        if not repeated_header_lines:
+            row_lines = [*header_lines, *row_lines]
+        fragments: list[str] = []
+        current_rows: list[str] = []
+        for row_line in row_lines:
+            if self._is_row_too_long_with_header(repeated_header_lines, row_line):
+                fragments.extend(self._flush_rows(repeated_header_lines, current_rows))
+                current_rows = []
+                fragments.extend(self._split_text(row_line, SENTENCE_LEVEL, doc_id))
+                continue
+            candidate_rows = [*current_rows, row_line]
+            candidate_text = "\n".join([*repeated_header_lines, *candidate_rows])
+            if current_rows and self._count_tokens(candidate_text) > (
+                self._target_chunk_tokens
+            ):
+                fragments.extend(self._flush_rows(repeated_header_lines, current_rows))
+                candidate_rows = [row_line]
+            current_rows = candidate_rows
+        fragments.extend(self._flush_rows(repeated_header_lines, current_rows))
+        return fragments
+
+    def _pick_repeated_header_lines(
+        self, header_lines: list[str], row_lines: list[str]
+    ) -> list[str]:
+        header_tokens = self._count_tokens("\n".join(header_lines))
+        if header_tokens * HEADER_REPEAT_MAX_SHARE > self._max_chunk_tokens:
+            return []
+        if any(
+            self._is_row_too_long_with_header(header_lines, row_line)
+            for row_line in row_lines
+        ):
+            return []
+        return header_lines
+
+    def _is_row_too_long_with_header(
+        self, header_lines: list[str], row_line: str
+    ) -> bool:
+        row_with_header = "\n".join([*header_lines, row_line])
+        return self._count_tokens(row_with_header) > self._max_chunk_tokens
+
+    def _flush_rows(self, header_lines: list[str], row_lines: list[str]) -> list[str]:
+        if not row_lines:
+            return []
+        return ["\n".join([*header_lines, *row_lines])]
+
     def _merge_pieces(self, pieces: list[str], separator: str) -> list[str]:
         merged_texts: list[str] = []
         current_text = ""
@@ -128,7 +237,7 @@ class DocumentChunker:
                 f"{current_text}{separator}{piece}" if current_text else piece
             )
             if current_text and self._count_tokens(candidate_text) > (
-                self._max_chunk_tokens
+                self._target_chunk_tokens
             ):
                 merged_texts.append(current_text)
                 current_text = piece
