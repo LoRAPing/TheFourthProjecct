@@ -12,6 +12,7 @@ DEFAULT_OUTPUT_PATH = (
     REPOSITORY_ROOT / "artifacts/dataset/target_dataset/findart_target_dataset.jsonl"
 )
 DEFAULT_TARGET_IDS_PATH = SCRIPT_DIRECTORY / "target_ids.json"
+MISSING_ID_PREVIEW_LIMIT = 20
 EXPECTED_INPUT_SHA256 = (
     "107e52639e31b50cd52b4be8f386b89e19287e75dc7e9ea33bc78474a6bb9ab0"
 )
@@ -30,6 +31,14 @@ def build_target_dataset() -> int:
     parser.add_argument("--ids", type=Path, default=DEFAULT_TARGET_IDS_PATH)
     arguments = parser.parse_args()
 
+    for protected_path in (arguments.input, arguments.ids):
+        if arguments.output.resolve() == protected_path.resolve():
+            print(
+                f"오류: 출력 파일이 입력 파일과 겹친다: {protected_path.resolve()}",
+                file=sys.stderr,
+            )
+            return 1
+
     if not arguments.input.is_file():
         print(f"오류: 입력 파일이 없다: {arguments.input}", file=sys.stderr)
         return 1
@@ -43,12 +52,16 @@ def build_target_dataset() -> int:
             file=sys.stderr,
         )
         return 1
-    
+
     print(f"입력 SHA-256: {input_sha256} (FinDart 원본 일치)")
     target_ids = set(json.loads(arguments.ids.read_text(encoding="utf-8")))
+    if not target_ids:
+        print(f"오류: 대상 id 목록이 비어 있다: {arguments.ids}", file=sys.stderr)
+        return 1
 
     input_line_count = 0
     kept_doc_type_counts: Counter[str] = Counter()
+    written_ids: set[object] = set()
     arguments.output.parent.mkdir(parents=True, exist_ok=True)
     with (
         arguments.input.open("r", encoding="utf-8", newline="") as input_file,
@@ -70,6 +83,16 @@ def build_target_dataset() -> int:
             if record["id"] in target_ids:
                 output_file.write(raw_line + "\n")
                 kept_doc_type_counts[record["doc_type"]] += 1
+                written_ids.add(record["id"])
+
+    if written_ids != target_ids:
+        missing_ids = sorted(target_ids - written_ids, key=str)
+        print(
+            f"오류: 원본에 없는 대상 id {len(missing_ids)}개: {missing_ids[:MISSING_ID_PREVIEW_LIMIT]}",
+            file=sys.stderr,
+        )
+        arguments.output.unlink()
+        return 1
 
     kept_line_count = sum(kept_doc_type_counts.values())
     print(f"입력 행 수: {input_line_count}")
