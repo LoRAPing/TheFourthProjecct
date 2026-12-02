@@ -46,7 +46,10 @@ from .smoke_pipeline import (
     record_pipeline_check,
 )
 
-HUB_SETTINGS_REQUIRED_MESSAGE = "설정 필요: settings.hub_repo_id 와 settings.hub_branch 를 채운 뒤 이 셀을 실행한다."
+HUB_SETTINGS_REQUIRED_MESSAGE = (
+    "설정 필요: settings.hub_repo_id 와 settings.hub_branch 를 채운 뒤 "
+    "이 셀을 실행한다."
+)
 RELOAD_STATUS_LABELS: dict[CheckStatus, str] = {
     "passed": "성공",
     "failed": "실패",
@@ -145,7 +148,10 @@ def verify_local_reload(
             "base_weights_restore_status": restore_status,
         },
     )
-    # print(f"로컬 재로드 답변 ({generation_row.row_number}행): {reloaded.generation['answer_text']}")
+    # print(
+    #     f"로컬 재로드 답변 ({generation_row.row_number}행): "
+    #     f"{reloaded.generation['answer_text']}"
+    # )
     return reloaded.generation
 
 
@@ -207,7 +213,10 @@ def publish_to_hub(settings: SftRunSettings, run_paths: RunPaths) -> str | None:
         run_paths.run_manifest_path,
         {"huggingface_commit_sha": commit_sha, "upload_status": "passed"},
     )
-    # print(f"Hub 업로드 완료: {settings.hub_repo_id}@{settings.hub_branch} 커밋 {commit_sha}")
+    # print(
+    #     f"Hub 업로드 완료: {settings.hub_repo_id}@{settings.hub_branch} "
+    #     f"커밋 {commit_sha}"
+    # )
     return commit_sha
 
 
@@ -216,7 +225,8 @@ def _read_uploaded_commit(run_manifest: RunManifest) -> tuple[str, str]:
     commit_sha = run_manifest["huggingface_commit_sha"]
     if repo_id is None or commit_sha is None:
         raise ValueError(
-            "run_manifest 에 업로드한 저장소·커밋 SHA 가 없다. Hub 업로드 셀을 먼저 실행한다."
+            "run_manifest 에 업로드한 저장소·커밋 SHA 가 없다. "
+            "Hub 업로드 셀을 먼저 실행한다."
         )
     return repo_id, commit_sha
 
@@ -314,8 +324,9 @@ def verify_hub_reload(
 
 def format_profile_config(config: ActualConfig) -> str:
     return (
-        f"{config['profile_label']}: 마이크로배치 {config['micro_batch_size']} × 누적 "
-        f"{config['gradient_accumulation_steps']} (유효 {config['target_effective_batch_size']}), "
+        f"{config['profile_label']}: 마이크로배치 {config['micro_batch_size']} "
+        f"\N{MULTIPLICATION SIGN} 누적 {config['gradient_accumulation_steps']} "
+        f"(유효 {config['target_effective_batch_size']}), "
         f"rank {config['lora_rank']}, alpha {config['lora_alpha']}, "
         f"토큰 상한 {config['max_total_tokens']}, {config['quantization']}"
     )
@@ -355,13 +366,18 @@ def _summarize_training_lines(
             f" (사유: {run_manifest['actual_config']['profile_choice_reason']})"
         ),
         (
-            f"데이터: {dataset_manifest['dataset_type']} 전체 {dataset_manifest['total_samples']}"
-            f" / 유효 {dataset_manifest['valid_samples']} / 제외 {dataset_manifest['excluded_samples']}"
-            f", 학습 {run_manifest['train_samples']}건, sha256 {dataset_manifest['file_sha256']}"
+            f"데이터: {dataset_manifest['dataset_type']}"
+            f" 전체 {dataset_manifest['total_samples']}"
+            f" / 유효 {dataset_manifest['valid_samples']}"
+            f" / 제외 {dataset_manifest['excluded_samples']}"
+            f", 학습 {run_manifest['train_samples']}건"
+            f", sha256 {dataset_manifest['file_sha256']}"
         ),
         (
-            f"학습: status={run_manifest['status']} step={run_manifest['training_steps']}"
-            f" loss={run_manifest['final_loss']} peak={run_manifest['peak_vram_gib']} GiB"
+            f"학습: status={run_manifest['status']}"
+            f" step={run_manifest['training_steps']}"
+            f" loss={run_manifest['final_loss']}"
+            f" peak={run_manifest['peak_vram_gib']} GiB"
             f" ({run_manifest['peak_vram_basis']})"
         ),
         (
@@ -376,7 +392,8 @@ def _summarize_hub_lines(run_manifest: RunManifest) -> list[str]:
     return [
         (
             f"Hub 검증: {'수행' if upload_status != 'not_run' else '미수행'}"
-            f" / {run_manifest['huggingface_repo_id']}@{run_manifest['huggingface_branch']}"
+            f" / {run_manifest['huggingface_repo_id']}"
+            f"@{run_manifest['huggingface_branch']}"
             f" 커밋 {run_manifest['huggingface_commit_sha']} 업로드 {upload_status}"
         ),
         describe_reload_outcome(
@@ -386,7 +403,8 @@ def _summarize_hub_lines(run_manifest: RunManifest) -> list[str]:
         (
             f"재로드 가중치: {run_manifest['restored_weight_repo_id']}"
             f"@{run_manifest['restored_weight_revision']}"
-            f" / 학습 가중치: {run_manifest['weight_repo_id']}@{run_manifest['weight_revision']}"
+            f" / 학습 가중치: {run_manifest['weight_repo_id']}"
+            f"@{run_manifest['weight_revision']}"
         ),
     ]
 
@@ -400,7 +418,10 @@ def summarize_run(settings: SftRunSettings, run_paths: RunPaths) -> str:
     return "\n".join(
         [
             f"실행 폴더: {run_paths.run_dir}",
-            f"매니페스트: {run_paths.dataset_manifest_path}, {run_paths.run_manifest_path}",
+            (
+                f"매니페스트: {run_paths.dataset_manifest_path}, "
+                f"{run_paths.run_manifest_path}"
+            ),
             f"체크포인트: {run_manifest['checkpoint_path']}",
             f"최종 어댑터: {run_paths.final_adapter_dir}",
             *_summarize_training_lines(settings, run_manifest),

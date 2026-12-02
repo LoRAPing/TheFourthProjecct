@@ -29,19 +29,23 @@ REQUIRED_FINAL_MODEL_FILES = (
 
 
 class RepoVisibility(Protocol):
-    private: bool | None
+    @property
+    def private(self) -> bool | None: ...
 
 
 class BranchReference(Protocol):
-    name: str
+    @property
+    def name(self) -> str: ...
 
 
 class RepoReferences(Protocol):
-    branches: Sequence[BranchReference]
+    @property
+    def branches(self) -> Sequence[BranchReference]: ...
 
 
 class UploadedCommit(Protocol):
-    oid: str
+    @property
+    def oid(self) -> str: ...
 
 
 class HubApi(Protocol):

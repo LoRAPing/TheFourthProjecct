@@ -1,11 +1,14 @@
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import TypedDict
 
 import pytest
 
 from kant4.finetune.train.manifests import (
     DATASET_MANIFEST_FILENAME,
     RUN_MANIFEST_FILENAME,
+    DatasetRowSummary,
     ExcludedRow,
     ResumeMismatchError,
     RunManifest,
@@ -19,6 +22,8 @@ from kant4.finetune.train.manifests import (
     write_json_atomically,
 )
 from kant4.finetune.train.settings import (
+    ActualConfig,
+    SftRunSettings,
     build_actual_config,
     build_indexed_profile_choice,
 )
@@ -28,7 +33,14 @@ FILE_SHA256 = "a" * 64
 SELECTED_ROW_NUMBERS = [7, 2, 5, 9]
 
 
-def build_run_manifest(actual_config, selected_row_numbers) -> RunManifest:
+class ActualConfigChanges(TypedDict, total=False):
+    data_seed: int
+    micro_batch_size: int
+
+
+def build_run_manifest(
+    actual_config: ActualConfig, selected_row_numbers: list[int]
+) -> RunManifest:
     return RunManifest(
         experiment_id="qlora-sft-raw_test-initial-20261202T030000Z",
         dataset_manifest=DATASET_MANIFEST_FILENAME,
@@ -66,16 +78,20 @@ def build_run_manifest(actual_config, selected_row_numbers) -> RunManifest:
 
 
 @pytest.fixture
-def run_directory(tmp_path, sft_settings):
+def run_directory(
+    tmp_path: Path, sft_settings: SftRunSettings
+) -> tuple[Path, ActualConfig]:
     actual_config = build_actual_config(
         sft_settings, build_indexed_profile_choice(0, None)
     )
     dataset_manifest = build_dataset_manifest(
         sft_settings,
         FILE_SHA256,
-        5,
-        4,
-        [ExcludedRow(row_number=3, record_id=None, reason="x")],
+        DatasetRowSummary(
+            total_samples=5,
+            valid_samples=4,
+            excluded_rows=[ExcludedRow(row_number=3, record_id=None, reason="x")],
+        ),
         CREATED_AT,
     )
     write_json_atomically(tmp_path / DATASET_MANIFEST_FILENAME, dataset_manifest)
@@ -86,18 +102,20 @@ def run_directory(tmp_path, sft_settings):
     return tmp_path, actual_config
 
 
-def read_manifest_bytes(run_dir) -> list[bytes]:
+def read_manifest_bytes(run_dir: Path) -> list[bytes]:
     return [
         (run_dir / name).read_bytes()
         for name in (DATASET_MANIFEST_FILENAME, RUN_MANIFEST_FILENAME)
     ]
 
 
-def test_format_utc_timestamp_converts_to_utc():
+def test_format_utc_timestamp_converts_to_utc() -> None:
     assert format_utc_timestamp(CREATED_AT) == "2026-12-02T03:00:00+00:00"
 
 
-def test_write_json_atomically_replaces_file_and_leaves_no_temporary_files(tmp_path):
+def test_write_json_atomically_replaces_file_and_leaves_no_temporary_files(
+    tmp_path: Path,
+) -> None:
     target_path = tmp_path / "nested" / "manifest.json"
 
     write_json_atomically(target_path, {"이름": "첫 번째"})
@@ -108,7 +126,9 @@ def test_write_json_atomically_replaces_file_and_leaves_no_temporary_files(tmp_p
     assert [path.name for path in target_path.parent.iterdir()] == ["manifest.json"]
 
 
-def test_write_json_atomically_keeps_previous_file_on_invalid_payload(tmp_path):
+def test_write_json_atomically_keeps_previous_file_on_invalid_payload(
+    tmp_path: Path,
+) -> None:
     target_path = tmp_path / "manifest.json"
     write_json_atomically(target_path, {"loss": 1.5})
     previous_bytes = target_path.read_bytes()
@@ -120,11 +140,13 @@ def test_write_json_atomically_keeps_previous_file_on_invalid_payload(tmp_path):
     assert [path.name for path in tmp_path.iterdir()] == ["manifest.json"]
 
 
-def test_build_dataset_manifest_records_counts_and_checks_total(sft_settings):
+def test_build_dataset_manifest_records_counts_and_checks_total(
+    sft_settings: SftRunSettings,
+) -> None:
     excluded_rows = [ExcludedRow(row_number=4, record_id="q-4", reason="token_limit")]
 
     dataset_manifest = build_dataset_manifest(
-        sft_settings, FILE_SHA256, 9, 8, excluded_rows, CREATED_AT
+        sft_settings, FILE_SHA256, DatasetRowSummary(9, 8, excluded_rows), CREATED_AT
     )
 
     assert dataset_manifest["dataset_name"] == "FinDartBench"
@@ -139,11 +161,16 @@ def test_build_dataset_manifest_records_counts_and_checks_total(sft_settings):
     assert dataset_manifest["created_at"] == "2026-12-02T03:00:00+00:00"
     with pytest.raises(ValueError, match="전체 10"):
         build_dataset_manifest(
-            sft_settings, FILE_SHA256, 10, 8, excluded_rows, CREATED_AT
+            sft_settings,
+            FILE_SHA256,
+            DatasetRowSummary(10, 8, excluded_rows),
+            CREATED_AT,
         )
 
 
-def test_read_manifests_reject_missing_fields_and_non_objects(tmp_path, run_directory):
+def test_read_manifests_reject_missing_fields_and_non_objects(
+    tmp_path: Path, run_directory: tuple[Path, ActualConfig]
+) -> None:
     run_dir, _ = run_directory
     assert (
         read_dataset_manifest(run_dir / DATASET_MANIFEST_FILENAME)["valid_samples"] == 4
@@ -158,7 +185,9 @@ def test_read_manifests_reject_missing_fields_and_non_objects(tmp_path, run_dire
         read_run_manifest(tmp_path / "array.json")
 
 
-def test_update_run_manifest_applies_changes_and_rejects_unknown_fields(run_directory):
+def test_update_run_manifest_applies_changes_and_rejects_unknown_fields(
+    run_directory: tuple[Path, ActualConfig],
+) -> None:
     run_dir, _ = run_directory
     run_manifest_path = run_dir / RUN_MANIFEST_FILENAME
 
@@ -175,7 +204,9 @@ def test_update_run_manifest_applies_changes_and_rejects_unknown_fields(run_dire
     assert run_manifest_path.read_bytes() == previous_bytes
 
 
-def test_validate_resume_inputs_accepts_identical_inputs(run_directory):
+def test_validate_resume_inputs_accepts_identical_inputs(
+    run_directory: tuple[Path, ActualConfig],
+) -> None:
     run_dir, actual_config = run_directory
 
     validate_resume_inputs(run_dir, FILE_SHA256, SELECTED_ROW_NUMBERS, actual_config)
@@ -202,8 +233,12 @@ def test_validate_resume_inputs_accepts_identical_inputs(run_directory):
     ],
 )
 def test_validate_resume_inputs_blocks_mismatch_without_touching_manifests(
-    run_directory, file_sha256, selected_row_numbers, config_changes, expected_message
-):
+    run_directory: tuple[Path, ActualConfig],
+    file_sha256: str,
+    selected_row_numbers: list[int],
+    config_changes: ActualConfigChanges,
+    expected_message: str,
+) -> None:
     run_dir, actual_config = run_directory
     manifest_bytes_before = read_manifest_bytes(run_dir)
 
@@ -218,7 +253,9 @@ def test_validate_resume_inputs_blocks_mismatch_without_touching_manifests(
     assert read_manifest_bytes(run_dir) == manifest_bytes_before
 
 
-def test_validate_resume_inputs_lists_every_difference(run_directory):
+def test_validate_resume_inputs_lists_every_difference(
+    run_directory: tuple[Path, ActualConfig],
+) -> None:
     run_dir, actual_config = run_directory
 
     with pytest.raises(ResumeMismatchError) as raised:
@@ -231,8 +268,8 @@ def test_validate_resume_inputs_lists_every_difference(run_directory):
 
 
 def test_check_resume_rejects_changed_selection_reports_blocked_and_preserved(
-    run_directory,
-):
+    run_directory: tuple[Path, ActualConfig],
+) -> None:
     run_dir, actual_config = run_directory
     manifest_bytes_before = read_manifest_bytes(run_dir)
 

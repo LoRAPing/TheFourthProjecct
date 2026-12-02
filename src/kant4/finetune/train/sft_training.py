@@ -2,25 +2,24 @@ import math
 import re
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import Protocol, TypedDict
 
 import torch
 from datasets import Dataset
 from peft import PeftModel
 from transformers import (
-    BatchEncoding,
     DataCollatorForSeq2Seq,
     PreTrainedTokenizerBase,
-    Trainer,
     TrainerCallback,
     TrainerControl,
     TrainerState,
     TrainingArguments,
 )
 from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
-from trl import SFTConfig, SFTTrainer
+from trl.trainer.sft_config import SFTConfig
+from trl.trainer.sft_trainer import SFTTrainer
 
 from .batch_verification import CapturedBatch
 from .chat_tokenization import IGNORE_LABEL_ID
@@ -43,14 +42,13 @@ LOGGING_STEPS = 1
 ERROR_SUMMARY_MAX_CHARACTERS = 500
 
 
-@dataclass
-class RecordingSeq2SeqCollator(DataCollatorForSeq2Seq):
-    captured_batch: CapturedBatch | None = field(default=None, init=False)
+class RecordingSeq2SeqCollator:
+    def __init__(self, padding_collator: DataCollatorForSeq2Seq) -> None:
+        self.padding_collator = padding_collator
+        self.captured_batch: CapturedBatch | None = None
 
-    def __call__(
-        self, features: list[dict[str, list[int]]], return_tensors: str | None = None
-    ) -> BatchEncoding:
-        collated_batch = super().__call__(features, return_tensors)
+    def __call__(self, features: list[dict[str, list[int]]]) -> dict[str, torch.Tensor]:
+        collated_batch: dict[str, torch.Tensor] = dict(self.padding_collator(features))
         if self.captured_batch is None:
             self.captured_batch = CapturedBatch(
                 input_ids=_convert_tensor_rows(collated_batch["input_ids"]),
@@ -74,10 +72,9 @@ class StopAfterCheckpointCallback(TrainerCallback):
         state: TrainerState,
         control: TrainerControl,
         **kwargs: object,
-    ) -> TrainerControl:
+    ) -> None:
         if state.global_step >= self.stop_step:
             control.should_training_stop = True
-        return control
 
 
 class TrainingProgressCallback(TrainerCallback):
@@ -92,13 +89,15 @@ class TrainingProgressCallback(TrainerCallback):
         control: TrainerControl,
         logs: Mapping[str, float] | None = None,
         **kwargs: object,
-    ) -> TrainerControl:
+    ) -> None:
         loss_value = (logs or {}).get("loss")
         if loss_value is not None:
-            # print(f"optimizer step {state.global_step}/{state.max_steps}  loss {loss_value:.4f}")
+            # print(
+            #     f"optimizer step {state.global_step}/{state.max_steps}  "
+            #     f"loss {loss_value:.4f}"
+            # )
             if math.isfinite(loss_value):
                 self.last_finite_loss = float(loss_value)
-        return control
 
     def on_save(
         self,
@@ -106,19 +105,35 @@ class TrainingProgressCallback(TrainerCallback):
         state: TrainerState,
         control: TrainerControl,
         **kwargs: object,
-    ) -> TrainerControl:
-        checkpoint_path = (
-            Path(args.output_dir) / f"{PREFIX_CHECKPOINT_DIR}-{state.global_step}"
-        )
+    ) -> None:
         manifest_changes: dict[str, str | int | float | None] = {
             "status": "running",
             "training_steps": state.global_step,
             "final_loss": self.last_finite_loss,
         }
-        if checkpoint_path.is_dir():
-            manifest_changes["checkpoint_path"] = str(checkpoint_path)
+        if args.output_dir is not None:
+            checkpoint_path = (
+                Path(args.output_dir) / f"{PREFIX_CHECKPOINT_DIR}-{state.global_step}"
+            )
+            if checkpoint_path.is_dir():
+                manifest_changes["checkpoint_path"] = str(checkpoint_path)
         update_run_manifest(self.run_manifest_path, manifest_changes)
-        return control
+
+
+class ResumableTrainer(Protocol):
+    @property
+    def state(self) -> TrainerState: ...
+
+    def train(self, resume_from_checkpoint: str | None = ...) -> object: ...
+
+
+@dataclass(frozen=True)
+class SftTrainerParts:
+    model: PeftModel
+    tokenizer: PreTrainedTokenizerBase
+    ordered_rows: Sequence[PreparedRow]
+    collator: RecordingSeq2SeqCollator
+    callbacks: Sequence[TrainerCallback]
 
 
 class TrainingOutcome(TypedDict):
@@ -134,7 +149,9 @@ def build_recording_collator(
     tokenizer: PreTrainedTokenizerBase,
 ) -> RecordingSeq2SeqCollator:
     return RecordingSeq2SeqCollator(
-        tokenizer=tokenizer, padding="longest", label_pad_token_id=IGNORE_LABEL_ID
+        DataCollatorForSeq2Seq(
+            tokenizer=tokenizer, padding="longest", label_pad_token_id=IGNORE_LABEL_ID
+        )
     )
 
 
@@ -181,22 +198,18 @@ def build_training_dataset(ordered_rows: Sequence[PreparedRow]) -> Dataset:
 
 
 def build_sft_trainer(
-    model: PeftModel,
-    tokenizer: PreTrainedTokenizerBase,
-    ordered_rows: Sequence[PreparedRow],
+    trainer_parts: SftTrainerParts,
     settings: SftRunSettings,
     profile: TrainProfile,
     checkpoint_dir: str | Path,
-    collator: RecordingSeq2SeqCollator,
-    callbacks: Sequence[TrainerCallback],
 ) -> SFTTrainer:
     return SFTTrainer(
-        model=model,
+        model=trainer_parts.model,
         args=build_sft_config(settings, profile, checkpoint_dir),
-        data_collator=collator,
-        train_dataset=build_training_dataset(ordered_rows),
-        processing_class=tokenizer,
-        callbacks=list(callbacks),
+        data_collator=trainer_parts.collator,
+        train_dataset=build_training_dataset(trainer_parts.ordered_rows),
+        processing_class=trainer_parts.tokenizer,
+        callbacks=list(trainer_parts.callbacks),
     )
 
 
@@ -222,7 +235,9 @@ def _decide_training_outcome(
     return "passed" if first_step_passed else "failed"
 
 
-def run_trainer(trainer: Trainer, resume_checkpoint: str | None) -> TrainingOutcome:
+def run_trainer(
+    trainer: ResumableTrainer, resume_checkpoint: str | None
+) -> TrainingOutcome:
     started_at = time.perf_counter()
     error_summary: str | None = None
     try:

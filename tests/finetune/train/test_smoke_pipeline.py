@@ -1,27 +1,38 @@
 import dataclasses
 import json
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-trl = pytest.importorskip("trl")
-transformers = pytest.importorskip("transformers")
+from peft import PeftModel
+from transformers import PreTrainedTokenizerBase, PreTrainedTokenizerFast, Trainer
+from trl.trainer.sft_trainer import SFTTrainer
 
 from kant4.finetune.train import smoke_pipeline
-from kant4.finetune.train.jsonl_source import compute_file_sha256
+from kant4.finetune.train.jsonl_source import compute_file_sha256, read_jsonl_rows
 from kant4.finetune.train.manifests import (
     ResumeMismatchError,
     read_dataset_manifest,
     read_run_manifest,
 )
 from kant4.finetune.train.model_setup import TrainingSession, WeightIdentity
-from kant4.finetune.train.oom_search import read_attempt_records
+from kant4.finetune.train.oom_search import (
+    AttemptOutcome,
+    read_attempt_records,
+)
+from kant4.finetune.train.session_check import FreeVramReport, SessionReport
 from kant4.finetune.train.settings import (
+    SftRunSettings,
     TrainProfile,
     build_actual_config,
     build_indexed_profile_choice,
 )
+from kant4.finetune.train.sft_training import TrainingOutcome
 from kant4.finetune.train.smoke_pipeline import (
+    PreparedData,
+    ProfileSearchResult,
     build_attempt_log_path,
     build_custom_profile,
     build_data_checks,
@@ -39,23 +50,28 @@ from kant4.finetune.train.smoke_pipeline import (
     start_run,
     verify_resume_rejection,
 )
-
-QUANTIZATION_STUB = {
-    "load_in_4bit": False,
-    "quant_type": None,
-    "compute_dtype": None,
-    "double_quant": None,
-    "linear_4bit_module_count": 0,
-}
-TRAINABLE_STUB = {
-    "trainable_parameters": 1,
-    "total_parameters": 2,
-    "trainable_tensor_count": 1,
-    "only_lora_trainable": True,
-}
+from tests.finetune.train.fakes import FakeQwenTokenizer
+from tests.finetune.train.stack_builders import QUANTIZATION_STUB, TRAINABLE_STUB
 
 
-def build_stub_session(model) -> TrainingSession:
+@dataclass(frozen=True)
+class SearchInputs:
+    settings: SftRunSettings
+    tokenizer: PreTrainedTokenizerFast
+    prepared: PreparedData
+    environment: SessionReport
+
+
+@dataclass
+class FakeTrainingCalls:
+    loads: list[TrainProfile] = field(default_factory=list[TrainProfile])
+    trainer_outcomes: list[TrainingOutcome] = field(
+        default_factory=list[TrainingOutcome]
+    )
+    releases: int = 0
+
+
+def build_stub_session(model: PeftModel) -> TrainingSession:
     return TrainingSession(
         model=model,
         weight_identity=WeightIdentity("Qwen/Qwen3-14B", "a" * 40),
@@ -64,50 +80,87 @@ def build_stub_session(model) -> TrainingSession:
     )
 
 
-def build_outcome(outcome, global_step, error_summary=None):
-    return {
-        "outcome": outcome,
-        "global_step": global_step,
-        "final_loss": 1.5 if global_step else None,
-        "first_step_passed": global_step >= 1,
-        "training_time_seconds": 0.5,
-        "error_summary": error_summary,
-    }
+def build_outcome(
+    outcome: AttemptOutcome, global_step: int, error_summary: str | None = None
+) -> TrainingOutcome:
+    return TrainingOutcome(
+        outcome=outcome,
+        global_step=global_step,
+        final_loss=1.5 if global_step else None,
+        first_step_passed=global_step >= 1,
+        training_time_seconds=0.5,
+        error_summary=error_summary,
+    )
+
+
+def run_search(
+    search_inputs: SearchInputs, settings: SftRunSettings | None = None
+) -> ProfileSearchResult:
+    return run_profile_search(
+        settings or search_inputs.settings,
+        search_inputs.tokenizer,
+        search_inputs.prepared,
+        search_inputs.environment,
+    )
+
+
+def build_unused_trainer(*arguments: object) -> SimpleNamespace:
+    return SimpleNamespace()
 
 
 @pytest.fixture
-def prepared(smoke_settings, fake_tokenizer):
+def prepared(
+    smoke_settings: SftRunSettings, fake_tokenizer: FakeQwenTokenizer
+) -> PreparedData:
     return prepare_training_data(smoke_settings, fake_tokenizer)
 
 
 @pytest.fixture
-def fake_training(monkeypatch):
-    calls = {"loads": [], "trainer_outcomes": [], "releases": 0}
-    monkeypatch.setattr(
-        smoke_pipeline,
-        "load_training_session",
-        lambda settings, profile, tokenizer: (
-            calls["loads"].append(profile) or build_stub_session(object())
-        ),
-    )
-    monkeypatch.setattr(
-        smoke_pipeline, "build_sft_trainer", lambda *arguments: SimpleNamespace()
-    )
-    monkeypatch.setattr(
-        smoke_pipeline,
-        "run_trainer",
-        lambda trainer, checkpoint: calls["trainer_outcomes"].pop(0),
+def search_inputs(
+    smoke_settings: SftRunSettings,
+    tiny_chat_tokenizer: PreTrainedTokenizerFast,
+    prepared: PreparedData,
+    session_report_stub: SessionReport,
+) -> SearchInputs:
+    return SearchInputs(
+        settings=smoke_settings,
+        tokenizer=tiny_chat_tokenizer,
+        prepared=prepared,
+        environment=session_report_stub,
     )
 
-    def release_with_ample_vram():
-        calls["releases"] += 1
-        return {"free_vram_gib": 22.0, "total_vram_gib": 22.5}
 
+@pytest.fixture
+def fake_training(
+    monkeypatch: pytest.MonkeyPatch, tiny_lora_model_factory: Callable[[], PeftModel]
+) -> FakeTrainingCalls:
+    calls = FakeTrainingCalls()
+
+    def load_stub_session(
+        settings: SftRunSettings,
+        profile: TrainProfile,
+        tokenizer: PreTrainedTokenizerBase,
+    ) -> TrainingSession:
+        calls.loads.append(profile)
+        return build_stub_session(tiny_lora_model_factory())
+
+    def pop_trainer_outcome(trainer: object, checkpoint: str | None) -> TrainingOutcome:
+        return calls.trainer_outcomes.pop(0)
+
+    def release_with_ample_vram() -> FreeVramReport:
+        calls.releases += 1
+        return FreeVramReport(free_vram_gib=22.0, total_vram_gib=22.5)
+
+    monkeypatch.setattr(smoke_pipeline, "load_training_session", load_stub_session)
+    monkeypatch.setattr(smoke_pipeline, "build_sft_trainer", build_unused_trainer)
+    monkeypatch.setattr(smoke_pipeline, "run_trainer", pop_trainer_outcome)
     monkeypatch.setattr(smoke_pipeline, "release_gpu_memory", release_with_ample_vram)
     return calls
 
 
-def test_build_run_paths_and_attempt_log_follow_run_layout(tmp_path, smoke_settings):
+def test_build_run_paths_and_attempt_log_follow_run_layout(
+    tmp_path: Path, smoke_settings: SftRunSettings
+) -> None:
     run_paths = build_run_paths(tmp_path / "run-1")
 
     assert (
@@ -120,7 +173,7 @@ def test_build_run_paths_and_attempt_log_follow_run_layout(tmp_path, smoke_setti
     assert build_attempt_log_path(smoke_settings).name == "oom_attempts.json"
 
 
-def test_build_custom_profile_and_check_status_helpers():
+def test_build_custom_profile_and_check_status_helpers() -> None:
     assert build_custom_profile(None) is None
     assert build_custom_profile((8, 2, 32, 32)) == TrainProfile(8, 2, 32, 32)
     assert convert_passed_to_check_status(True) == "passed"
@@ -128,9 +181,11 @@ def test_build_custom_profile_and_check_status_helpers():
 
 
 def test_split_source_rows_keeps_valid_rows_and_reports_reasons(
-    smoke_settings, smoke_dataset_path, fake_tokenizer
-):
-    source_rows = smoke_pipeline.read_jsonl_rows(smoke_dataset_path, {})
+    smoke_settings: SftRunSettings,
+    smoke_dataset_path: Path,
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
+    source_rows = read_jsonl_rows(smoke_dataset_path, {})
 
     prepared_rows, excluded_rows = split_source_rows(
         source_rows, fake_tokenizer, smoke_settings
@@ -147,8 +202,8 @@ def test_split_source_rows_keeps_valid_rows_and_reports_reasons(
 
 
 def test_prepare_training_data_orders_rows_and_builds_dataset_manifest(
-    smoke_settings, smoke_dataset_path, prepared
-):
+    smoke_dataset_path: Path, prepared: PreparedData
+) -> None:
     manifest = prepared.dataset_manifest
 
     assert (
@@ -171,21 +226,19 @@ def test_prepare_training_data_orders_rows_and_builds_dataset_manifest(
 
 
 def test_prepare_training_data_rejects_file_without_valid_rows(
-    tmp_path, fake_tokenizer
-):
+    tmp_path: Path, fake_tokenizer: FakeQwenTokenizer
+) -> None:
     empty_dataset = tmp_path / "empty.jsonl"
     empty_dataset.write_text("{oops\n", encoding="utf-8")
-    settings = smoke_pipeline.SftRunSettings(
-        dataset_path=str(empty_dataset), dataset_type="curated"
-    )
+    settings = SftRunSettings(dataset_path=str(empty_dataset), dataset_type="curated")
 
     with pytest.raises(ValueError, match="유효한 학습 행이 없다"):
         prepare_training_data(settings, fake_tokenizer)
 
 
 def test_build_data_checks_marks_unmet_sample_and_length_thresholds(
-    smoke_settings, prepared
-):
+    smoke_settings: SftRunSettings, prepared: PreparedData
+) -> None:
     strict_settings = dataclasses.replace(
         smoke_settings,
         min_valid_samples=prepared.dataset_manifest["valid_samples"] + 1,
@@ -202,12 +255,16 @@ def test_build_data_checks_marks_unmet_sample_and_length_thresholds(
         "long_sample_in_first_batch": "failed",
     }
     long_sample_detail = data_checks["long_sample_in_first_batch"]["detail"]
+    assert isinstance(long_sample_detail, dict)
     assert long_sample_detail["row_number"] == prepared.selected_row_numbers[0]
 
 
 def test_build_initial_run_manifest_starts_pending_without_hub_results(
-    tmp_path, smoke_settings, prepared, session_report_stub
-):
+    tmp_path: Path,
+    smoke_settings: SftRunSettings,
+    prepared: PreparedData,
+    session_report_stub: SessionReport,
+) -> None:
     hub_settings = dataclasses.replace(
         smoke_settings, hub_repo_id="", hub_branch="smoke"
     )
@@ -242,9 +299,12 @@ def test_build_initial_run_manifest_starts_pending_without_hub_results(
 
 
 def test_start_run_writes_both_manifests_and_refuses_existing_run_dir(
-    monkeypatch, smoke_settings, prepared, session_report_stub
-):
-    monkeypatch.setattr(smoke_pipeline, "build_run_id", lambda *arguments: "fixed-run")
+    monkeypatch: pytest.MonkeyPatch,
+    smoke_settings: SftRunSettings,
+    prepared: PreparedData,
+    session_report_stub: SessionReport,
+) -> None:
+    monkeypatch.setattr(smoke_pipeline, "build_run_id", build_fixed_run_id)
     choice = build_indexed_profile_choice(1, "OOM 이후 하향")
 
     run_paths = start_run(smoke_settings, prepared, choice, session_report_stub)
@@ -266,9 +326,19 @@ def test_start_run_writes_both_manifests_and_refuses_existing_run_dir(
         start_run(smoke_settings, prepared, choice, session_report_stub)
 
 
+def build_fixed_run_id(*arguments: object) -> str:
+    return "fixed-run"
+
+
+def build_broken_run_id(*arguments: object) -> str:
+    return "broken-run"
+
+
 def test_record_pipeline_check_adds_entry_without_dropping_others(
-    smoke_settings, prepared, session_report_stub
-):
+    smoke_settings: SftRunSettings,
+    prepared: PreparedData,
+    session_report_stub: SessionReport,
+) -> None:
     run_paths = start_run(
         smoke_settings,
         prepared,
@@ -293,29 +363,32 @@ def test_record_pipeline_check_adds_entry_without_dropping_others(
         ({"free_vram_gib": None, "total_vram_gib": None}, True),
     ],
 )
-def test_has_enough_free_vram_requires_ninety_percent(free_vram, expected):
+def test_has_enough_free_vram_requires_ninety_percent(
+    free_vram: FreeVramReport, expected: bool
+) -> None:
     assert has_enough_free_vram(free_vram) is expected
 
 
-def test_rebuild_profile_choice_reads_profile_from_actual_config(smoke_settings):
+def test_rebuild_profile_choice_reads_profile_from_actual_config(
+    smoke_settings: SftRunSettings,
+) -> None:
     choice = build_indexed_profile_choice(4, "rank 하향")
 
     assert rebuild_profile_choice(build_actual_config(smoke_settings, choice)) == choice
 
 
 def test_run_profile_search_steps_down_after_training_oom(
-    fake_training, fake_tokenizer, smoke_settings, prepared, session_report_stub
-):
-    fake_training["trainer_outcomes"] = [
+    fake_training: FakeTrainingCalls, search_inputs: SearchInputs
+) -> None:
+    fake_training.trainer_outcomes = [
         build_outcome("oom", 0, "OutOfMemoryError: CUDA out of memory"),
         build_outcome("passed", 2),
     ]
 
-    result = run_profile_search(
-        smoke_settings, fake_tokenizer, prepared, session_report_stub
-    )
+    result = run_search(search_inputs)
 
-    attempts = read_attempt_records(build_attempt_log_path(smoke_settings))
+    settings = search_inputs.settings
+    attempts = read_attempt_records(build_attempt_log_path(settings))
     assert [
         (attempt["label"], attempt["outcome"], attempt["failure_stage"])
         for attempt in attempts
@@ -325,14 +398,15 @@ def test_run_profile_search_steps_down_after_training_oom(
     ]
     assert result.status == "passed"
     assert result.session is not None
-    assert fake_training["loads"] == [
+    assert result.run_paths is not None
+    assert fake_training.loads == [
         TrainProfile(8, 2, 64, 64),
         TrainProfile(4, 4, 64, 64),
     ]
-    assert fake_training["releases"] == 1
+    assert fake_training.releases == 1
     failed_manifest = read_run_manifest(
         build_run_paths(
-            smoke_settings.output_root + "/" + attempts[0]["run_id"]
+            settings.output_root + "/" + attempts[0]["run_id"]
         ).run_manifest_path
     )
     passed_manifest = read_run_manifest(result.run_paths.run_manifest_path)
@@ -352,105 +426,98 @@ def test_run_profile_search_steps_down_after_training_oom(
 
 
 def test_run_profile_search_records_model_load_oom(
-    monkeypatch,
-    fake_training,
-    fake_tokenizer,
-    smoke_settings,
-    prepared,
-    session_report_stub,
-):
-    load_results = [
+    monkeypatch: pytest.MonkeyPatch,
+    fake_training: FakeTrainingCalls,
+    search_inputs: SearchInputs,
+    tiny_lora_model_factory: Callable[[], PeftModel],
+) -> None:
+    load_results: list[RuntimeError | TrainingSession] = [
         RuntimeError("CUDA out of memory while loading"),
-        build_stub_session(object()),
+        build_stub_session(tiny_lora_model_factory()),
     ]
 
-    def load_or_raise(settings, profile, tokenizer):
+    def load_or_raise(
+        settings: SftRunSettings,
+        profile: TrainProfile,
+        tokenizer: PreTrainedTokenizerBase,
+    ) -> TrainingSession:
         load_result = load_results.pop(0)
-        if isinstance(load_result, Exception):
+        if isinstance(load_result, RuntimeError):
             raise load_result
         return load_result
 
     monkeypatch.setattr(smoke_pipeline, "load_training_session", load_or_raise)
-    fake_training["trainer_outcomes"] = [build_outcome("passed", 2)]
+    fake_training.trainer_outcomes = [build_outcome("passed", 2)]
 
-    result = run_profile_search(
-        smoke_settings, fake_tokenizer, prepared, session_report_stub
-    )
+    result = run_search(search_inputs)
 
-    attempts = read_attempt_records(build_attempt_log_path(smoke_settings))
+    attempts = read_attempt_records(build_attempt_log_path(search_inputs.settings))
+    peak_vram_basis = attempts[0]["peak_vram_basis"]
     assert [(attempt["outcome"], attempt["failure_stage"]) for attempt in attempts] == [
         ("oom", "model_load"),
         ("passed", None),
     ]
-    assert attempts[0]["peak_vram_basis"].startswith(
-        smoke_pipeline.ATTEMPT_PEAK_VRAM_BASIS
-    )
+    assert peak_vram_basis is not None
+    assert peak_vram_basis.startswith(smoke_pipeline.ATTEMPT_PEAK_VRAM_BASIS)
     assert result.status == "passed"
 
 
 def test_run_profile_search_asks_for_restart_when_vram_stays_used(
-    monkeypatch,
-    fake_training,
-    fake_tokenizer,
-    smoke_settings,
-    prepared,
-    session_report_stub,
-):
-    monkeypatch.setattr(
-        smoke_pipeline,
-        "release_gpu_memory",
-        lambda: {"free_vram_gib": 10.0, "total_vram_gib": 22.5},
-    )
-    fake_training["trainer_outcomes"] = [build_outcome("oom", 0, "OutOfMemoryError: x")]
+    monkeypatch: pytest.MonkeyPatch,
+    fake_training: FakeTrainingCalls,
+    search_inputs: SearchInputs,
+) -> None:
+    def release_with_little_vram() -> FreeVramReport:
+        return FreeVramReport(free_vram_gib=10.0, total_vram_gib=22.5)
 
-    result = run_profile_search(
-        smoke_settings, fake_tokenizer, prepared, session_report_stub
-    )
+    monkeypatch.setattr(smoke_pipeline, "release_gpu_memory", release_with_little_vram)
+    fake_training.trainer_outcomes = [build_outcome("oom", 0, "OutOfMemoryError: x")]
+
+    result = run_search(search_inputs)
 
     assert result.status == "restart_required"
     assert "런타임을 다시 시작" in result.message
-    assert len(read_attempt_records(build_attempt_log_path(smoke_settings))) == 1
+    assert (
+        len(read_attempt_records(build_attempt_log_path(search_inputs.settings))) == 1
+    )
 
 
 def test_run_profile_search_stops_when_configured_profile_hits_oom(
-    fake_training, fake_tokenizer, smoke_settings, prepared, session_report_stub
-):
-    fixed_settings = dataclasses.replace(smoke_settings, profile_index=2)
-    fake_training["trainer_outcomes"] = [build_outcome("oom", 0, "OutOfMemoryError: x")]
+    fake_training: FakeTrainingCalls, search_inputs: SearchInputs
+) -> None:
+    fixed_settings = dataclasses.replace(search_inputs.settings, profile_index=2)
+    fake_training.trainer_outcomes = [build_outcome("oom", 0, "OutOfMemoryError: x")]
 
-    result = run_profile_search(
-        fixed_settings, fake_tokenizer, prepared, session_report_stub
-    )
+    result = run_search(search_inputs, fixed_settings)
 
     assert (result.status, result.session) == ("oom", None)
-    assert fake_training["loads"] == [TrainProfile(2, 8, 64, 64)]
+    assert fake_training.loads == [TrainProfile(2, 8, 64, 64)]
 
 
 def test_run_profile_attempt_marks_manifest_failed_on_unexpected_error(
-    monkeypatch,
-    fake_training,
-    fake_tokenizer,
-    smoke_settings,
-    prepared,
-    session_report_stub,
-):
-    def raise_unexpected_error(trainer, checkpoint):
+    monkeypatch: pytest.MonkeyPatch,
+    fake_training: FakeTrainingCalls,
+    search_inputs: SearchInputs,
+) -> None:
+    def raise_unexpected_error(trainer: object, checkpoint: str | None) -> None:
         raise ValueError("unexpected")
 
     monkeypatch.setattr(smoke_pipeline, "run_trainer", raise_unexpected_error)
-    monkeypatch.setattr(smoke_pipeline, "build_run_id", lambda *arguments: "broken-run")
+    monkeypatch.setattr(smoke_pipeline, "build_run_id", build_broken_run_id)
 
     with pytest.raises(ValueError, match="unexpected"):
         run_profile_attempt(
-            smoke_settings,
-            fake_tokenizer,
-            prepared,
-            session_report_stub,
+            search_inputs.settings,
+            search_inputs.tokenizer,
+            search_inputs.prepared,
+            search_inputs.environment,
             build_indexed_profile_choice(0, None),
         )
 
     run_manifest = read_run_manifest(
-        build_run_paths(smoke_settings.output_root + "/broken-run").run_manifest_path
+        build_run_paths(
+            search_inputs.settings.output_root + "/broken-run"
+        ).run_manifest_path
     )
     assert (run_manifest["status"], run_manifest["failure_stage"]) == (
         "failed",
@@ -459,34 +526,41 @@ def test_run_profile_attempt_marks_manifest_failed_on_unexpected_error(
 
 
 def test_resume_run_requires_passed_search_or_resume_dir(
-    smoke_settings, fake_tokenizer, prepared, session_report_stub
-):
+    search_inputs: SearchInputs,
+) -> None:
     with pytest.raises(ValueError, match="재개할 실행이 없다"):
-        resume_run(smoke_settings, fake_tokenizer, prepared, session_report_stub, None)
+        resume_run(
+            search_inputs.settings,
+            search_inputs.tokenizer,
+            search_inputs.prepared,
+            search_inputs.environment,
+            None,
+        )
 
 
 def test_smoke_flow_trains_stops_resumes_and_blocks_changed_selection_on_cpu(
-    monkeypatch,
-    smoke_settings,
-    tiny_chat_tokenizer,
-    tiny_lora_model_factory,
-    session_report_stub,
-):
-    monkeypatch.setattr(
-        trl.SFTTrainer, "compute_loss", transformers.Trainer.compute_loss
-    )
-    monkeypatch.setattr(
-        smoke_pipeline,
-        "load_training_session",
-        lambda settings, profile, tokenizer: build_stub_session(
-            tiny_lora_model_factory()
-        ),
-    )
+    monkeypatch: pytest.MonkeyPatch,
+    smoke_settings: SftRunSettings,
+    tiny_chat_tokenizer: PreTrainedTokenizerFast,
+    tiny_lora_model_factory: Callable[[], PeftModel],
+    session_report_stub: SessionReport,
+) -> None:
+    def load_tiny_session(
+        settings: SftRunSettings,
+        profile: TrainProfile,
+        tokenizer: PreTrainedTokenizerBase,
+    ) -> TrainingSession:
+        return build_stub_session(tiny_lora_model_factory())
+
+    monkeypatch.setattr(SFTTrainer, "compute_loss", Trainer.compute_loss)
+    monkeypatch.setattr(smoke_pipeline, "load_training_session", load_tiny_session)
     prepared_data = prepare_training_data(smoke_settings, tiny_chat_tokenizer)
 
     search_result = run_profile_search(
         smoke_settings, tiny_chat_tokenizer, prepared_data, session_report_stub
     )
+    assert search_result.status == "passed", search_result.message
+    assert search_result.run_paths is not None
     stopped_manifest = read_run_manifest(search_result.run_paths.run_manifest_path)
     resume_result = resume_run(
         smoke_settings,
@@ -497,12 +571,13 @@ def test_smoke_flow_trains_stops_resumes_and_blocks_changed_selection_on_cpu(
     )
     rejection_check = verify_resume_rejection(prepared_data, resume_result.run_paths)
 
-    assert search_result.status == "passed", search_result.message
+    stopped_checkpoint_path = stopped_manifest["checkpoint_path"]
     assert (stopped_manifest["status"], stopped_manifest["training_steps"]) == (
         "interrupted",
         2,
     )
-    assert stopped_manifest["checkpoint_path"].endswith("checkpoint-2")
+    assert stopped_checkpoint_path is not None
+    assert stopped_checkpoint_path.endswith("checkpoint-2")
     for check_name in (
         "first_optimizer_step",
         "trainer_batch_preserved",

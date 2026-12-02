@@ -22,7 +22,7 @@ def build_rows() -> list[PreparedRow]:
     ] + [build_prepared_row(20, 2000)]
 
 
-def test_order_training_rows_is_deterministic_for_same_rows_and_seed():
+def test_order_training_rows_is_deterministic_for_same_rows_and_seed() -> None:
     first_order = order_training_rows(
         build_rows(), data_seed=3407, max_train_samples=None
     )
@@ -37,12 +37,12 @@ def test_order_training_rows_is_deterministic_for_same_rows_and_seed():
     assert [row.row_number for row in first_order[1:]] != list(range(1, 11))
 
 
-def test_order_training_rows_puts_longest_first_and_keeps_it_when_truncating():
+def test_order_training_rows_puts_longest_first_and_keeps_it_when_truncating() -> None:
     ordered_rows = order_training_rows(build_rows(), data_seed=1, max_train_samples=8)
 
     assert len(ordered_rows) == 8
     assert ordered_rows[0].row_number == 20
 
 
-def test_order_training_rows_accepts_empty_input():
+def test_order_training_rows_accepts_empty_input() -> None:
     assert order_training_rows([], data_seed=3407, max_train_samples=None) == []

@@ -1,11 +1,11 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import Protocol, TypedDict
 
 import torch
 from peft import PeftModel
-from transformers import AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
+from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 from .chat_tokenization import (
     GenerationBudget,
@@ -27,6 +27,15 @@ class GenerationResult(TypedDict):
     generated_token_count: int
     stopped_by_end_token: bool
     answer_text: str | None
+
+
+class TokenGeneratingModel(Protocol):
+    @property
+    def device(self) -> torch.device: ...
+
+    def generate(
+        self, *, input_ids: torch.Tensor, **generation_options: object
+    ) -> torch.Tensor: ...
 
 
 @dataclass(frozen=True)
@@ -78,8 +87,20 @@ def _build_generation_result(
     )
 
 
+def _decode_answer_text(
+    tokenizer: PreTrainedTokenizerBase, new_token_ids: list[int]
+) -> str:
+    decoded_text = tokenizer.decode(new_token_ids, skip_special_tokens=True)
+    if not isinstance(decoded_text, str):
+        raise TypeError(
+            "토크나이저 decode 가 한 문장이 아닌 "
+            f"{type(decoded_text).__name__} 를 돌려줬다. 생성 토큰 형태를 확인한다."
+        )
+    return decoded_text.strip()
+
+
 def generate_answer(
-    model: PreTrainedModel | PeftModel,
+    model: PeftModel | TokenGeneratingModel,
     tokenizer: PreTrainedTokenizerBase,
     record: QaRecord,
     settings: SftRunSettings,
@@ -107,7 +128,7 @@ def generate_answer(
     new_token_ids = [
         int(token_id) for token_id in output_ids[0, len(prompt.token_ids) :].tolist()
     ]
-    answer_text = tokenizer.decode(new_token_ids, skip_special_tokens=True).strip()
+    answer_text = _decode_answer_text(tokenizer, new_token_ids)
     return _build_generation_result(
         record, budget, new_token_ids, stop_token_ids, answer_text
     )

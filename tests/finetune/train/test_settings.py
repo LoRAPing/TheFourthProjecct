@@ -1,8 +1,11 @@
+from typing import cast
+
 import pytest
 
 from kant4.finetune.train.settings import (
     DEFAULT_LORA_TARGET_MODULES,
     OOM_FALLBACK_PROFILES,
+    DatasetType,
     ProfileChoice,
     SftRunSettings,
     TokenizerSource,
@@ -15,7 +18,7 @@ from kant4.finetune.train.settings import (
 )
 
 
-def test_oom_fallback_profiles_follow_requested_order_with_effective_batch_16():
+def test_oom_fallback_profiles_follow_requested_order_with_effective_batch_16() -> None:
     assert [
         (
             profile.micro_batch_size,
@@ -38,20 +41,22 @@ def test_oom_fallback_profiles_follow_requested_order_with_effective_batch_16():
     } == {16}
 
 
-def test_sft_run_settings_rejects_unknown_dataset_type():
+def test_sft_run_settings_rejects_unknown_dataset_type() -> None:
     with pytest.raises(ValueError, match="dataset_type"):
-        SftRunSettings(dataset_path="x.jsonl", dataset_type="test")
+        SftRunSettings(dataset_path="x.jsonl", dataset_type=cast(DatasetType, "test"))
 
 
 @pytest.mark.parametrize(
     ("profile_index", "expected_label"),
     [(0, "initial"), (1, "fallback-1"), (5, "fallback-5")],
 )
-def test_build_profile_label_names_initial_and_fallbacks(profile_index, expected_label):
+def test_build_profile_label_names_initial_and_fallbacks(
+    profile_index: int, expected_label: str
+) -> None:
     assert build_profile_label(profile_index) == expected_label
 
 
-def test_build_indexed_profile_choice_picks_profile_and_rejects_out_of_range():
+def test_build_indexed_profile_choice_picks_profile_and_rejects_out_of_range() -> None:
     choice = build_indexed_profile_choice(4, "rank 하향")
 
     assert choice == ProfileChoice(
@@ -62,13 +67,15 @@ def test_build_indexed_profile_choice_picks_profile_and_rejects_out_of_range():
             build_indexed_profile_choice(invalid_index, None)
 
 
-def test_build_profile_record_round_trips_to_train_profile():
+def test_build_profile_record_round_trips_to_train_profile() -> None:
     profile = TrainProfile(2, 8, 64, 64)
 
     assert TrainProfile(**build_profile_record(profile)) == profile
 
 
-def test_build_actual_config_records_profile_and_fixed_settings(sft_settings):
+def test_build_actual_config_records_profile_and_fixed_settings(
+    sft_settings: SftRunSettings,
+) -> None:
     actual_config = build_actual_config(
         sft_settings, build_indexed_profile_choice(1, "OOM")
     )
@@ -89,30 +96,30 @@ def test_build_actual_config_records_profile_and_fixed_settings(sft_settings):
 
 
 @pytest.mark.parametrize(
-    ("setting_overrides", "expected_source"),
+    ("tokenizer_id", "tokenizer_revision", "expected_source"),
     [
-        ({"model_revision": "a" * 40}, TokenizerSource("unsloth/Qwen3-14B", "a" * 40)),
-        (
-            {"model_revision": "a" * 40, "tokenizer_revision": "b" * 40},
-            TokenizerSource("unsloth/Qwen3-14B", "b" * 40),
-        ),
-        (
-            {"model_revision": "a" * 40, "tokenizer_id": "team/tokenizer"},
-            TokenizerSource("team/tokenizer", None),
-        ),
+        (None, None, TokenizerSource("unsloth/Qwen3-14B", "a" * 40)),
+        (None, "b" * 40, TokenizerSource("unsloth/Qwen3-14B", "b" * 40)),
+        ("team/tokenizer", None, TokenizerSource("team/tokenizer", None)),
     ],
 )
 def test_resolve_tokenizer_source_follows_model_revision_for_same_repository(
-    setting_overrides, expected_source
-):
+    tokenizer_id: str | None,
+    tokenizer_revision: str | None,
+    expected_source: TokenizerSource,
+) -> None:
     settings = SftRunSettings(
-        dataset_path="x.jsonl", dataset_type="raw_test", **setting_overrides
+        dataset_path="x.jsonl",
+        dataset_type="raw_test",
+        model_revision="a" * 40,
+        tokenizer_id=tokenizer_id,
+        tokenizer_revision=tokenizer_revision,
     )
 
     assert resolve_tokenizer_source(settings) == expected_source
 
 
-def test_build_actual_config_uses_resolved_tokenizer_source():
+def test_build_actual_config_uses_resolved_tokenizer_source() -> None:
     settings = SftRunSettings(
         dataset_path="x.jsonl", dataset_type="raw_test", model_revision="c" * 40
     )

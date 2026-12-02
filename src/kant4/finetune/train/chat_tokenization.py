@@ -15,21 +15,21 @@ class ChatMessage(TypedDict):
 
 
 class ChatTokenizer(Protocol):
-    chat_template: str | None
-    unk_token_id: int | None
+    @property
+    def chat_template(self) -> object: ...
 
     def apply_chat_template(
         self,
-        conversation: list[ChatMessage],
+        conversation: list[dict[str, str]],
         *,
         tokenize: bool,
         add_generation_prompt: bool,
-        **template_kwargs: bool,
-    ) -> str: ...
+        enable_thinking: bool = ...,
+    ) -> object: ...
 
-    def encode(self, text: str, add_special_tokens: bool = ...) -> list[int]: ...
+    def encode(self, text: str, *, add_special_tokens: bool) -> list[int]: ...
 
-    def convert_tokens_to_ids(self, tokens: str) -> int | None: ...
+    def convert_tokens_to_ids(self, tokens: str) -> int | list[int] | None: ...
 
 
 @dataclass(frozen=True)
@@ -85,20 +85,47 @@ def build_chat_messages(
 def _build_template_kwargs(
     tokenizer: ChatTokenizer, enable_thinking: bool
 ) -> dict[str, bool]:
-    if ENABLE_THINKING_TEMPLATE_KEYWORD in (tokenizer.chat_template or ""):
+    chat_template = tokenizer.chat_template
+    if (
+        isinstance(chat_template, str)
+        and ENABLE_THINKING_TEMPLATE_KEYWORD in chat_template
+    ):
         return {ENABLE_THINKING_TEMPLATE_KEYWORD: enable_thinking}
     return {}
+
+
+def _render_chat_text(
+    tokenizer: ChatTokenizer,
+    chat_messages: list[ChatMessage],
+    add_generation_prompt: bool,
+    template_kwargs: dict[str, bool],
+) -> str:
+    rendered_text = tokenizer.apply_chat_template(
+        [
+            {"role": chat_message["role"], "content": chat_message["content"]}
+            for chat_message in chat_messages
+        ],
+        tokenize=False,
+        add_generation_prompt=add_generation_prompt,
+        **template_kwargs,
+    )
+    if not isinstance(rendered_text, str):
+        raise TypeError(
+            "apply_chat_template(tokenize=False) 가 문자열이 아닌 "
+            f"{type(rendered_text).__name__} 를 돌려줬다. 토크나이저 종류를 확인한다."
+        )
+    return rendered_text
 
 
 def render_inference_prompt(
     tokenizer: ChatTokenizer, context: str, question: str, enable_thinking: bool
 ) -> InferencePrompt:
     template_kwargs = _build_template_kwargs(tokenizer, enable_thinking)
-    prompt_text = tokenizer.apply_chat_template(
+    prompt_text = _render_chat_text(
+        tokenizer,
         build_chat_messages(context, question, None),
-        tokenize=False,
-        add_generation_prompt=True,
-        **template_kwargs,
+        True,
+        template_kwargs,
     )
     return InferencePrompt(
         token_ids=tokenizer.encode(prompt_text, add_special_tokens=False),
@@ -108,7 +135,9 @@ def render_inference_prompt(
 
 def resolve_end_of_turn_id(tokenizer: ChatTokenizer, end_of_turn_token: str) -> int:
     end_of_turn_id = tokenizer.convert_tokens_to_ids(end_of_turn_token)
-    if end_of_turn_id is None or end_of_turn_id == tokenizer.unk_token_id:
+    if not isinstance(end_of_turn_id, int) or end_of_turn_id == getattr(
+        tokenizer, "unk_token_id", None
+    ):
         raise ValueError(
             f"종료 토큰 {end_of_turn_token!r} 이 토크나이저 어휘에 없다. "
             "settings.end_of_turn_token 과 토크나이저 ID 를 확인한다."
@@ -125,8 +154,9 @@ def build_training_example(
     answer_ids = tokenizer.encode(record.reference_answer, add_special_tokens=False)
     if not answer_ids:
         return ExcludedReason(code="empty_answer", detail="답변 토큰이 0개")
-    completion_ids = answer_ids + [
-        resolve_end_of_turn_id(tokenizer, settings.end_of_turn_token)
+    completion_ids = [
+        *answer_ids,
+        resolve_end_of_turn_id(tokenizer, settings.end_of_turn_token),
     ]
     total_length = len(prompt.token_ids) + len(completion_ids)
     if total_length > settings.max_total_tokens:
@@ -160,11 +190,11 @@ def verify_template_alignment(
     prompt = render_inference_prompt(
         tokenizer, record.context, record.question, settings.enable_thinking
     )
-    full_text = tokenizer.apply_chat_template(
+    full_text = _render_chat_text(
+        tokenizer,
         build_chat_messages(record.context, record.question, record.reference_answer),
-        tokenize=False,
-        add_generation_prompt=False,
-        **_build_template_kwargs(tokenizer, settings.enable_thinking),
+        False,
+        _build_template_kwargs(tokenizer, settings.enable_thinking),
     )
     full_ids = tokenizer.encode(full_text, add_special_tokens=False)
     prompt_matches = (

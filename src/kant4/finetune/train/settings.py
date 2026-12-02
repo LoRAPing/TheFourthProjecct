@@ -61,7 +61,7 @@ class SftRunSettings:
     dataset_path: str
     dataset_type: DatasetType
     dataset_version: str | None = None
-    field_mapping: Mapping[str, str] = field(default_factory=dict)
+    field_mapping: Mapping[str, str] = field(default_factory=dict[str, str])
     output_root: str = "/content/drive/MyDrive/TheFourthProjecct/finetune_runs"
     resume_run_dir: str | None = None
     model_id: str = "unsloth/Qwen3-14B"
@@ -99,7 +99,8 @@ class SftRunSettings:
     def __post_init__(self) -> None:
         if self.dataset_type not in DATASET_TYPES:
             raise ValueError(
-                f"dataset_type 은 {DATASET_TYPES} 중 하나여야 한다: {self.dataset_type!r}"
+                f"dataset_type 은 {DATASET_TYPES} 중 하나여야 한다: "
+                f"{self.dataset_type!r}"
             )
 
 
@@ -156,7 +157,8 @@ def build_indexed_profile_choice(
 ) -> ProfileChoice:
     if not 0 <= profile_index < len(OOM_FALLBACK_PROFILES):
         raise ValueError(
-            f"profile_index 는 0~{len(OOM_FALLBACK_PROFILES) - 1} 이어야 한다: {profile_index}"
+            f"profile_index 는 0~{len(OOM_FALLBACK_PROFILES) - 1} 이어야 한다: "
+            f"{profile_index}"
         )
     return ProfileChoice(
         profile_index=profile_index,

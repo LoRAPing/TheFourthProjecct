@@ -13,6 +13,8 @@ from kant4.finetune.train.chat_tokenization import (
 )
 from kant4.finetune.train.jsonl_source import QaRecord
 from kant4.finetune.train.prompts import DISCLOSURE_QA_SYSTEM_INSTRUCTION
+from kant4.finetune.train.settings import SftRunSettings
+from tests.finetune.train.fakes import FakeQwenTokenizer
 
 THINK_BLOCK_TOKEN_COUNT = 6
 
@@ -29,13 +31,15 @@ def build_record(
     )
 
 
-def build_valid_example(tokenizer, record, settings) -> TrainingExample:
+def build_valid_example(
+    tokenizer: FakeQwenTokenizer, record: QaRecord, settings: SftRunSettings
+) -> TrainingExample:
     example = build_training_example(tokenizer, record, settings)
     assert isinstance(example, TrainingExample)
     return example
 
 
-def test_build_chat_messages_places_instruction_context_and_answer():
+def test_build_chat_messages_places_instruction_context_and_answer() -> None:
     chat_messages = build_chat_messages("지문", "질문", "답변")
 
     assert [message["role"] for message in chat_messages] == [
@@ -51,7 +55,9 @@ def test_build_chat_messages_places_instruction_context_and_answer():
     assert len(build_chat_messages("지문", "질문", None)) == 2
 
 
-def test_render_inference_prompt_ends_with_empty_think_block(fake_tokenizer):
+def test_render_inference_prompt_ends_with_empty_think_block(
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
     prompt = render_inference_prompt(
         fake_tokenizer, "지문", "질문", enable_thinking=False
     )
@@ -63,10 +69,8 @@ def test_render_inference_prompt_ends_with_empty_think_block(fake_tokenizer):
     )
 
 
-def test_render_inference_prompt_skips_flag_when_template_lacks_it(
-    fake_tokenizer_class,
-):
-    tokenizer = fake_tokenizer_class(chat_template="{{ messages }}")
+def test_render_inference_prompt_skips_flag_when_template_lacks_it() -> None:
+    tokenizer = FakeQwenTokenizer(chat_template="{{ messages }}")
 
     prompt = render_inference_prompt(tokenizer, "지문", "질문", enable_thinking=False)
 
@@ -75,15 +79,17 @@ def test_render_inference_prompt_skips_flag_when_template_lacks_it(
     assert tokenizer.decode(prompt.token_ids).endswith("<|im_start|>assistant\n")
 
 
-def test_resolve_end_of_turn_id_returns_id_or_raises(fake_tokenizer):
+def test_resolve_end_of_turn_id_returns_id_or_raises(
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
     assert resolve_end_of_turn_id(fake_tokenizer, "<|im_end|>") == 2
     with pytest.raises(ValueError, match="<\\|eot\\|>"):
         resolve_end_of_turn_id(fake_tokenizer, "<|eot|>")
 
 
 def test_build_training_example_masks_everything_but_answer_and_end_token(
-    fake_tokenizer, sft_settings
-):
+    fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
+) -> None:
     record = build_record()
 
     example = build_valid_example(fake_tokenizer, record, sft_settings)
@@ -107,8 +113,8 @@ def test_build_training_example_masks_everything_but_answer_and_end_token(
 
 
 def test_build_training_example_excludes_rows_over_token_limit(
-    fake_tokenizer, sft_settings
-):
+    fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
+) -> None:
     base_example = build_valid_example(
         fake_tokenizer, build_record(context="가"), sft_settings
     )
@@ -130,7 +136,9 @@ def test_build_training_example_excludes_rows_over_token_limit(
     assert "2049" in overflowing_example.detail
 
 
-def test_build_training_example_excludes_empty_answer(fake_tokenizer, sft_settings):
+def test_build_training_example_excludes_empty_answer(
+    fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
+) -> None:
     excluded = build_training_example(
         fake_tokenizer, build_record(answer=""), sft_settings
     )
@@ -139,8 +147,8 @@ def test_build_training_example_excludes_empty_answer(fake_tokenizer, sft_settin
 
 
 def test_verify_template_alignment_passes_for_matching_template(
-    fake_tokenizer, sft_settings
-):
+    fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
+) -> None:
     record = build_record()
     example = build_valid_example(fake_tokenizer, record, sft_settings)
 
@@ -153,9 +161,9 @@ def test_verify_template_alignment_passes_for_matching_template(
 
 
 def test_verify_template_alignment_reports_first_mismatch(
-    fake_tokenizer_class, sft_settings
-):
-    tokenizer = fake_tokenizer_class(think_block_on_last_assistant=False)
+    sft_settings: SftRunSettings,
+) -> None:
+    tokenizer = FakeQwenTokenizer(think_block_on_last_assistant=False)
     record = build_record()
     example = build_valid_example(tokenizer, record, sft_settings)
 
@@ -175,8 +183,11 @@ def test_verify_template_alignment_reports_first_mismatch(
     [(100, 512, False), (1984, 64, False), (2000, 48, True), (2100, 0, True)],
 )
 def test_compute_generation_budget_limits_output_and_reports_skip(
-    sft_settings, prompt_length, expected_max_new_tokens, expect_skip
-):
+    sft_settings: SftRunSettings,
+    prompt_length: int,
+    expected_max_new_tokens: int,
+    expect_skip: bool,
+) -> None:
     budget = compute_generation_budget(prompt_length, sft_settings)
 
     assert budget["max_new_tokens"] == expected_max_new_tokens

@@ -37,4 +37,4 @@ uv run pytest -q tests/<바뀐 폴더>
 
 `demo/` 는 Node 프로젝트라 이 검사 대상이 아니고 `npm run lint` · `typecheck` · `build` 를 쓴다.
 
-`finetune` 테스트 중 torch · transformers · trl 이 필요한 것은 `uv sync --group dev --group finetune-cpu` 뒤에 돈다. 이 그룹이 없으면 skip 된다.
+`finetune` 테스트 중 torch · transformers · trl 이 필요한 것은 `uv sync --group dev --group finetune-cpu` 뒤에 돈다. 이 그룹이 없으면 해당 테스트 파일은 수집에서 빠진다.

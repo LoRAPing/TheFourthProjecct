@@ -1,11 +1,14 @@
 import dataclasses
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from kant4.finetune.train.oom_search import (
+    AttemptOutcome,
     AttemptRecord,
+    SearchKey,
     append_attempt_record,
     build_run_id,
     build_search_key,
@@ -15,6 +18,8 @@ from kant4.finetune.train.oom_search import (
 )
 from kant4.finetune.train.settings import (
     OOM_FALLBACK_PROFILES,
+    ProfileChoice,
+    SftRunSettings,
     TrainProfile,
     build_profile_record,
 )
@@ -22,7 +27,9 @@ from kant4.finetune.train.settings import (
 FILE_SHA256 = "c" * 64
 
 
-def build_attempt(search_key, profile_index, outcome) -> AttemptRecord:
+def build_attempt(
+    search_key: SearchKey, profile_index: int, outcome: AttemptOutcome
+) -> AttemptRecord:
     return AttemptRecord(
         run_id=f"run-{profile_index}",
         search_key=search_key,
@@ -40,11 +47,13 @@ def build_attempt(search_key, profile_index, outcome) -> AttemptRecord:
 
 
 @pytest.fixture
-def search_key(sft_settings):
+def search_key(sft_settings: SftRunSettings) -> SearchKey:
     return build_search_key(sft_settings, FILE_SHA256)
 
 
-def test_build_search_key_uses_model_token_limit_and_file_hash(search_key):
+def test_build_search_key_uses_model_token_limit_and_file_hash(
+    search_key: SearchKey,
+) -> None:
     assert search_key == {
         "model_id": "unsloth/Qwen3-14B",
         "model_revision": None,
@@ -53,7 +62,9 @@ def test_build_search_key_uses_model_token_limit_and_file_hash(search_key):
     }
 
 
-def test_attempt_records_append_in_order_and_start_empty(tmp_path, search_key):
+def test_attempt_records_append_in_order_and_start_empty(
+    tmp_path: Path, search_key: SearchKey
+) -> None:
     log_path = tmp_path / "oom_attempts.json"
     assert read_attempt_records(log_path) == []
 
@@ -67,7 +78,7 @@ def test_attempt_records_append_in_order_and_start_empty(tmp_path, search_key):
     assert isinstance(json.loads(log_path.read_text(encoding="utf-8")), list)
 
 
-def test_read_attempt_records_rejects_non_array(tmp_path):
+def test_read_attempt_records_rejects_non_array(tmp_path: Path) -> None:
     log_path = tmp_path / "oom_attempts.json"
     log_path.write_text('{"outcome": "oom"}', encoding="utf-8")
 
@@ -75,12 +86,15 @@ def test_read_attempt_records_rejects_non_array(tmp_path):
         read_attempt_records(log_path)
 
 
-def test_choose_next_profile_steps_down_after_each_oom(sft_settings, search_key):
+def test_choose_next_profile_steps_down_after_each_oom(
+    sft_settings: SftRunSettings, search_key: SearchKey
+) -> None:
     attempts: list[AttemptRecord] = []
-    chosen_indexes = []
+    chosen_indexes: list[int] = []
     while (
         choice := choose_next_profile(sft_settings, attempts, search_key)
     ) is not None:
+        assert choice.profile_index is not None
         chosen_indexes.append(choice.profile_index)
         attempts.append(build_attempt(search_key, choice.profile_index, "oom"))
 
@@ -88,9 +102,9 @@ def test_choose_next_profile_steps_down_after_each_oom(sft_settings, search_key)
 
 
 def test_choose_next_profile_ignores_other_keys_and_retries_failed(
-    sft_settings, search_key
-):
-    other_key = {**search_key, "file_sha256": "d" * 64}
+    sft_settings: SftRunSettings, search_key: SearchKey
+) -> None:
+    other_key: SearchKey = {**search_key, "file_sha256": "d" * 64}
     attempts = [
         build_attempt(other_key, 0, "oom"),
         build_attempt(search_key, 0, "failed"),
@@ -98,10 +112,13 @@ def test_choose_next_profile_ignores_other_keys_and_retries_failed(
 
     choice = choose_next_profile(sft_settings, attempts, search_key)
 
+    assert choice is not None
     assert (choice.profile_index, choice.label) == (0, "initial")
 
 
-def test_choose_next_profile_reuses_passed_profile(sft_settings, search_key):
+def test_choose_next_profile_reuses_passed_profile(
+    sft_settings: SftRunSettings, search_key: SearchKey
+) -> None:
     attempts = [
         build_attempt(search_key, 0, "oom"),
         build_attempt(search_key, 1, "passed"),
@@ -109,12 +126,13 @@ def test_choose_next_profile_reuses_passed_profile(sft_settings, search_key):
 
     choice = choose_next_profile(sft_settings, attempts, search_key)
 
+    assert choice is not None
     assert (choice.profile_index, choice.profile) == (1, OOM_FALLBACK_PROFILES[1])
 
 
 def test_choose_next_profile_prefers_settings_and_requires_custom_reason(
-    sft_settings, search_key
-):
+    sft_settings: SftRunSettings, search_key: SearchKey
+) -> None:
     custom_settings = dataclasses.replace(
         sft_settings, custom_profile=TrainProfile(1, 16, 32, 32)
     )
@@ -132,6 +150,8 @@ def test_choose_next_profile_prefers_settings_and_requires_custom_reason(
     )
     indexed_choice = choose_next_profile(indexed_settings, oom_attempts, search_key)
 
+    assert isinstance(custom_choice, ProfileChoice)
+    assert isinstance(indexed_choice, ProfileChoice)
     assert (custom_choice.label, custom_choice.reason) == (
         "custom",
         "optimizer 상태 병목",
@@ -151,11 +171,13 @@ class OutOfMemoryError(RuntimeError):
         (ValueError("loss is nan"), False),
     ],
 )
-def test_is_out_of_memory_error_detects_by_type_name_or_message(error, expected):
+def test_is_out_of_memory_error_detects_by_type_name_or_message(
+    error: BaseException, expected: bool
+) -> None:
     assert is_out_of_memory_error(error) is expected
 
 
-def test_build_run_id_uses_utc_compact_timestamp():
+def test_build_run_id_uses_utc_compact_timestamp() -> None:
     korea_time = datetime(2026, 12, 2, 12, 15, tzinfo=timezone(timedelta(hours=9)))
 
     assert build_run_id("qlora-sft", "raw_test", "initial", korea_time) == (

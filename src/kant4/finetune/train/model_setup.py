@@ -1,7 +1,7 @@
 import gc
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from typing import Literal, TypedDict
+from typing import Literal, Protocol, TypedDict
 
 import torch
 from peft import PeftModel
@@ -14,7 +14,17 @@ from .settings import SftRunSettings, TrainProfile, resolve_tokenizer_source
 LINEAR_4BIT_CLASS_NAME = "Linear4bit"
 LORA_PARAMETER_MARKER = "lora_"
 LORA_BIAS = "none"
-TOKENIZER_PROBE_TEXT = "<|im_start|>user\n2026년 3분기 영업이익은 1,234억 원으로 전년 대비 5.6% 늘었다.<|im_end|>\n"
+TOKENIZER_PROBE_TEXT = (
+    "<|im_start|>user\n"
+    "2026년 3분기 영업이익은 1,234억 원으로 전년 대비 5.6% 늘었다.<|im_end|>\n"
+)
+
+
+class ConfiguredModule(Protocol):
+    @property
+    def config(self) -> object: ...
+
+    def modules(self) -> Iterator[torch.nn.Module]: ...
 
 
 @dataclass(frozen=True)
@@ -63,7 +73,7 @@ def load_approved_tokenizer(settings: SftRunSettings) -> PreTrainedTokenizerBase
     return approved_tokenizer
 
 
-def read_weight_identity(model: PreTrainedModel) -> WeightIdentity:
+def read_weight_identity(model: ConfiguredModule) -> WeightIdentity:
     repo_id = getattr(model.config, "_name_or_path", None)
     commit_hash = getattr(model.config, "_commit_hash", None)
     return WeightIdentity(
@@ -96,7 +106,7 @@ def judge_base_weights_restore(
     return "passed"
 
 
-def _read_quantization_config(model: PreTrainedModel) -> Mapping[str, object]:
+def _read_quantization_config(model: ConfiguredModule) -> Mapping[str, object]:
     quantization_config = getattr(model.config, "quantization_config", None)
     if quantization_config is None:
         return {}
@@ -111,7 +121,7 @@ def _read_optional_text(config_values: Mapping[str, object], key: str) -> str | 
     return None if config_value is None else str(config_value)
 
 
-def describe_quantization(model: PreTrainedModel) -> QuantizationReport:
+def describe_quantization(model: ConfiguredModule) -> QuantizationReport:
     config_values = _read_quantization_config(model)
     double_quant = config_values.get("bnb_4bit_use_double_quant")
     return QuantizationReport(
@@ -210,7 +220,8 @@ def load_training_session(
     ):
         raise ValueError(
             "Unsloth 로더가 돌려준 토크나이저가 승인된 토크나이저와 다르다. "
-            "settings 의 tokenizer_id·tokenizer_revision 과 model_id·model_revision 을 확인한다."
+            "settings 의 tokenizer_id·tokenizer_revision 과 "
+            "model_id·model_revision 을 확인한다."
         )
     lora_model = attach_lora_adapter(base_model.model, profile, settings)
     return TrainingSession(
@@ -224,7 +235,8 @@ def load_training_session(
 def require_session_model(session: TrainingSession) -> PeftModel:
     if session.model is None:
         raise ValueError(
-            "학습 모델이 이미 해제됐다. 런타임을 다시 시작하고 resume_run_dir 로 재개한다."
+            "학습 모델이 이미 해제됐다. "
+            "런타임을 다시 시작하고 resume_run_dir 로 재개한다."
         )
     return session.model
 

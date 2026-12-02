@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypedDict, cast
@@ -92,6 +93,13 @@ class ResumeMismatchError(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class DatasetRowSummary:
+    total_samples: int
+    valid_samples: int
+    excluded_rows: list[ExcludedRow]
+
+
 def format_utc_timestamp(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds")
 
@@ -121,15 +129,16 @@ def write_json_atomically(
 def build_dataset_manifest(
     settings: SftRunSettings,
     file_sha256: str,
-    total_samples: int,
-    valid_samples: int,
-    excluded_rows: list[ExcludedRow],
+    row_summary: DatasetRowSummary,
     created_at: datetime,
 ) -> DatasetManifest:
+    total_samples = row_summary.total_samples
+    valid_samples = row_summary.valid_samples
+    excluded_rows = row_summary.excluded_rows
     if total_samples != valid_samples + len(excluded_rows):
         raise ValueError(
-            f"전체 {total_samples} 건 != 유효 {valid_samples} 건 + 제외 {len(excluded_rows)} 건. "
-            "행 집계 단계를 확인한다."
+            f"전체 {total_samples} 건 != 유효 {valid_samples} 건 + "
+            f"제외 {len(excluded_rows)} 건. 행 집계 단계를 확인한다."
         )
     return DatasetManifest(
         dataset_name=DATASET_NAME,

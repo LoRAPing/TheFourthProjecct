@@ -31,6 +31,7 @@ from .manifests import (
     RUN_MANIFEST_FILENAME,
     CheckStatus,
     DatasetManifest,
+    DatasetRowSummary,
     ExcludedRow,
     PipelineCheck,
     ResumeRejectionCheck,
@@ -80,6 +81,7 @@ from .settings import (
 from .sft_training import (
     CHECKPOINT_DIRNAME,
     REQUIRED_CHECKPOINT_FILES,
+    SftTrainerParts,
     StopAfterCheckpointCallback,
     TrainingOutcome,
     TrainingProgressCallback,
@@ -104,7 +106,10 @@ ATTEMPT_PEAK_VRAM_BASIS = (
 RESUME_PEAK_VRAM_BASIS_WITH_LOAD = (
     "torch.cuda.max_memory_reserved since resume start, model load included"
 )
-RESUME_PEAK_VRAM_BASIS_REUSED_MODEL = "torch.cuda.max_memory_reserved since resume start, model reused from the same session"
+RESUME_PEAK_VRAM_BASIS_REUSED_MODEL = (
+    "torch.cuda.max_memory_reserved since resume start, "
+    "model reused from the same session"
+)
 RESTART_GUIDANCE = (
     "런타임을 다시 시작한 뒤 1~8번 셀을 다시 실행한다. "
     "oom_attempts.json 의 시도 기록을 읽어 다음 프로필부터 이어간다."
@@ -161,6 +166,15 @@ class AttemptFailure:
 class FirstStepsResult:
     outcome: TrainingOutcome
     captured_batch: CapturedBatch | None
+
+
+@dataclass(frozen=True)
+class TrainingRunContext:
+    settings: SftRunSettings
+    tokenizer: PreTrainedTokenizerBase
+    prepared: PreparedData
+    choice: ProfileChoice
+    run_paths: RunPaths
 
 
 def build_run_paths(run_dir: str | Path) -> RunPaths:
@@ -242,7 +256,8 @@ def split_source_rows(
             prepared_rows.append(classified_row)
         else:
             # print(
-            #     f"제외: {classified_row['row_number']}행 id={classified_row['record_id']} "
+            #     f"제외: {classified_row['row_number']}행 "
+            #     f"id={classified_row['record_id']} "
             #     f"사유={classified_row['reason']}"
             # )
             excluded_rows.append(classified_row)
@@ -272,7 +287,8 @@ def prepare_training_data(
     prepared_rows, excluded_rows = split_source_rows(source_rows, tokenizer, settings)
     if not prepared_rows:
         raise ValueError(
-            f"{settings.dataset_path} 에 유효한 학습 행이 없다. 위에 출력한 제외 사유를 확인한다."
+            f"{settings.dataset_path} 에 유효한 학습 행이 없다. "
+            "위에 출력한 제외 사유를 확인한다."
         )
     ordered_rows = order_training_rows(
         prepared_rows, settings.data_seed, settings.max_train_samples
@@ -283,7 +299,9 @@ def prepare_training_data(
     if not template_alignment["passed"]:
         raise ValueError(f"학습·추론 템플릿 정렬 검사가 실패했다: {template_alignment}")
     longest_example_length = len(ordered_rows[0].example.input_ids)
-    # _warn_about_small_or_short_data(settings, len(prepared_rows), longest_example_length)
+    # _warn_about_small_or_short_data(
+    #     settings, len(prepared_rows), longest_example_length
+    # )
     return PreparedData(
         file_sha256=file_sha256,
         ordered_rows=ordered_rows,
@@ -291,9 +309,11 @@ def prepare_training_data(
         dataset_manifest=build_dataset_manifest(
             settings,
             file_sha256,
-            len(source_rows),
-            len(prepared_rows),
-            excluded_rows,
+            DatasetRowSummary(
+                total_samples=len(source_rows),
+                valid_samples=len(prepared_rows),
+                excluded_rows=excluded_rows,
+            ),
             datetime.now(UTC),
         ),
         template_alignment=template_alignment,
@@ -399,24 +419,26 @@ def start_run(
         run_paths.run_manifest_path,
         build_initial_run_manifest(settings, prepared, choice, run_paths, environment),
     )
-    # print(f"새 실행: {run_paths.run_dir} ({choice.label}: {choice.profile}, 사유: {choice.reason})")
+    # print(
+    #     f"새 실행: {run_paths.run_dir} "
+    #     f"({choice.label}: {choice.profile}, 사유: {choice.reason})"
+    # )
     return run_paths
 
 
 def _append_profile_attempt(
-    settings: SftRunSettings,
-    prepared: PreparedData,
-    choice: ProfileChoice,
-    run_paths: RunPaths,
+    run_context: TrainingRunContext,
     failure: AttemptFailure | None,
     peak_vram: PeakVramReading,
     first_step_passed: bool,
 ) -> None:
+    settings = run_context.settings
+    choice = run_context.choice
     append_attempt_record(
         build_attempt_log_path(settings),
         AttemptRecord(
-            run_id=run_paths.run_dir.name,
-            search_key=build_search_key(settings, prepared.file_sha256),
+            run_id=run_context.run_paths.run_dir.name,
+            search_key=build_search_key(settings, run_context.prepared.file_sha256),
             profile_index=choice.profile_index,
             profile=build_profile_record(choice.profile),
             label=choice.label,
@@ -480,14 +502,11 @@ def _record_loaded_model(run_paths: RunPaths, session: TrainingSession) -> None:
 
 
 def _train_first_steps(
-    settings: SftRunSettings,
-    tokenizer: PreTrainedTokenizerBase,
-    prepared: PreparedData,
-    profile: TrainProfile,
-    run_paths: RunPaths,
-    session: TrainingSession,
+    run_context: TrainingRunContext, session: TrainingSession
 ) -> FirstStepsResult:
-    collator = build_recording_collator(tokenizer)
+    settings = run_context.settings
+    run_paths = run_context.run_paths
+    collator = build_recording_collator(run_context.tokenizer)
     callbacks: list[TrainerCallback] = [
         TrainingProgressCallback(run_paths.run_manifest_path)
     ]
@@ -496,14 +515,16 @@ def _train_first_steps(
             StopAfterCheckpointCallback(settings.stop_after_checkpoint_step)
         )
     trainer = build_sft_trainer(
-        require_session_model(session),
-        tokenizer,
-        prepared.ordered_rows,
+        SftTrainerParts(
+            model=require_session_model(session),
+            tokenizer=run_context.tokenizer,
+            ordered_rows=run_context.prepared.ordered_rows,
+            collator=collator,
+            callbacks=callbacks,
+        ),
         settings,
-        profile,
+        run_context.choice.profile,
         run_paths.checkpoint_dir,
-        collator,
-        callbacks,
     )
     update_run_manifest(run_paths.run_manifest_path, {"status": "running"})
     outcome = run_trainer(trainer, None)
@@ -522,7 +543,8 @@ def _record_batch_check(
             run_paths.run_manifest_path,
             "trainer_batch_preserved",
             "failed",
-            "Trainer 가 RecordingSeq2SeqCollator 를 부르지 않았다. collator 가 바뀌었는지 확인한다.",
+            "Trainer 가 RecordingSeq2SeqCollator 를 부르지 않았다. "
+            "collator 가 바뀌었는지 확인한다.",
         )
         return
     comparison = compare_example_with_batch(
@@ -605,7 +627,8 @@ def _finish_failed_attempt(
         },
     )
     message = (
-        f"[{choice.label}] {failure.outcome} ({failure.failure_stage}) {failure.error_summary} "
+        f"[{choice.label}] {failure.outcome} ({failure.failure_stage}) "
+        f"{failure.error_summary} "
         f"/ peak reserved {peak_vram['peak_reserved_gib']} GiB ({peak_vram['basis']})"
     )
     # print(message)
@@ -615,13 +638,13 @@ def _finish_failed_attempt(
 
 
 def _finish_passed_attempt(
-    settings: SftRunSettings,
-    prepared: PreparedData,
-    choice: ProfileChoice,
-    run_paths: RunPaths,
+    run_context: TrainingRunContext,
     first_steps: FirstStepsResult,
     peak_vram: PeakVramReading,
 ) -> str:
+    settings = run_context.settings
+    choice = run_context.choice
+    run_paths = run_context.run_paths
     outcome = first_steps.outcome
     reached_total_steps = outcome["global_step"] >= settings.total_steps
     update_run_manifest(
@@ -642,41 +665,36 @@ def _finish_passed_attempt(
     )
     _record_batch_check(
         run_paths,
-        prepared,
+        run_context.prepared,
         choice.profile,
         first_steps.captured_batch,
         settings.max_total_tokens,
     )
     _record_checkpoint_check(run_paths, "checkpoint_saved", outcome["global_step"])
     message = (
-        f"[{choice.label}] 통과: global_step {outcome['global_step']}, loss {outcome['final_loss']}"
+        f"[{choice.label}] 통과: global_step {outcome['global_step']}, "
+        f"loss {outcome['final_loss']}"
         f" / peak reserved {peak_vram['peak_reserved_gib']} GiB ({peak_vram['basis']})"
     )
     # print(message)
     return message
 
 
-def _execute_profile_attempt(
-    settings: SftRunSettings,
-    tokenizer: PreTrainedTokenizerBase,
-    prepared: PreparedData,
-    choice: ProfileChoice,
-    run_paths: RunPaths,
-) -> ProfileSearchResult:
+def _execute_profile_attempt(run_context: TrainingRunContext) -> ProfileSearchResult:
+    choice = run_context.choice
+    run_paths = run_context.run_paths
     reset_peak_vram_stats()
-    loaded_session = _load_attempt_session(settings, choice.profile, tokenizer)
+    loaded_session = _load_attempt_session(
+        run_context.settings, choice.profile, run_context.tokenizer
+    )
     if isinstance(loaded_session, AttemptFailure):
         peak_vram = read_peak_vram(ATTEMPT_PEAK_VRAM_BASIS)
-        _append_profile_attempt(
-            settings, prepared, choice, run_paths, loaded_session, peak_vram, False
-        )
+        _append_profile_attempt(run_context, loaded_session, peak_vram, False)
         return _finish_failed_attempt(
             run_paths, choice, loaded_session, peak_vram, None
         )
     _record_loaded_model(run_paths, loaded_session)
-    first_steps = _train_first_steps(
-        settings, tokenizer, prepared, choice.profile, run_paths, loaded_session
-    )
+    first_steps = _train_first_steps(run_context, loaded_session)
     peak_vram = read_peak_vram(ATTEMPT_PEAK_VRAM_BASIS)
     outcome = first_steps.outcome
     if outcome["outcome"] != "passed":
@@ -686,21 +704,11 @@ def _execute_profile_attempt(
             error_summary=outcome["error_summary"],
         )
         _append_profile_attempt(
-            settings,
-            prepared,
-            choice,
-            run_paths,
-            failure,
-            peak_vram,
-            outcome["first_step_passed"],
+            run_context, failure, peak_vram, outcome["first_step_passed"]
         )
         return _finish_failed_attempt(run_paths, choice, failure, peak_vram, outcome)
-    _append_profile_attempt(
-        settings, prepared, choice, run_paths, None, peak_vram, True
-    )
-    message = _finish_passed_attempt(
-        settings, prepared, choice, run_paths, first_steps, peak_vram
-    )
+    _append_profile_attempt(run_context, None, peak_vram, True)
+    message = _finish_passed_attempt(run_context, first_steps, peak_vram)
     return ProfileSearchResult(
         status="passed", run_paths=run_paths, session=loaded_session, message=message
     )
@@ -716,7 +724,13 @@ def run_profile_attempt(
     run_paths = start_run(settings, prepared, choice, environment)
     try:
         return _execute_profile_attempt(
-            settings, tokenizer, prepared, choice, run_paths
+            TrainingRunContext(
+                settings=settings,
+                tokenizer=tokenizer,
+                prepared=prepared,
+                choice=choice,
+                run_paths=run_paths,
+            )
         )
     except Exception:
         update_run_manifest(
@@ -757,8 +771,10 @@ def run_profile_search(
             return dataclasses.replace(
                 attempt_result,
                 status="restart_required",
-                message=f"{attempt_result.message}\n정리 후 가용 VRAM {free_vram['free_vram_gib']}"
-                f" / {free_vram['total_vram_gib']} GiB 가 90% 미만이다. {RESTART_GUIDANCE}",
+                message=f"{attempt_result.message}\n"
+                f"정리 후 가용 VRAM {free_vram['free_vram_gib']}"
+                f" / {free_vram['total_vram_gib']} GiB 가 90% 미만이다. "
+                f"{RESTART_GUIDANCE}",
             )
         if settings.custom_profile is not None or settings.profile_index is not None:
             return attempt_result
@@ -766,7 +782,10 @@ def run_profile_search(
         status="exhausted",
         run_paths=None,
         session=None,
-        message="OOM 하향 프로필을 모두 시도했다. oom_attempts.json 과 각 run_manifest 를 확인한다.",
+        message=(
+            "OOM 하향 프로필을 모두 시도했다. "
+            "oom_attempts.json 과 각 run_manifest 를 확인한다."
+        ),
     )
 
 
@@ -814,23 +833,20 @@ def rebuild_profile_choice(actual_config: ActualConfig) -> ProfileChoice:
 
 
 def _continue_training(
-    settings: SftRunSettings,
-    tokenizer: PreTrainedTokenizerBase,
-    prepared: PreparedData,
-    profile: TrainProfile,
-    run_paths: RunPaths,
-    session: TrainingSession,
-    checkpoint_path: str,
+    run_context: TrainingRunContext, session: TrainingSession, checkpoint_path: str
 ) -> TrainingOutcome:
+    run_paths = run_context.run_paths
     trainer = build_sft_trainer(
-        require_session_model(session),
-        tokenizer,
-        prepared.ordered_rows,
-        settings,
-        profile,
+        SftTrainerParts(
+            model=require_session_model(session),
+            tokenizer=run_context.tokenizer,
+            ordered_rows=run_context.prepared.ordered_rows,
+            collator=build_recording_collator(run_context.tokenizer),
+            callbacks=[TrainingProgressCallback(run_paths.run_manifest_path)],
+        ),
+        run_context.settings,
+        run_context.choice.profile,
         run_paths.checkpoint_dir,
-        build_recording_collator(tokenizer),
-        [TrainingProgressCallback(run_paths.run_manifest_path)],
     )
     update_run_manifest(
         run_paths.run_manifest_path, {"status": "running", "failure_stage": None}
@@ -845,13 +861,14 @@ def _continue_training(
 
 
 def _finish_resume(
-    settings: SftRunSettings,
-    run_paths: RunPaths,
+    run_context: TrainingRunContext,
     recorded_manifest: RunManifest,
     session: TrainingSession,
     outcome: TrainingOutcome,
     resume_detail: dict[str, JsonValue],
 ) -> bool:
+    settings = run_context.settings
+    run_paths = run_context.run_paths
     reached_total_steps = (
         outcome["outcome"] == "passed"
         and outcome["global_step"] == settings.total_steps
@@ -888,7 +905,10 @@ def _finish_resume(
     _record_checkpoint_check(
         run_paths, "final_checkpoint_saved", outcome["global_step"]
     )
-    # print(f"재개 결과: global_step {outcome['global_step']} / 목표 {settings.total_steps}")
+    # print(
+    #     f"재개 결과: global_step {outcome['global_step']} "
+    #     f"/ 목표 {settings.total_steps}"
+    # )
     return reached_total_steps
 
 
@@ -917,15 +937,14 @@ def resume_run(
     )
     if session is None:
         session = load_training_session(settings, choice.profile, tokenizer)
-    outcome = _continue_training(
-        settings,
-        tokenizer,
-        prepared,
-        choice.profile,
-        run_paths,
-        session,
-        checkpoint_path,
+    run_context = TrainingRunContext(
+        settings=settings,
+        tokenizer=tokenizer,
+        prepared=prepared,
+        choice=choice,
+        run_paths=run_paths,
     )
+    outcome = _continue_training(run_context, session, checkpoint_path)
     resume_detail: dict[str, JsonValue] = {
         "resumed_from": checkpoint_path,
         "peak_vram": cast(JsonValue, read_peak_vram(peak_basis)),
@@ -933,7 +952,7 @@ def resume_run(
         "gpu_name": environment["gpu_name"],
     }
     reached_total_steps = _finish_resume(
-        settings, run_paths, recorded_manifest, session, outcome, resume_detail
+        run_context, recorded_manifest, session, outcome, resume_detail
     )
     return ResumeResult(
         run_paths=run_paths,

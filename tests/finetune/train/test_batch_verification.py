@@ -24,7 +24,8 @@ def build_batch(long_row_labels: list[int], pad_side: str) -> CapturedBatch:
     )
     short_mask = [1, 1, 1, 0, 0, 0] if pad_side == "right" else [0, 0, 0, 1, 1, 1]
     short_labels = [
-        label if mask else IGNORE_LABEL_ID for label, mask in zip(short_ids, short_mask)
+        label if mask else IGNORE_LABEL_ID
+        for label, mask in zip(short_ids, short_mask, strict=True)
     ]
     return CapturedBatch(
         input_ids=[short_ids, list(LONG_EXAMPLE.input_ids)],
@@ -34,7 +35,9 @@ def build_batch(long_row_labels: list[int], pad_side: str) -> CapturedBatch:
 
 
 @pytest.mark.parametrize("pad_side", ["right", "left"])
-def test_compare_example_with_batch_passes_for_same_tokens_and_labels(pad_side):
+def test_compare_example_with_batch_passes_for_same_tokens_and_labels(
+    pad_side: str,
+) -> None:
     comparison = compare_example_with_batch(
         LONG_EXAMPLE,
         build_batch(list(LONG_EXAMPLE.labels), pad_side),
@@ -47,7 +50,7 @@ def test_compare_example_with_batch_passes_for_same_tokens_and_labels(pad_side):
     assert comparison["batch_token_count"] == comparison["example_token_count"] == 6
 
 
-def test_compare_example_with_batch_strips_padding_from_shorter_row():
+def test_compare_example_with_batch_strips_padding_from_shorter_row() -> None:
     short_example = TrainingExample(
         input_ids=SHORT_ROW_IDS,
         attention_mask=[1, 1, 1],
@@ -67,7 +70,7 @@ def test_compare_example_with_batch_strips_padding_from_shorter_row():
     assert comparison["padded_length"] == 6
 
 
-def test_compare_example_with_batch_detects_shifted_labels_and_token_limit():
+def test_compare_example_with_batch_detects_shifted_labels_and_token_limit() -> None:
     shifted_labels = [IGNORE_LABEL_ID] * 2 + [13, 21, 22, END_OF_TURN_ID]
 
     comparison = compare_example_with_batch(
@@ -81,7 +84,9 @@ def test_compare_example_with_batch_detects_shifted_labels_and_token_limit():
     assert comparison["input_ids_match"] is True
 
 
-def test_compare_example_with_batch_detects_unmasked_padding_and_wrong_end_token():
+def test_compare_example_with_batch_detects_unmasked_padding_and_wrong_end_token() -> (
+    None
+):
     batch = build_batch([IGNORE_LABEL_ID] * 3 + [21, 22, 23], "right")
     batch["labels"][0] = [31, 32, END_OF_TURN_ID, PAD_ID, PAD_ID, PAD_ID]
 
