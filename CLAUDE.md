@@ -25,4 +25,11 @@ KANT 4번째 팀프로젝트. Qwen3-14B를 SFT(LoRA/QLoRA)로 학습하고, 학�
 
 ## 검사 명령
 
-코드와 `pyproject.toml` 이 생기면 여기에 확정한다. 지금 기준은 `coding-guide` 스킬의 「검사」 절.
+```bash
+uv sync --group dev --group finetune-cpu
+uv run ruff check src tests
+uv run ruff format --check src tests
+uv run pytest -q tests
+```
+
+`finetune-cpu` 그룹이 없으면 torch · transformers · trl 이 필요한 테스트는 skip 된다.

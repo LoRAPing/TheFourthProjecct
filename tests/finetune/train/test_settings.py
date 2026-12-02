@@ -1,0 +1,118 @@
+import pytest
+
+from finetune.train.settings import (
+    DEFAULT_LORA_TARGET_MODULES,
+    OOM_FALLBACK_PROFILES,
+    ProfileChoice,
+    SftRunSettings,
+    TokenizerSource,
+    TrainProfile,
+    build_actual_config,
+    build_indexed_profile_choice,
+    build_profile_label,
+    build_profile_record,
+    resolve_tokenizer_source,
+)
+
+
+def test_oom_fallback_profiles_follow_requested_order_with_effective_batch_16():
+    assert [
+        (
+            profile.micro_batch_size,
+            profile.gradient_accumulation_steps,
+            profile.lora_rank,
+            profile.lora_alpha,
+        )
+        for profile in OOM_FALLBACK_PROFILES
+    ] == [
+        (8, 2, 64, 64),
+        (4, 4, 64, 64),
+        (2, 8, 64, 64),
+        (1, 16, 64, 64),
+        (1, 16, 32, 32),
+        (1, 16, 16, 16),
+    ]
+    assert {
+        profile.micro_batch_size * profile.gradient_accumulation_steps
+        for profile in OOM_FALLBACK_PROFILES
+    } == {16}
+
+
+def test_sft_run_settings_rejects_unknown_dataset_type():
+    with pytest.raises(ValueError, match="dataset_type"):
+        SftRunSettings(dataset_path="x.jsonl", dataset_type="test")
+
+
+@pytest.mark.parametrize(
+    ("profile_index", "expected_label"), [(0, "initial"), (1, "fallback-1"), (5, "fallback-5")]
+)
+def test_build_profile_label_names_initial_and_fallbacks(profile_index, expected_label):
+    assert build_profile_label(profile_index) == expected_label
+
+
+def test_build_indexed_profile_choice_picks_profile_and_rejects_out_of_range():
+    choice = build_indexed_profile_choice(4, "rank 하향")
+
+    assert choice == ProfileChoice(4, TrainProfile(1, 16, 32, 32), "fallback-4", "rank 하향")
+    for invalid_index in (-1, len(OOM_FALLBACK_PROFILES)):
+        with pytest.raises(ValueError, match="profile_index"):
+            build_indexed_profile_choice(invalid_index, None)
+
+
+def test_build_profile_record_round_trips_to_train_profile():
+    profile = TrainProfile(2, 8, 64, 64)
+
+    assert TrainProfile(**build_profile_record(profile)) == profile
+
+
+def test_build_actual_config_records_profile_and_fixed_settings(sft_settings):
+    actual_config = build_actual_config(sft_settings, build_indexed_profile_choice(1, "OOM"))
+
+    assert actual_config["micro_batch_size"] == 4
+    assert actual_config["gradient_accumulation_steps"] == 4
+    assert actual_config["target_effective_batch_size"] == 16
+    assert actual_config["lora_rank"] == actual_config["lora_alpha"] == 64
+    assert actual_config["lora_target_modules"] == list(DEFAULT_LORA_TARGET_MODULES)
+    assert actual_config["max_total_tokens"] == 2048
+    assert actual_config["learning_rate"] == 1e-4
+    assert actual_config["lora_dropout"] == 0.0
+    assert actual_config["quantization"] == "nf4"
+    assert actual_config["train_sampling_strategy"] == "sequential"
+    assert actual_config["tokenizer_id"] == "unsloth/Qwen3-14B"
+    assert actual_config["profile_label"] == "fallback-1"
+    assert actual_config["profile_choice_reason"] == "OOM"
+
+
+@pytest.mark.parametrize(
+    ("setting_overrides", "expected_source"),
+    [
+        ({"model_revision": "a" * 40}, TokenizerSource("unsloth/Qwen3-14B", "a" * 40)),
+        (
+            {"model_revision": "a" * 40, "tokenizer_revision": "b" * 40},
+            TokenizerSource("unsloth/Qwen3-14B", "b" * 40),
+        ),
+        (
+            {"model_revision": "a" * 40, "tokenizer_id": "team/tokenizer"},
+            TokenizerSource("team/tokenizer", None),
+        ),
+    ],
+)
+def test_resolve_tokenizer_source_follows_model_revision_for_same_repository(
+    setting_overrides, expected_source
+):
+    settings = SftRunSettings(dataset_path="x.jsonl", dataset_type="raw_test", **setting_overrides)
+
+    assert resolve_tokenizer_source(settings) == expected_source
+
+
+def test_build_actual_config_uses_resolved_tokenizer_source():
+    settings = SftRunSettings(
+        dataset_path="x.jsonl", dataset_type="raw_test", model_revision="c" * 40
+    )
+
+    actual_config = build_actual_config(settings, build_indexed_profile_choice(0, None))
+
+    assert (actual_config["tokenizer_id"], actual_config["tokenizer_revision"]) == (
+        "unsloth/Qwen3-14B",
+        "c" * 40,
+    )

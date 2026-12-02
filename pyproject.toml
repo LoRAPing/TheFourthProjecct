@@ -1,0 +1,26 @@
+[project]
+name = "thefourthprojecct"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+finetune-cpu = [
+    "torch",
+    "transformers==5.17.0",
+    "trl==1.15.0",
+    "peft==0.22.0",
+    "datasets>=4.7,<5",
+    "accelerate",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
