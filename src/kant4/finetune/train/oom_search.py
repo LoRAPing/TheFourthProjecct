@@ -68,7 +68,7 @@ def append_attempt_record(log_path: str | Path, record: AttemptRecord) -> None:
     write_json_atomically(log_path, [*read_attempt_records(log_path), record])
 
 
-def _choose_profile_from_settings(settings: SftRunSettings) -> ProfileChoice | None:
+def choose_configured_profile(settings: SftRunSettings) -> ProfileChoice | None:
     if settings.custom_profile is not None:
         if not settings.profile_choice_reason:
             raise ValueError(
@@ -99,7 +99,7 @@ def _rebuild_profile_choice(record: AttemptRecord) -> ProfileChoice:
 def choose_next_profile(
     settings: SftRunSettings, attempts: Sequence[AttemptRecord], search_key: SearchKey
 ) -> ProfileChoice | None:
-    configured_choice = _choose_profile_from_settings(settings)
+    configured_choice = choose_configured_profile(settings)
     if configured_choice is not None:
         return configured_choice
     matching_attempts = [

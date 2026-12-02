@@ -65,7 +65,7 @@ select = [
 "src/kant4/finetune/train/hub_publishing.py" = ["S105"]
 "src/kant4/finetune/train/sample_selection.py" = ["S311"]
 "src/kant4/finetune/train/session_check.py" = ["S603"]
-"src/kant4/finetune/train/qlora_sft.ipynb" = ["S105", "S603", "S607"]
+"src/kant4/finetune/train/qlora_sft.ipynb" = ["F401", "S105", "S603", "S607"]
 "tests/finetune/**" = ["S105", "S106", "PLR2004"]
 
 [tool.mypy]
@@ -75,7 +75,7 @@ files = ["src", "tests"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["datasets", "datasets.*", "google.colab", "psutil", "unsloth"]
+module = ["datasets", "datasets.*", "google.colab", "psutil", "unsloth", "wandb"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

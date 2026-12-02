@@ -1,3 +1,4 @@
+import dataclasses
 import math
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from kant4.finetune.train.session_check import SessionReport
 from kant4.finetune.train.settings import SftRunSettings, build_indexed_profile_choice
 from kant4.finetune.train.sft_training import (
     REQUIRED_CHECKPOINT_FILES,
+    SftTrainerOptions,
     StopAfterCheckpointCallback,
     TrainingProgressCallback,
     build_recording_collator,
@@ -173,6 +175,31 @@ def test_build_sft_config_sets_trl_fields(
     assert sft_config.gradient_checkpointing is True
     assert sft_config.save_only_model is False
     assert sft_config.report_to in ("none", [])
+    assert sft_config.include_num_input_tokens_seen == "no"
+
+
+def test_build_sft_config_applies_comparison_trainer_options(
+    sft_settings: SftRunSettings, tmp_path: Path
+) -> None:
+    profile = build_indexed_profile_choice(1, None).profile
+    comparison_options = SftTrainerOptions(
+        report_to="wandb",
+        run_name="qlora-sft-adamw_torch-run",
+        save_checkpoints=False,
+        count_non_padding_tokens=True,
+    )
+
+    sft_config = build_sft_config(
+        dataclasses.replace(sft_settings, bf16=False),
+        profile,
+        tmp_path / "checkpoints",
+        comparison_options,
+    )
+
+    assert sft_config.report_to == ["wandb"]
+    assert sft_config.run_name == "qlora-sft-adamw_torch-run"
+    assert sft_config.save_strategy == "no"
+    assert sft_config.include_num_input_tokens_seen == "non_padding"
 
 
 def test_build_training_dataset_keeps_only_token_columns_in_order() -> None:

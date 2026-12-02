@@ -26,7 +26,12 @@ from .chat_tokenization import IGNORE_LABEL_ID
 from .manifests import update_run_manifest
 from .oom_search import AttemptOutcome, is_out_of_memory_error
 from .sample_selection import PreparedRow
-from .settings import TRAIN_SAMPLING_STRATEGY, SftRunSettings, TrainProfile
+from .settings import (
+    TRAIN_SAMPLING_STRATEGY,
+    ReportTarget,
+    SftRunSettings,
+    TrainProfile,
+)
 
 CHECKPOINT_DIRNAME = "checkpoints"
 CHECKPOINT_NAME_PATTERN = re.compile(rf"{PREFIX_CHECKPOINT_DIR}-(\d+)")
@@ -136,6 +141,17 @@ class SftTrainerParts:
     callbacks: Sequence[TrainerCallback]
 
 
+@dataclass(frozen=True)
+class SftTrainerOptions:
+    report_to: ReportTarget = "none"
+    run_name: str | None = None
+    save_checkpoints: bool = True
+    count_non_padding_tokens: bool = False
+
+
+SMOKE_TRAINER_OPTIONS = SftTrainerOptions()
+
+
 class TrainingOutcome(TypedDict):
     outcome: AttemptOutcome
     global_step: int
@@ -156,16 +172,20 @@ def build_recording_collator(
 
 
 def build_sft_config(
-    settings: SftRunSettings, profile: TrainProfile, checkpoint_dir: str | Path
+    settings: SftRunSettings,
+    profile: TrainProfile,
+    checkpoint_dir: str | Path,
+    trainer_options: SftTrainerOptions = SMOKE_TRAINER_OPTIONS,
 ) -> SFTConfig:
     return SFTConfig(
         output_dir=str(checkpoint_dir),
+        run_name=trainer_options.run_name,
         per_device_train_batch_size=profile.micro_batch_size,
         gradient_accumulation_steps=profile.gradient_accumulation_steps,
         learning_rate=settings.learning_rate,
         max_steps=settings.total_steps,
         logging_steps=LOGGING_STEPS,
-        save_strategy="steps",
+        save_strategy="steps" if trainer_options.save_checkpoints else "no",
         save_steps=settings.save_steps,
         bf16=settings.bf16,
         fp16=False,
@@ -173,7 +193,10 @@ def build_sft_config(
         seed=settings.seed,
         data_seed=settings.data_seed,
         train_sampling_strategy=TRAIN_SAMPLING_STRATEGY,
-        report_to="none",
+        report_to=trainer_options.report_to,
+        include_num_input_tokens_seen=(
+            "non_padding" if trainer_options.count_non_padding_tokens else "no"
+        ),
         max_length=settings.max_total_tokens,
         packing=False,
         padding_free=False,
@@ -202,10 +225,11 @@ def build_sft_trainer(
     settings: SftRunSettings,
     profile: TrainProfile,
     checkpoint_dir: str | Path,
+    trainer_options: SftTrainerOptions = SMOKE_TRAINER_OPTIONS,
 ) -> SFTTrainer:
     return SFTTrainer(
         model=trainer_parts.model,
-        args=build_sft_config(settings, profile, checkpoint_dir),
+        args=build_sft_config(settings, profile, checkpoint_dir, trainer_options),
         data_collator=trainer_parts.collator,
         train_dataset=build_training_dataset(trainer_parts.ordered_rows),
         processing_class=trainer_parts.tokenizer,

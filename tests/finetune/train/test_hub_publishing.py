@@ -1,6 +1,4 @@
-import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
 
 import huggingface_hub
 import pytest
@@ -53,20 +51,6 @@ class FakeHubApi:
     def upload_folder(self, **upload_arguments: object) -> FakeCommit:
         self.upload_arguments = upload_arguments
         return FakeCommit(oid=self.commit_oid)
-
-
-@pytest.fixture
-def fake_colab_secrets(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    secrets: dict[str, str] = {}
-    google_module = ModuleType("google")
-    colab_module = ModuleType("google.colab")
-    monkeypatch.setattr(
-        colab_module, "userdata", SimpleNamespace(get=secrets.get), raising=False
-    )
-    monkeypatch.setattr(google_module, "colab", colab_module, raising=False)
-    monkeypatch.setitem(sys.modules, "google", google_module)
-    monkeypatch.setitem(sys.modules, "google.colab", colab_module)
-    return secrets
 
 
 @pytest.fixture

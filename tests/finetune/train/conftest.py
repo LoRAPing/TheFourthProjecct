@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -29,12 +31,15 @@ TRAINING_STACK_MODULES = (
 )
 TRAINING_STACK_TEST_FILES = [
     "test_answer_generation.py",
+    "test_experiment_tracking.py",
     "test_hub_publishing.py",
     "test_model_setup.py",
+    "test_optimizer_comparison.py",
     "test_session_check.py",
     "test_sft_training.py",
     "test_smoke_pipeline.py",
     "test_smoke_publishing.py",
+    "test_training_metrics.py",
 ]
 
 
@@ -66,6 +71,20 @@ def build_smoke_record(record_id: str, repeat: int) -> dict[str, str]:
 @pytest.fixture
 def fake_tokenizer() -> FakeQwenTokenizer:
     return FakeQwenTokenizer()
+
+
+@pytest.fixture
+def fake_colab_secrets(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    secrets: dict[str, str] = {}
+    google_module = ModuleType("google")
+    colab_module = ModuleType("google.colab")
+    monkeypatch.setattr(
+        colab_module, "userdata", SimpleNamespace(get=secrets.get), raising=False
+    )
+    monkeypatch.setattr(google_module, "colab", colab_module, raising=False)
+    monkeypatch.setitem(sys.modules, "google", google_module)
+    monkeypatch.setitem(sys.modules, "google.colab", colab_module)
+    return secrets
 
 
 @pytest.fixture

@@ -1,5 +1,8 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import ModuleType
+
+from kant4.finetune.train.jsonl_source import JsonValue
 
 SPECIAL_TOKEN_IDS = {"<|im_start|>": 1, "<|im_end|>": 2, "<think>": 3, "</think>": 4}
 CHARACTER_ID_OFFSET = 1000
@@ -94,3 +97,48 @@ class FakeRepoRefs:
 @dataclass(frozen=True)
 class FakeCommit:
     oid: str
+
+
+@dataclass
+class FakeWandbSummary:
+    values: dict[str, JsonValue] = field(default_factory=dict[str, JsonValue])
+
+    def update(self, values: dict[str, JsonValue]) -> None:
+        self.values.update(values)
+
+
+@dataclass
+class FakeWandbRun:
+    init_arguments: dict[str, object]
+    summary: FakeWandbSummary = field(default_factory=FakeWandbSummary)
+    exit_codes: list[int | None] = field(default_factory=list[int | None])
+    finish_error: Exception | None = None
+
+    def finish(self, exit_code: int | None = None) -> None:
+        self.exit_codes.append(exit_code)
+        if self.finish_error is not None:
+            raise self.finish_error
+
+
+class FakeWandbSettings:
+    def __init__(self, **setting_values: object) -> None:
+        self.setting_values = setting_values
+
+
+@dataclass
+class FakeWandbModule:
+    started_runs: list[FakeWandbRun] = field(default_factory=list[FakeWandbRun])
+    init_error: Exception | None = None
+    finish_error: Exception | None = None
+
+    def init(self, **init_arguments: object) -> FakeWandbRun:
+        if self.init_error is not None:
+            raise self.init_error
+        started_run = FakeWandbRun(init_arguments, finish_error=self.finish_error)
+        self.started_runs.append(started_run)
+        return started_run
+
+    def build_module(self) -> ModuleType:
+        wandb_module = ModuleType("wandb")
+        wandb_module.__dict__.update(init=self.init, Settings=FakeWandbSettings)
+        return wandb_module

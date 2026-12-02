@@ -7,6 +7,7 @@ from kant4.finetune.train.settings import (
     OOM_FALLBACK_PROFILES,
     DatasetType,
     ProfileChoice,
+    ReportTarget,
     SftRunSettings,
     TokenizerSource,
     TrainProfile,
@@ -44,6 +45,23 @@ def test_oom_fallback_profiles_follow_requested_order_with_effective_batch_16() 
 def test_sft_run_settings_rejects_unknown_dataset_type() -> None:
     with pytest.raises(ValueError, match="dataset_type"):
         SftRunSettings(dataset_path="x.jsonl", dataset_type=cast(DatasetType, "test"))
+
+
+def test_sft_run_settings_defaults_compare_two_optimizers_without_wandb() -> None:
+    settings = SftRunSettings(dataset_path="x.jsonl", dataset_type="raw_test")
+
+    assert settings.comparison_optimizers == ("adamw_torch", "adamw_8bit")
+    assert (settings.comparison_steps, settings.report_to) == (25, "none")
+    assert settings.wandb_api_key_secret_name == "WANDB_API_KEY"
+
+
+def test_sft_run_settings_rejects_unknown_report_target() -> None:
+    with pytest.raises(ValueError, match="report_to"):
+        SftRunSettings(
+            dataset_path="x.jsonl",
+            dataset_type="raw_test",
+            report_to=cast(ReportTarget, "tensorboard"),
+        )
 
 
 @pytest.mark.parametrize(

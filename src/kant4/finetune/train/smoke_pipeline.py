@@ -463,7 +463,7 @@ def _build_outcome_changes(outcome: TrainingOutcome | None) -> dict[str, JsonVal
     }
 
 
-def _load_attempt_session(
+def load_attempt_session(
     settings: SftRunSettings, profile: TrainProfile, tokenizer: PreTrainedTokenizerBase
 ) -> TrainingSession | AttemptFailure:
     try:
@@ -479,7 +479,7 @@ def _load_attempt_session(
     )
 
 
-def _record_loaded_model(run_paths: RunPaths, session: TrainingSession) -> None:
+def record_loaded_model(run_paths: RunPaths, session: TrainingSession) -> None:
     quantization_report = session.quantization_report
     update_run_manifest(
         run_paths.run_manifest_path,
@@ -684,7 +684,7 @@ def _execute_profile_attempt(run_context: TrainingRunContext) -> ProfileSearchRe
     choice = run_context.choice
     run_paths = run_context.run_paths
     reset_peak_vram_stats()
-    loaded_session = _load_attempt_session(
+    loaded_session = load_attempt_session(
         run_context.settings, choice.profile, run_context.tokenizer
     )
     if isinstance(loaded_session, AttemptFailure):
@@ -693,7 +693,7 @@ def _execute_profile_attempt(run_context: TrainingRunContext) -> ProfileSearchRe
         return _finish_failed_attempt(
             run_paths, choice, loaded_session, peak_vram, None
         )
-    _record_loaded_model(run_paths, loaded_session)
+    record_loaded_model(run_paths, loaded_session)
     first_steps = _train_first_steps(run_context, loaded_session)
     peak_vram = read_peak_vram(ATTEMPT_PEAK_VRAM_BASIS)
     outcome = first_steps.outcome

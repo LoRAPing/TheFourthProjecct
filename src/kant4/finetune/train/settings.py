@@ -6,6 +6,10 @@ DatasetType = Literal["raw_test", "curated"]
 
 DATASET_TYPES: tuple[DatasetType, ...] = ("raw_test", "curated")
 
+ReportTarget = Literal["none", "wandb"]
+
+REPORT_TARGETS: tuple[ReportTarget, ...] = ("none", "wandb")
+
 DEFAULT_LORA_TARGET_MODULES = (
     "q_proj",
     "k_proj",
@@ -95,12 +99,22 @@ class SftRunSettings:
     hub_branch: str | None = None
     hub_token_secret_name: str = "HF_TOKEN"
     hub_timeout_seconds: float = 60.0
+    comparison_optimizers: tuple[str, ...] = ("adamw_torch", "adamw_8bit")
+    comparison_steps: int = 25
+    report_to: ReportTarget = "none"
+    wandb_project: str = "kant4-qlora-sft"
+    wandb_api_key_secret_name: str = "WANDB_API_KEY"
+    wandb_timeout_seconds: float = 90.0
 
     def __post_init__(self) -> None:
         if self.dataset_type not in DATASET_TYPES:
             raise ValueError(
                 f"dataset_type 은 {DATASET_TYPES} 중 하나여야 한다: "
                 f"{self.dataset_type!r}"
+            )
+        if self.report_to not in REPORT_TARGETS:
+            raise ValueError(
+                f"report_to 는 {REPORT_TARGETS} 중 하나여야 한다: {self.report_to!r}"
             )
 
 
