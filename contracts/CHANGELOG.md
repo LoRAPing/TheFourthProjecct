@@ -10,7 +10,7 @@ PostgreSQL 세션 이력과 `/session/{session_id}` 조회를 구현하며 바�
 - 인터페이스: `SessionService` 를 더했다. `async get_session(session_id, limit) -> SessionInfo | None` 이고, 한 번도 기록되지 않은 세션은 `None`, 조회 실패는 예외다(둘을 섞지 않는다). 인터페이스는 아홉 개가 됐다.
 - `GET /session/{session_id}` 를 구현했다: 기록이 있으면 200 `SessionInfo`(턴은 오래된 것에서 최신 순, `limit` 개까지, `turn_count` 는 전체 개수, `expires_at` 은 항상 `null`), 없으면 404 + `ApiError(session_not_found)`.
 - 조회 실패 시 HTTP 503 + `ApiError(internal)` 를 돌려준다. `ErrorCode` 에 새 값은 없다. `limit`(1~100, 기본 20)과 `session_id` 형식 검증(422)은 그대로다.
-- 질문에 `session_id` 가 있고 응답 `status` 가 `error` 가 아니면 그 질의응답이 세션에 기록된다. 기록하는 `question` 은 키 · 토큰 모양과 이메일을 가린 값이다. 기록이 실패해도 `POST /userquery` 응답은 그대로 나간다.
+- 질문에 `session_id` 가 있고 응답 `status` 가 `error` 가 아니면 그 질의응답이 세션에 기록된다. 기록하는 `question` 은 질문 원문이다(키 · 토큰 · 이메일 가리기는 Langfuse 로 올라갈 때만 한다). 기록이 실패해도 `POST /userquery` 응답은 그대로 나간다.
 - `SessionTurn` · `SessionInfo` · `QueryRequest` 의 필드는 바뀌지 않았다. 이력을 프롬프트에 넣는 멀티턴은 없다.
 - OpenAPI 문서: `info.version` 은 `0.3.0`, `/session/{session_id}` 의 요약 문구에서 stub 설명을 뺐고 503 응답을 더했다.
 
