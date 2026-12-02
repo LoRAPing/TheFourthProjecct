@@ -1,3 +1,4 @@
+from kant4.util.closing import Closable, ResourceRegistry, close_every_resource
 from kant4.util.errors import SettingsError
 from kant4.util.guarded_call import (
     DEFAULT_COOLDOWN_SECONDS,
@@ -34,6 +35,7 @@ __all__ = [
     "ApiSettings",
     "CacheSettings",
     "ChatModelSettings",
+    "Closable",
     "ContextSettings",
     "EmbeddingSettings",
     "GenerationSettings",
@@ -46,6 +48,7 @@ __all__ = [
     "ModelEndpointSettings",
     "ObservabilitySettings",
     "RerankSettings",
+    "ResourceRegistry",
     "RetrievalModeSetting",
     "RetrievalSettings",
     "SessionSettings",
@@ -53,6 +56,7 @@ __all__ = [
     "Settings",
     "SettingsError",
     "TransportKind",
+    "close_every_resource",
     "configure_logging",
     "load_settings",
     "mask_secret_values",

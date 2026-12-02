@@ -113,3 +113,28 @@ def test_secret_masking_formatter_keeps_ordinary_message() -> None:
     formatter = SecretMaskingFormatter(())
     formatted_text = formatter.format(build_record("검색 %s건", "3"))
     assert formatted_text.endswith("검색 3건")
+
+
+def test_secret_masking_formatter_masks_email_in_message() -> None:
+    formatter = SecretMaskingFormatter(())
+    formatted_text = formatter.format(build_record("보낸 사람 %s", "kim@example.com"))
+    assert "kim@example.com" not in formatted_text
+    assert formatted_text.endswith("보낸 사람 [EMAIL]")
+
+
+def test_secret_masking_formatter_masks_email_in_traceback() -> None:
+    formatter = SecretMaskingFormatter(())
+    try:
+        raise ValueError("bad address kim@example.com")
+    except ValueError as error:
+        record = build_record("호출 실패")
+        record.exc_info = (type(error), error, error.__traceback__)
+    formatted_text = formatter.format(record)
+    assert "kim@example.com" not in formatted_text
+    assert "bad address [EMAIL]" in formatted_text
+
+
+def test_secret_masking_formatter_keeps_text_without_email() -> None:
+    formatter = SecretMaskingFormatter(())
+    formatted_text = formatter.format(build_record("연락처 없음 %s", "a @ b"))
+    assert formatted_text.endswith("연락처 없음 a @ b")

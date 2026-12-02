@@ -43,6 +43,9 @@ class GuardedCaller:
         self._end_cooldown()
         return result
 
+    def close(self) -> None:
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
     def _is_cooling_down(self) -> bool:
         with self._lock:
             return (

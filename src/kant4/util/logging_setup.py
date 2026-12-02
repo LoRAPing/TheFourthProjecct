@@ -3,6 +3,7 @@ from collections.abc import Sequence
 
 from kant4.util.secret_masking import (
     collect_secret_values,
+    mask_email_addresses,
     mask_known_secret_values,
     mask_secret_values,
 )
@@ -19,9 +20,10 @@ class SecretMaskingFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         formatted_text = super().format(record)
-        return mask_known_secret_values(
+        secrets_masked = mask_known_secret_values(
             mask_secret_values(formatted_text), self._secret_values
         )
+        return mask_email_addresses(secrets_masked)
 
 
 def remove_named_handlers(logger: logging.Logger, handler_name: str) -> None:

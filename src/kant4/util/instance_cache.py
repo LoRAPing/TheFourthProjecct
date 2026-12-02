@@ -18,6 +18,16 @@ class InstanceCache[KeyT, InstanceT]:
             self._instances[key] = instance
             return instance
 
+    def find_instance(self, key: KeyT) -> InstanceT | None:
+        with self._lock:
+            return self._instances.get(key)
+
+    def take_instances(self) -> list[InstanceT]:
+        with self._lock:
+            taken_instances = list(self._instances.values())
+            self._instances.clear()
+            return taken_instances
+
     def clear_instances(self) -> None:
         with self._lock:
             self._instances.clear()

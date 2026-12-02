@@ -13,6 +13,10 @@ from kant4.util.settings import (
 
 MASK_PLACEHOLDER = "***"
 MIN_SECRET_LENGTH = 4
+EMAIL_PLACEHOLDER = "[EMAIL]"
+EMAIL_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+)
 
 URL_CREDENTIAL_PATTERN = re.compile(r"(://)[^/\s:@]+:[^/\s@]+@")
 BEARER_PATTERN = re.compile(r"(?i)\b(Bearer)\s+[^\s\"']+")
@@ -32,6 +36,10 @@ def mask_secret_values(text: str) -> str:
     masked_text = BEARER_PATTERN.sub(rf"\1 {MASK_PLACEHOLDER}", masked_text)
     masked_text = ASSIGNMENT_PATTERN.sub(rf"\1\2{MASK_PLACEHOLDER}", masked_text)
     return KNOWN_PREFIX_PATTERN.sub(MASK_PLACEHOLDER, masked_text)
+
+
+def mask_email_addresses(text: str) -> str:
+    return EMAIL_PATTERN.sub(EMAIL_PLACEHOLDER, text)
 
 
 def mask_known_secret_values(text: str, secret_values: Sequence[str]) -> str:

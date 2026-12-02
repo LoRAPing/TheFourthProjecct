@@ -1,3 +1,5 @@
+import time
+
 import pytest
 from pydantic import SecretStr
 
@@ -13,7 +15,11 @@ from kant4.util import (
     Settings,
     mask_secret_values,
 )
-from kant4.util.secret_masking import collect_secret_values, mask_known_secret_values
+from kant4.util.secret_masking import (
+    collect_secret_values,
+    mask_email_addresses,
+    mask_known_secret_values,
+)
 
 ENDPOINT_VALUES = [
     "embedding-credential",
@@ -178,3 +184,22 @@ def test_database_password_is_masked_in_text_once_collected() -> None:
     )
     assert DATABASE_CREDENTIAL not in masked_text
     assert ENCODED_CREDENTIAL not in masked_text
+
+
+def test_mask_email_addresses_replaces_every_address() -> None:
+    masked_text = mask_email_addresses("a.b+c@example.co.kr 와 d@e.com 에게")
+    assert masked_text == "[EMAIL] 와 [EMAIL] 에게"
+
+
+def test_mask_email_addresses_keeps_text_without_address() -> None:
+    assert mask_email_addresses("주식 소각 @ 3월 a@b") == "주식 소각 @ 3월 a@b"
+
+
+LONG_TEXT_MASKING_SECONDS_LIMIT = 2
+
+
+def test_mask_email_addresses_handles_a_very_long_run_without_address_quickly() -> None:
+    started_at = time.perf_counter()
+    masked_text = mask_email_addresses("a." * 100_000)
+    assert masked_text == "a." * 100_000
+    assert time.perf_counter() - started_at < LONG_TEXT_MASKING_SECONDS_LIMIT
