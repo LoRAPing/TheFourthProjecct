@@ -9,9 +9,12 @@ SOURCE_ROOT = Path(__file__).resolve().parent.parent / "src"
 DEMO_FOLDER_NAME = "demo"
 EXCLUDED_DEMO_FOLDER_NAME = "node_modules"
 RAG_SLOT_PATH_LENGTH = 2
+ENTRY_POINT_FOLDER_PARTS = ("app", "cli")
+MODULE_ENTRY_FILE_NAME = "__main__.py"
+MAIN_MODULE_NAME = "__main__"
 
 ALLOWED_FOLDER_IMPORTS: dict[str, frozenset[str]] = {
-    "app": frozenset({"rag", "observability", "shared_model", "util"}),
+    "app": frozenset({"rag", "observability", "finetune", "shared_model", "util"}),
     "rag": frozenset({"model_client", "observability", "shared_model", "util"}),
     "model_client": frozenset({"observability", "shared_model", "util"}),
     "observability": frozenset({"shared_model", "util"}),
@@ -225,13 +228,63 @@ def find_demo_python_violations(source_root: Path) -> list[str]:
     ]
 
 
+def check_main_name_guard(node: ast.If) -> bool:
+    if not isinstance(node.test, ast.Compare):
+        return False
+    compared_nodes = [node.test.left, *node.test.comparators]
+    has_name_variable = any(
+        isinstance(compared_node, ast.Name) and compared_node.id == "__name__"
+        for compared_node in compared_nodes
+    )
+    has_main_literal = any(
+        isinstance(compared_node, ast.Constant)
+        and compared_node.value == MAIN_MODULE_NAME
+        for compared_node in compared_nodes
+    )
+    return has_name_variable and has_main_literal
+
+
+def find_entry_point_line_numbers(file_path: Path) -> list[int]:
+    if file_path.name == MODULE_ENTRY_FILE_NAME:
+        return [1]
+    tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and check_main_name_guard(node)
+    )
+
+
+def check_inside_entry_point_folder(source_root: Path, file_path: Path) -> bool:
+    module_parts = split_internal_parts(
+        convert_file_to_module_name(source_root, file_path)
+    )
+    entry_prefix_length = len(ENTRY_POINT_FOLDER_PARTS)
+    return module_parts[:entry_prefix_length] == ENTRY_POINT_FOLDER_PARTS
+
+
+def find_entry_point_violations(source_root: Path) -> list[str]:
+    return [
+        f"{file_path.relative_to(source_root.parent).as_posix()}:{line_number}  "
+        f"{convert_file_to_module_name(source_root, file_path)} "
+        f"→ 실행 진입점은 app/cli 에만 둔다"
+        for file_path in list_python_files(source_root)
+        if not check_inside_entry_point_folder(source_root, file_path)
+        for line_number in find_entry_point_line_numbers(file_path)
+    ]
+
+
 def find_layer_violations(source_root: Path) -> list[str]:
     violations = [
         format_violation(source_root, edge)
         for edge in collect_import_edges(source_root)
         if check_layer_rule_violated(edge)
     ]
-    return violations + find_demo_python_violations(source_root)
+    return (
+        violations
+        + find_demo_python_violations(source_root)
+        + find_entry_point_violations(source_root)
+    )
 
 
 def assert_no_layer_violations(source_root: Path) -> None:
@@ -285,12 +338,6 @@ FORBIDDEN_IMPORT_CASES = [
         "from kant4.model_client.embedding import EmbeddingClient",
         "kant4.app.api.routes → kant4.model_client.embedding",
         id="app-to-model_client",
-    ),
-    pytest.param(
-        "app/cli/main.py",
-        "from kant4.finetune.evaluate import run_evaluation",
-        "kant4.app.cli.main → kant4.finetune.evaluate",
-        id="app-to-finetune",
     ),
     pytest.param(
         "rag/answering/service.py",
@@ -704,6 +751,11 @@ ALLOWED_IMPORT_CASES = [
         id="model_client",
     ),
     pytest.param(
+        "app/cli/main.py",
+        "from kant4.finetune.evaluate import run_evaluation\n",
+        id="app-to-finetune",
+    ),
+    pytest.param(
         "finetune/evaluate/runner.py",
         "from kant4.rag import assembly\n"
         "from kant4.model_client.embedding import client\n"
@@ -813,6 +865,83 @@ def test_ignores_python_file_under_demo_node_modules(tmp_path: Path) -> None:
     assert find_layer_violations(source_root) == []
 
 
+ENTRY_POINT_VIOLATION_CASES = [
+    pytest.param(
+        "finetune/evaluate/__main__.py",
+        "import sys\n",
+        "src/kant4/finetune/evaluate/__main__.py:1  "
+        "kant4.finetune.evaluate.__main__ → 실행 진입점은 app/cli 에만 둔다",
+        id="module-entry-file-in-finetune",
+    ),
+    pytest.param(
+        "finetune/evaluate/runner.py",
+        'import sys\n\nif __name__ == "__main__":\n    sys.exit(0)\n',
+        "src/kant4/finetune/evaluate/runner.py:3  "
+        "kant4.finetune.evaluate.runner → 실행 진입점은 app/cli 에만 둔다",
+        id="main-guard-in-finetune",
+    ),
+    pytest.param(
+        "rag/assembly.py",
+        'if "__main__" == __name__:\n    pass\n',
+        "src/kant4/rag/assembly.py:1  "
+        "kant4.rag.assembly → 실행 진입점은 app/cli 에만 둔다",
+        id="reversed-main-guard-in-rag",
+    ),
+    pytest.param(
+        "app/api/__main__.py",
+        "",
+        "src/kant4/app/api/__main__.py:1  "
+        "kant4.app.api.__main__ → 실행 진입점은 app/cli 에만 둔다",
+        id="module-entry-file-in-app-api",
+    ),
+    pytest.param(
+        "app/cli_extra/runner.py",
+        'if __name__ == "__main__":\n    pass\n',
+        "src/kant4/app/cli_extra/runner.py:1  "
+        "kant4.app.cli_extra.runner → 실행 진입점은 app/cli 에만 둔다",
+        id="main-guard-in-app-cli-lookalike",
+    ),
+]
+
+ALLOWED_ENTRY_POINT_CASES = [
+    pytest.param(
+        "app/cli/__main__.py",
+        'import sys\n\nif __name__ == "__main__":\n    sys.exit(0)\n',
+        id="module-entry-file-in-app-cli",
+    ),
+    pytest.param(
+        "app/cli/commands/runner.py",
+        'if __name__ == "__main__":\n    pass\n',
+        id="main-guard-in-app-cli-subfolder",
+    ),
+    pytest.param(
+        "finetune/evaluate/runner.py",
+        'MODULE_NAME = __name__\nif __name__ == "runner":\n    pass\n',
+        id="other-name-comparison-in-finetune",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("source_path", "source_code", "expected_violation"), ENTRY_POINT_VIOLATION_CASES
+)
+def test_reports_entry_point_outside_app_cli(
+    tmp_path: Path, source_path: str, source_code: str, expected_violation: str
+) -> None:
+    source_root = create_skeleton_tree(tmp_path / "src")
+    write_module(source_root, source_path, source_code)
+    assert find_layer_violations(source_root) == [expected_violation]
+
+
+@pytest.mark.parametrize(("source_path", "source_code"), ALLOWED_ENTRY_POINT_CASES)
+def test_accepts_entry_point_inside_app_cli(
+    tmp_path: Path, source_path: str, source_code: str
+) -> None:
+    source_root = create_skeleton_tree(tmp_path / "src")
+    write_module(source_root, source_path, source_code)
+    assert find_layer_violations(source_root) == []
+
+
 def test_accepts_clean_skeleton_tree(tmp_path: Path) -> None:
     source_root = create_skeleton_tree(tmp_path / "src")
     assert_no_layer_violations(source_root)
@@ -850,6 +979,10 @@ def test_fails_after_listing_every_violation(tmp_path: Path) -> None:
 
 def test_source_tree_follows_layer_rules() -> None:
     assert_no_layer_violations(SOURCE_ROOT)
+
+
+def test_source_tree_keeps_entry_points_in_app_cli() -> None:
+    assert find_entry_point_violations(SOURCE_ROOT) == []
 
 
 def test_demo_folder_has_no_python_files() -> None:

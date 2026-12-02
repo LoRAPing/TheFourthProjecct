@@ -1,4 +1,3 @@
-import argparse
 import hashlib
 import json
 import sys
@@ -22,24 +21,13 @@ def compute_file_sha256(file_path: Path) -> str:
     return hashlib.sha256(file_path.read_bytes()).hexdigest()
 
 
-def parse_command_line_arguments() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="FinDartBench 원본에서 대상 질문 id 목록에 있는 행만 남긴 jsonl 을 만든다."
-    )
-    parser.add_argument("--input", type=Path, default=DEFAULT_INPUT_PATH)
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_PATH)
-    parser.add_argument("--ids", type=Path, default=DEFAULT_TARGET_IDS_PATH)
-    return parser.parse_args()
-
-
 def check_output_path_not_overlapping(
     output_path: Path, input_path: Path, target_ids_path: Path
 ) -> bool:
     for protected_path in (input_path, target_ids_path):
         if output_path.resolve() == protected_path.resolve():
-            print(
-                f"오류: 출력 파일이 입력 파일과 겹친다: {protected_path.resolve()}",
-                file=sys.stderr,
+            sys.stderr.write(
+                f"오류: 출력 파일이 입력 파일과 겹친다: {protected_path.resolve()}\n"
             )
             return False
     return True
@@ -47,18 +35,17 @@ def check_output_path_not_overlapping(
 
 def check_input_matches_expected_sha256(input_path: Path) -> bool:
     if not input_path.is_file():
-        print(f"오류: 입력 파일이 없다: {input_path}", file=sys.stderr)
+        sys.stderr.write(f"오류: 입력 파일이 없다: {input_path}\n")
         return False
     input_sha256 = compute_file_sha256(input_path)
     if input_sha256 != EXPECTED_INPUT_SHA256:
-        print(
+        sys.stderr.write(
             f"오류: 입력 파일이 FinDart 원본과 다르다: {input_path}\n"
             f"  기대 SHA-256: {EXPECTED_INPUT_SHA256}\n"
-            f"  실제 SHA-256: {input_sha256}",
-            file=sys.stderr,
+            f"  실제 SHA-256: {input_sha256}\n"
         )
         return False
-    print(f"입력 SHA-256: {input_sha256} (FinDart 원본 일치)")
+    sys.stdout.write(f"입력 SHA-256: {input_sha256} (FinDart 원본 일치)\n")
     return True
 
 
@@ -67,7 +54,7 @@ def read_non_empty_target_ids(target_ids_path: Path) -> set[object] | None:
         json.loads(target_ids_path.read_text(encoding="utf-8"))
     )
     if not target_ids:
-        print(f"오류: 대상 id 목록이 비어 있다: {target_ids_path}", file=sys.stderr)
+        sys.stderr.write(f"오류: 대상 id 목록이 비어 있다: {target_ids_path}\n")
         return None
     return target_ids
 
@@ -90,9 +77,9 @@ def write_target_records(
             try:
                 record = json.loads(raw_line)
             except json.JSONDecodeError as decode_error:
-                print(
-                    f"오류: {input_path} {line_number}번째 줄 JSON 파싱 실패: {decode_error.msg}",
-                    file=sys.stderr,
+                sys.stderr.write(
+                    f"오류: {input_path} {line_number}번째 줄 "
+                    f"JSON 파싱 실패: {decode_error.msg}\n"
                 )
                 return None
             input_line_count += 1
@@ -109,9 +96,9 @@ def check_all_target_ids_written(
     if written_ids == target_ids:
         return True
     missing_ids = sorted(target_ids - written_ids, key=str)
-    print(
-        f"오류: 원본에 없는 대상 id {len(missing_ids)}개: {missing_ids[:MISSING_ID_PREVIEW_LIMIT]}",
-        file=sys.stderr,
+    sys.stderr.write(
+        f"오류: 원본에 없는 대상 id {len(missing_ids)}개: "
+        f"{missing_ids[:MISSING_ID_PREVIEW_LIMIT]}\n"
     )
     output_path.unlink()
     return False
@@ -121,32 +108,31 @@ def print_dataset_summary(
     input_line_count: int, kept_doc_type_counts: Counter[str], output_path: Path
 ) -> None:
     kept_line_count = sum(kept_doc_type_counts.values())
-    print(f"입력 행 수: {input_line_count}")
-    print(f"남긴 행 수: {kept_line_count}")
-    print(f"뺀 행 수: {input_line_count - kept_line_count}")
-    print(f"남긴 유형 수: {len(kept_doc_type_counts)}")
-    print("유형별 남긴 행 수:")
+    sys.stdout.write(f"입력 행 수: {input_line_count}\n")
+    sys.stdout.write(f"남긴 행 수: {kept_line_count}\n")
+    sys.stdout.write(f"뺀 행 수: {input_line_count - kept_line_count}\n")
+    sys.stdout.write(f"남긴 유형 수: {len(kept_doc_type_counts)}\n")
+    sys.stdout.write("유형별 남긴 행 수:\n")
     for doc_type, line_count in sorted(kept_doc_type_counts.items()):
-        print(f"  {doc_type}: {line_count}")
-    print(f"출력 SHA-256: {compute_file_sha256(output_path)}")
+        sys.stdout.write(f"  {doc_type}: {line_count}\n")
+    sys.stdout.write(f"출력 SHA-256: {compute_file_sha256(output_path)}\n")
 
 
-def build_target_dataset() -> int:
-    arguments = parse_command_line_arguments()
-    if not check_output_path_not_overlapping(
-        arguments.output, arguments.input, arguments.ids
-    ):
+def build_target_dataset(
+    input_path: Path, output_path: Path, target_ids_path: Path
+) -> int:
+    if not check_output_path_not_overlapping(output_path, input_path, target_ids_path):
         return 1
-    if not check_input_matches_expected_sha256(arguments.input):
+    if not check_input_matches_expected_sha256(input_path):
         return 1
-    target_ids = read_non_empty_target_ids(arguments.ids)
+    target_ids = read_non_empty_target_ids(target_ids_path)
     if target_ids is None:
         return 1
-    write_result = write_target_records(arguments.input, arguments.output, target_ids)
+    write_result = write_target_records(input_path, output_path, target_ids)
     if write_result is None:
         return 1
     input_line_count, kept_doc_type_counts, written_ids = write_result
-    if not check_all_target_ids_written(target_ids, written_ids, arguments.output):
+    if not check_all_target_ids_written(target_ids, written_ids, output_path):
         return 1
-    print_dataset_summary(input_line_count, kept_doc_type_counts, arguments.output)
+    print_dataset_summary(input_line_count, kept_doc_type_counts, output_path)
     return 0
