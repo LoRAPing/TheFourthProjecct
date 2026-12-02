@@ -10,10 +10,12 @@ from psycopg_pool import ConnectionPool
 from kant4.rag.session.connection_protocols import SessionConnection
 from kant4.rag.session.errors import (
     SessionDatabaseConnectionError,
+    SessionDatabasePoolCloseError,
     wrap_session_errors,
 )
 
 OPEN_POOL_ACTION = "open_session_database_pool"
+CLOSE_POOL_ACTION = "close_session_database_pool"
 CONNECT_ACTION = "connect_session_database"
 POOL_NAME = "kant4-session"
 POOL_MIN_SIZE = 1
@@ -52,6 +54,17 @@ class LazyPostgresPool:
                     self._find_or_open_pool().connection(timeout=self._timeout_seconds)
                 )
             yield connection
+
+    def close(self) -> None:
+        with self._pool_lock:
+            pool = self._pool
+            self._pool = None
+        if pool is None:
+            return
+        with wrap_session_errors(
+            SessionDatabasePoolCloseError, CLOSE_POOL_ACTION, None
+        ):
+            pool.close(timeout=self._timeout_seconds)
 
     def _find_or_open_pool(self) -> ConnectionPool[Connection[TupleRow]]:
         with self._pool_lock:

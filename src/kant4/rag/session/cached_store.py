@@ -9,6 +9,7 @@ from kant4.rag.session.session_cache import (
 )
 from kant4.rag.session.store import SessionStore
 from kant4.shared_model.types import SessionInfo, SessionTurn
+from kant4.util import close_every_resource
 
 
 def slice_latest_turns(session_info: SessionInfo, limit: int) -> SessionInfo:
@@ -37,6 +38,9 @@ class CachedSessionStore:
         self._session_store = session_store
         self._session_cache = session_cache
         self._append_counter = AppendCounter()
+
+    def close(self) -> None:
+        close_every_resource([self._session_store, self._session_cache])
 
     def append_turn(self, session_id: str, turn: SessionTurn) -> None:
         self._session_store.append_turn(session_id, turn)

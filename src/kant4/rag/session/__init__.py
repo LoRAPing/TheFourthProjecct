@@ -1,11 +1,13 @@
 from kant4.rag.session.cached_store import CachedSessionStore
 from kant4.rag.session.errors import (
+    SessionCacheCloseError,
     SessionCacheConnectionError,
     SessionCacheError,
     SessionCacheFillError,
     SessionCacheInvalidationError,
     SessionCacheReadError,
     SessionDatabaseConnectionError,
+    SessionDatabasePoolCloseError,
     SessionHistoryReadError,
     SessionIdInvalidError,
     SessionSchemaCreationError,
@@ -25,6 +27,7 @@ from kant4.rag.session.session_cache import (
 from kant4.rag.session.store import SessionRecorder, SessionStore
 from kant4.rag.session.store_factory import (
     clear_session_store_cache,
+    close_session_stores,
     create_session_store,
 )
 
@@ -36,12 +39,14 @@ __all__ = [
     "PostgresSessionStore",
     "RedisSessionCache",
     "SessionCache",
+    "SessionCacheCloseError",
     "SessionCacheConnectionError",
     "SessionCacheError",
     "SessionCacheFillError",
     "SessionCacheInvalidationError",
     "SessionCacheReadError",
     "SessionDatabaseConnectionError",
+    "SessionDatabasePoolCloseError",
     "SessionHistoryReadError",
     "SessionIdInvalidError",
     "SessionRecorder",
@@ -51,6 +56,7 @@ __all__ = [
     "SessionTurnAppendError",
     "SessionTurnPayloadError",
     "clear_session_store_cache",
+    "close_session_stores",
     "create_session_store",
     "wrap_session_errors",
 ]

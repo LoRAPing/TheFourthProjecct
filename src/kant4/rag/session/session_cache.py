@@ -4,6 +4,7 @@ from typing import Protocol, runtime_checkable
 from redis import Redis
 
 from kant4.rag.session.errors import (
+    SessionCacheCloseError,
     SessionCacheFillError,
     SessionCacheInvalidationError,
     SessionCacheReadError,
@@ -17,6 +18,7 @@ SESSION_CACHE_TURN_LIMIT = 100
 FIND_ACTION = "find_cached_session"
 FILL_ACTION = "fill_cached_session"
 INVALIDATE_ACTION = "invalidate_cached_session"
+CLOSE_ACTION = "close_session_cache_client"
 SESSION_ID_FORMAT = re.compile(SESSION_ID_PATTERN)
 
 
@@ -44,6 +46,13 @@ class RedisSessionCache:
         self._client = client
         self._ttl_seconds = ttl_seconds
         self._guarded_caller = guarded_caller
+
+    def close(self) -> None:
+        try:
+            with wrap_session_cache_errors(SessionCacheCloseError, CLOSE_ACTION, None):
+                self._client.close()
+        finally:
+            self._guarded_caller.close()
 
     def find_session(self, session_id: str) -> SessionInfo | None:
         with wrap_session_cache_errors(SessionCacheReadError, FIND_ACTION, session_id):

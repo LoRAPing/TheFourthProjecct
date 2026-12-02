@@ -11,6 +11,7 @@ from kant4.rag.answering.messages import (
     find_error_answer,
     find_error_reason,
 )
+from kant4.rag.answering.trace_closing import close_request_trace_without_raising
 from kant4.rag.answering.validator import AnswerValidator
 from kant4.rag.context import ContextAssembler
 from kant4.rag.prompting import PROMPT_VERSION, AnswerPromptTemplate
@@ -83,9 +84,12 @@ class RagAnswerService:
         started_at = time.perf_counter()
         retrieval_mode = request.retrieval_mode or self._defaults.retrieval_mode
         run = AnswerRun()
-        outcome = await self._resolve_outcome(request, ctx, retrieval_mode, run)
-        meta = self._build_meta(ctx, retrieval_mode, started_at, run.token_usage)
-        self._trace_recorder.close_request_trace(ctx.trace_id, meta)
+        try:
+            outcome = await self._resolve_outcome(request, ctx, retrieval_mode, run)
+        except BaseException:
+            self._close_trace(ctx, retrieval_mode, started_at, run)
+            raise
+        meta = self._close_trace(ctx, retrieval_mode, started_at, run)
         response = QueryResponse(
             request_id=ctx.request_id,
             status=outcome.status,
@@ -96,6 +100,17 @@ class RagAnswerService:
             meta=meta,
         )
         return QAResult(response=response, final_context=run.final_context)
+
+    def _close_trace(
+        self,
+        ctx: RequestContext,
+        retrieval_mode: RetrievalMode,
+        started_at: float,
+        run: AnswerRun,
+    ) -> QueryMeta:
+        meta = self._build_meta(ctx, retrieval_mode, started_at, run.token_usage)
+        close_request_trace_without_raising(self._trace_recorder, ctx.trace_id, meta)
+        return meta
 
     async def _resolve_outcome(
         self,

@@ -103,6 +103,7 @@ class FakeSessionDatabase:
         self.commit_count = 0
         self.rollback_count = 0
         self.pool_requests: list[PoolRequest] = []
+        self.close_count = 0
 
     @contextmanager
     def open_connection(self) -> Generator[SessionConnection]:
@@ -117,6 +118,9 @@ class FakeSessionDatabase:
             self.rollback_count += 1
             raise
         self.commit_count += 1
+
+    def close(self) -> None:
+        self.close_count += 1
 
     def create_pool(
         self, database_url: str, timeout_seconds: float, pool_max: int

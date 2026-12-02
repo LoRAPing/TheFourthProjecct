@@ -2,6 +2,7 @@ from redis import Redis
 
 from kant4.rag.cache.cache_key import abbreviate_cache_key
 from kant4.rag.cache.errors import (
+    AnswerCacheCloseError,
     AnswerCacheEntryInvalidError,
     AnswerCacheReadError,
     AnswerCacheWriteError,
@@ -13,6 +14,7 @@ from kant4.util import GuardedCaller
 FIND_ANSWER_ACTION = "find_cached_answer"
 STORE_ANSWER_ACTION = "store_cached_answer"
 PARSE_ENTRY_ACTION = "parse_cached_answer"
+CLOSE_ACTION = "close_answer_cache_client"
 
 
 def parse_cached_answer(raw_entry: str | bytes, key: str) -> QAResult:
@@ -29,6 +31,13 @@ class RedisAnswerCache:
         self._client = client
         self._ttl_seconds = ttl_seconds
         self._guarded_caller = guarded_caller
+
+    def close(self) -> None:
+        try:
+            with wrap_answer_cache_errors(AnswerCacheCloseError, CLOSE_ACTION, None):
+                self._client.close()
+        finally:
+            self._guarded_caller.close()
 
     def find_answer(self, key: str) -> QAResult | None:
         raw_entry = self._read_entry(key)

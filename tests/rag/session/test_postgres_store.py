@@ -3,7 +3,6 @@ from datetime import UTC
 
 import pytest
 
-from kant4.observability import TraceTextMasker
 from kant4.rag.session import (
     PostgresSessionStore,
     SessionIdInvalidError,
@@ -130,35 +129,16 @@ def test_append_turn_keeps_the_latest_activity_time_when_turns_arrive_late() -> 
     assert database.sessions[SESSION_ID].last_active_at == build_turn(2).asked_at
 
 
-def test_append_turn_stores_the_question_with_secrets_and_emails_masked() -> None:
+def test_append_turn_stores_the_question_as_it_was_asked() -> None:
     database = FakeSessionDatabase()
-    store = PostgresSessionStore(database, TraceTextMasker([]).mask_text)
+    store = PostgresSessionStore(database)
     question = "a@b.com 이 api_key=abcdef123 로 묻는다"
     turn = build_turn(1, question=question)
     store.append_turn(SESSION_ID, turn)
-    stored_question = database.turns[(SESSION_ID, 1)].turn
-    assert isinstance(stored_question, dict)
-    assert stored_question["question"] == "[EMAIL] 이 api_key=*** 로 묻는다"
-    assert stored_question["answer"] == turn.answer
-
-
-def test_append_turn_masks_values_the_masker_knows_as_secrets() -> None:
-    database = FakeSessionDatabase()
-    store = PostgresSessionStore(
-        database, TraceTextMasker(["known-credential"]).mask_text
-    )
-    store.append_turn(SESSION_ID, build_turn(1, question="known-credential 입니다"))
     stored_turn = database.turns[(SESSION_ID, 1)].turn
     assert isinstance(stored_turn, dict)
-    assert stored_turn["question"] == "*** 입니다"
-
-
-def test_append_turn_does_not_change_the_turn_it_was_given() -> None:
-    database = FakeSessionDatabase()
-    store = PostgresSessionStore(database, TraceTextMasker([]).mask_text)
-    turn = build_turn(1, question="a@b.com")
-    store.append_turn(SESSION_ID, turn)
-    assert turn.question == "a@b.com"
+    assert stored_turn["question"] == question
+    assert stored_turn["answer"] == turn.answer
 
 
 @pytest.mark.parametrize(
@@ -272,13 +252,13 @@ async def test_get_session_rejects_a_malformed_session_id_before_any_database_ca
     assert database.connection_count == 0
 
 
-async def test_get_session_reads_the_masked_question_back() -> None:
+async def test_get_session_reads_the_original_question_back() -> None:
     database = FakeSessionDatabase()
-    store = PostgresSessionStore(database, TraceTextMasker([]).mask_text)
+    store = PostgresSessionStore(database)
     store.append_turn(SESSION_ID, build_turn(1, question="a@b.com 에게 묻는다"))
     session_info = await store.get_session(SESSION_ID, DEFAULT_PAGE_LIMIT)
     assert session_info is not None
-    assert session_info.turns[0].question == "[EMAIL] 에게 묻는다"
+    assert session_info.turns[0].question == "a@b.com 에게 묻는다"
 
 
 async def test_get_session_returns_timezone_aware_datetimes() -> None:

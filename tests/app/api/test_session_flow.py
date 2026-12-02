@@ -106,7 +106,7 @@ def test_an_unknown_session_answers_404_session_not_found(
     )
 
 
-def test_the_question_is_stored_with_the_email_masked(
+def test_the_question_is_stored_with_the_email_as_it_was_asked(
     indexed_settings: Settings, fake_session_database: FakeSessionDatabase
 ) -> None:
     client = ApiTestClient(
@@ -114,8 +114,7 @@ def test_the_question_is_stored_with_the_email_masked(
     )
     ask_question(client, question=EMAIL_QUESTION, session_id=SESSION_ID)
     [turn] = read_session(client).turns
-    assert "a@b.com" not in turn.question
-    assert turn.question.startswith("[EMAIL]")
+    assert turn.question == EMAIL_QUESTION
 
 
 def test_a_question_without_a_session_id_is_not_recorded(

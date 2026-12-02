@@ -4,7 +4,7 @@ from contextlib import AbstractContextManager
 from kant4.rag.session import PostgresSessionStore, SessionDatabaseConnectionError
 from kant4.rag.session.connection_protocols import SessionConnection
 from kant4.shared_model.errors import ContractError
-from tests.rag.session.builders import SESSION_ID, build_turn, mask_nothing
+from tests.rag.session.builders import SESSION_ID, build_turn
 
 CONCURRENT_CALLS = 3
 RENDEZVOUS_TIMEOUT_SECONDS = 5.0
@@ -23,7 +23,7 @@ class RendezvousPool:
 
 
 def test_first_uses_while_the_database_is_down_wait_for_it_side_by_side() -> None:
-    store = PostgresSessionStore(RendezvousPool(CONCURRENT_CALLS), mask_nothing)
+    store = PostgresSessionStore(RendezvousPool(CONCURRENT_CALLS))
     failures: list[ContractError] = []
 
     def append_one_turn(number: int) -> None:

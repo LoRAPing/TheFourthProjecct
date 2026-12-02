@@ -6,7 +6,6 @@ from pydantic import ValidationError
 from kant4.rag.session import SessionTurnPayloadError
 from kant4.rag.session.turn_rows import (
     PARSE_TURN_ACTION,
-    mask_turn_question,
     read_session_info,
     read_turn_from_payload,
 )
@@ -24,15 +23,6 @@ TURN_COUNT = 4
 
 def build_turn_payload(number: int = 1) -> object:
     return build_turn(number).model_dump(mode="json")
-
-
-def test_mask_turn_question_replaces_only_the_question() -> None:
-    turn = build_turn(1, question="a@b.com")
-    masked_turn = mask_turn_question(turn, lambda text: text.replace("a@b.com", "[X]"))
-    assert masked_turn.question == "[X]"
-    assert masked_turn.answer == turn.answer
-    assert masked_turn.citations == turn.citations
-    assert turn.question == "a@b.com"
 
 
 def test_read_turn_from_payload_builds_the_turn_from_stored_json() -> None:

@@ -14,6 +14,7 @@ from kant4.observability.errors import (
 from kant4.observability.factory import (
     clear_trace_recorder_cache,
     create_trace_recorder,
+    flush_trace_recorder,
 )
 from kant4.observability.langfuse_recorder import LangfuseTraceRecorder
 from kant4.observability.masking import TraceTextMasker
@@ -35,5 +36,6 @@ __all__ = [
     "TraceTextMasker",
     "clear_trace_recorder_cache",
     "create_trace_recorder",
+    "flush_trace_recorder",
     "wrap_langfuse_errors",
 ]

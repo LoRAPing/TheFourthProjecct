@@ -1,6 +1,5 @@
 import asyncio
 import re
-from collections.abc import Callable
 
 from kant4.rag.session.connection_protocols import (
     SessionConnection,
@@ -23,11 +22,9 @@ from kant4.rag.session.sql_statements import (
     SELECT_SESSION_WITH_LATEST_TURNS,
     UPSERT_SESSION_AND_COUNT_TURN,
 )
-from kant4.rag.session.turn_rows import (
-    mask_turn_question,
-    read_session_info,
-)
+from kant4.rag.session.turn_rows import read_session_info
 from kant4.shared_model.types import SESSION_ID_PATTERN, SessionInfo, SessionTurn
+from kant4.util import close_every_resource
 
 CREATE_SCHEMA_ACTION = "create_session_schema"
 APPEND_TURN_ACTION = "append_session_turn"
@@ -64,12 +61,12 @@ def read_sequence_number(
 
 
 class PostgresSessionStore:
-    def __init__(
-        self, pool: SessionConnectionPool, mask_text: Callable[[str], str]
-    ) -> None:
+    def __init__(self, pool: SessionConnectionPool) -> None:
         self._pool = pool
-        self._mask_text = mask_text
         self._schema_ready = False
+
+    def close(self) -> None:
+        close_every_resource([self._pool])
 
     def append_turn(self, session_id: str, turn: SessionTurn) -> None:
         check_session_id(session_id, APPEND_TURN_ACTION)
@@ -77,19 +74,16 @@ class PostgresSessionStore:
         with wrap_session_errors(
             SessionTurnAppendError, APPEND_TURN_ACTION, session_id
         ):
-            masked_turn = mask_turn_question(turn, self._mask_text)
             with self._pool.open_connection() as connection:
-                sequence_number = read_sequence_number(
-                    connection, session_id, masked_turn
-                )
+                sequence_number = read_sequence_number(connection, session_id, turn)
                 connection.execute(
                     INSERT_TURN,
                     (
                         session_id,
                         sequence_number,
-                        masked_turn.request_id,
-                        masked_turn.asked_at,
-                        masked_turn.model_dump_json(),
+                        turn.request_id,
+                        turn.asked_at,
+                        turn.model_dump_json(),
                     ),
                 )
 

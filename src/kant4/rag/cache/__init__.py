@@ -1,5 +1,6 @@
 from kant4.rag.cache.cache_factory import (
     clear_answer_cache_instances,
+    close_answer_caches,
     create_answer_cache,
 )
 from kant4.rag.cache.cache_key import (
@@ -11,6 +12,7 @@ from kant4.rag.cache.cache_key import (
     normalize_question,
 )
 from kant4.rag.cache.errors import (
+    AnswerCacheCloseError,
     AnswerCacheConnectionError,
     AnswerCacheEntryInvalidError,
     AnswerCacheError,
@@ -26,6 +28,7 @@ __all__ = [
     "ANSWER_KEY_PREFIX",
     "ENTRY_VERSION",
     "AnswerCache",
+    "AnswerCacheCloseError",
     "AnswerCacheConnectionError",
     "AnswerCacheEntryInvalidError",
     "AnswerCacheError",
@@ -37,6 +40,7 @@ __all__ = [
     "abbreviate_cache_key",
     "build_answer_cache_key",
     "clear_answer_cache_instances",
+    "close_answer_caches",
     "create_answer_cache",
     "normalize_question",
     "wrap_answer_cache_errors",

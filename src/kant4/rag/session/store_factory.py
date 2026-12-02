@@ -1,6 +1,5 @@
 import logging
 
-from kant4.observability import TraceTextMasker
 from kant4.rag.session.cached_store import CachedSessionStore
 from kant4.rag.session.no_session_store import NoSessionStore
 from kant4.rag.session.postgres_pool import LazyPostgresPool
@@ -17,6 +16,7 @@ from kant4.util import (
     SessionSettings,
     SessionStoreKind,
     Settings,
+    close_every_resource,
 )
 from kant4.util.secret_masking import collect_secret_values
 
@@ -37,8 +37,7 @@ def build_postgres_session_store(settings: Settings) -> PostgresSessionStore:
         settings.session.database_timeout_seconds,
         settings.session.database_pool_max,
     )
-    masker = TraceTextMasker(collect_secret_values(settings))
-    return PostgresSessionStore(pool, masker.mask_text)
+    return PostgresSessionStore(pool)
 
 
 def build_cached_session_store(
@@ -89,6 +88,10 @@ def create_session_store(settings: Settings) -> SessionStore:
     return SESSION_STORE_CACHE.find_or_build_instance(
         build_store_cache_key(settings), lambda: build_session_store(settings)
     )
+
+
+def close_session_stores() -> None:
+    close_every_resource(SESSION_STORE_CACHE.take_instances())
 
 
 def clear_session_store_cache() -> None:

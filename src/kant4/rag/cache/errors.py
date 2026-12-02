@@ -33,6 +33,10 @@ class AnswerCacheEntryInvalidError(AnswerCacheError):
     pass
 
 
+class AnswerCacheCloseError(AnswerCacheError):
+    pass
+
+
 def select_error_type(
     error_type: type[AnswerCacheError], cause: BaseException
 ) -> type[AnswerCacheError]:

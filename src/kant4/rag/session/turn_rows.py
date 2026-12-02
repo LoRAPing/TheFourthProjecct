@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 
 from kant4.rag.session.connection_protocols import SqlRow
 from kant4.rag.session.errors import SessionTurnPayloadError, wrap_session_errors
@@ -6,12 +6,6 @@ from kant4.shared_model.types import SessionInfo, SessionTurn
 
 PARSE_TURN_ACTION = "parse_session_turn"
 TURN_COLUMN_INDEX = 3
-
-
-def mask_turn_question(
-    turn: SessionTurn, mask_text: Callable[[str], str]
-) -> SessionTurn:
-    return turn.model_copy(update={"question": mask_text(turn.question)})
 
 
 def read_turn_from_payload(raw_turn: object, session_id: str) -> SessionTurn:

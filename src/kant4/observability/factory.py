@@ -51,5 +51,11 @@ def create_trace_recorder(settings: Settings) -> TraceRecorder:
         return NoopTraceRecorder()
 
 
+def flush_trace_recorder(settings: Settings) -> None:
+    recorder = TRACE_RECORDER_CACHE.find_instance(settings.observability)
+    if isinstance(recorder, LangfuseTraceRecorder):
+        recorder.flush_traces()
+
+
 def clear_trace_recorder_cache() -> None:
     TRACE_RECORDER_CACHE.clear_instances()

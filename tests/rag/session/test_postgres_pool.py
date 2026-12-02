@@ -4,9 +4,14 @@ from contextlib import contextmanager
 
 import pytest
 
-from kant4.rag.session import LazyPostgresPool, SessionDatabaseConnectionError
+from kant4.rag.session import (
+    LazyPostgresPool,
+    SessionDatabaseConnectionError,
+    SessionDatabasePoolCloseError,
+)
 from kant4.rag.session import postgres_pool as postgres_pool_module
 from kant4.rag.session.postgres_pool import (
+    CLOSE_POOL_ACTION,
     CONNECT_ACTION,
     OPEN_POOL_ACTION,
     POOL_MIN_SIZE,
@@ -32,6 +37,8 @@ class FakeConnectionPool:
         self.conninfo = conninfo
         self.options = options
         self.opened = False
+        self.closed_timeouts: list[float | None] = []
+        self.close_failure: Exception | None = None
         self.open_failure: Exception | None = None
         self.connection_failure: Exception | None = None
         self.requested_timeouts: list[float | None] = []
@@ -42,6 +49,11 @@ class FakeConnectionPool:
         if self.open_failure is not None:
             raise self.open_failure
         self.opened = True
+
+    def close(self, timeout: float | None = None) -> None:
+        self.closed_timeouts.append(timeout)
+        if self.close_failure is not None:
+            raise self.close_failure
 
     @contextmanager
     def connection(
@@ -204,3 +216,61 @@ def test_a_pool_that_failed_to_open_is_built_again_on_the_next_use(
     with lazy_pool.open_connection() as connection:
         assert isinstance(connection, FakePooledConnection)
     assert len(pool_factory.pools) == TWO_ATTEMPTS
+
+
+def test_close_closes_the_opened_pool_with_the_configured_timeout(
+    pool_factory: FakeConnectionPoolFactory,
+) -> None:
+    pool = build_pool()
+    with pool.open_connection():
+        pass
+    pool.close()
+    assert pool_factory.pools[0].closed_timeouts == [TIMEOUT_SECONDS]
+
+
+def test_close_without_ever_opening_a_pool_does_nothing(
+    pool_factory: FakeConnectionPoolFactory,
+) -> None:
+    build_pool().close()
+    assert pool_factory.pools == []
+
+
+def test_closing_twice_closes_the_pool_only_once(
+    pool_factory: FakeConnectionPoolFactory,
+) -> None:
+    pool = build_pool()
+    with pool.open_connection():
+        pass
+    pool.close()
+    pool.close()
+    assert len(pool_factory.pools[0].closed_timeouts) == 1
+
+
+def test_a_pool_opens_again_after_it_was_closed(
+    pool_factory: FakeConnectionPoolFactory,
+) -> None:
+    pool = build_pool()
+    with pool.open_connection():
+        pass
+    pool.close()
+    with pool.open_connection():
+        pass
+    assert len(pool_factory.pools) == TWO_ATTEMPTS
+
+
+def test_close_failure_becomes_the_named_error_without_the_address(
+    pool_factory: FakeConnectionPoolFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    pool = build_pool()
+    with pool.open_connection():
+        pass
+    failure = RuntimeError(FAILURE_MESSAGE)
+    pool_factory.pools[0].close_failure = failure
+    caplog.set_level(logging.WARNING)
+    with pytest.raises(SessionDatabasePoolCloseError) as raised:
+        pool.close()
+    assert raised.value.__cause__ is failure
+    assert f"action={CLOSE_POOL_ACTION}" in caplog.text
+    assert "error=SessionDatabasePoolCloseError" in caplog.text
+    assert LEAKED_CREDENTIAL not in caplog.text
+    assert LEAKED_CREDENTIAL not in str(raised.value)

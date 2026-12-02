@@ -1,4 +1,6 @@
 import json
+import logging
+from collections.abc import Callable
 
 from kant4.model_client.factory import (
     build_model_ref,
@@ -21,12 +23,13 @@ from kant4.rag.answering import (
     RagAnswerService,
     SessionRecordingAnswerService,
 )
-from kant4.rag.cache import AnswerCacheScope, create_answer_cache
+from kant4.rag.cache import AnswerCacheScope, close_answer_caches, create_answer_cache
 from kant4.rag.context import ContextAssembler, TokenBudget
 from kant4.rag.indexing import (
     IndexStore,
     JsonFileIndexStore,
     RagIndexer,
+    close_qdrant_index_stores,
     create_qdrant_index_store,
 )
 from kant4.rag.prompting import PROMPT_VERSION, extract_source_ids
@@ -37,8 +40,12 @@ from kant4.rag.retrieval import (
     ModeRetriever,
     RerankStep,
 )
-from kant4.rag.session import create_session_store
-from kant4.shared_model.errors import IndexNotReadyError, InvalidInputError
+from kant4.rag.session import close_session_stores, create_session_store
+from kant4.shared_model.errors import (
+    ContractError,
+    IndexNotReadyError,
+    InvalidInputError,
+)
 from kant4.shared_model.interfaces import (
     AnswerService,
     Generator,
@@ -59,6 +66,14 @@ from kant4.util import (
     IndexStoreKind,
     Settings,
     TransportKind,
+)
+
+logger = logging.getLogger(__name__)
+
+CLOSE_RESOURCE_STEPS: tuple[tuple[str, Callable[[], None]], ...] = (
+    ("close_qdrant_index_stores", close_qdrant_index_stores),
+    ("close_session_stores", close_session_stores),
+    ("close_answer_caches", close_answer_caches),
 )
 
 FAKE_ANSWER_TEXT = "[가짜 답변] 첫 번째 자료를 근거로 답합니다."
@@ -206,3 +221,13 @@ def create_answer_service(
 
 def create_session_service(settings: Settings) -> SessionService:
     return create_session_store(settings)
+
+
+def close_rag_resources() -> None:
+    for action, close_resources in CLOSE_RESOURCE_STEPS:
+        try:
+            close_resources()
+        except ContractError as error:
+            logger.warning(
+                "자원 정리 실패 action=%s error=%s", action, type(error).__name__
+            )

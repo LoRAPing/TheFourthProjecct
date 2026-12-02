@@ -44,6 +44,10 @@ class SessionIdInvalidError(InvalidInputError):
     pass
 
 
+class SessionDatabasePoolCloseError(SessionStoreError):
+    pass
+
+
 class SessionCacheError(SessionStoreError):
     pass
 
@@ -61,6 +65,10 @@ class SessionCacheFillError(SessionCacheError):
 
 
 class SessionCacheInvalidationError(SessionCacheError):
+    pass
+
+
+class SessionCacheCloseError(SessionCacheError):
     pass
 
 

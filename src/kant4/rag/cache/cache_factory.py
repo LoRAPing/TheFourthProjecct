@@ -8,6 +8,7 @@ from kant4.util import (
     CacheSettings,
     GuardedCaller,
     InstanceCache,
+    close_every_resource,
 )
 
 ANSWER_CACHE_INSTANCES: InstanceCache[CacheSettings, AnswerCache] = InstanceCache()
@@ -33,6 +34,10 @@ def create_answer_cache(settings: CacheSettings) -> AnswerCache:
     return ANSWER_CACHE_INSTANCES.find_or_build_instance(
         settings, lambda: build_answer_cache(settings)
     )
+
+
+def close_answer_caches() -> None:
+    close_every_resource(ANSWER_CACHE_INSTANCES.take_instances())
 
 
 def clear_answer_cache_instances() -> None:

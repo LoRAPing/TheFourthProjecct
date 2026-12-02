@@ -20,10 +20,6 @@ LEAKED_DATABASE_URL = f"postgresql://kant4:{LEAKED_CREDENTIAL}@postgres:5432/kan
 FAILURE_MESSAGE = f"cannot reach {LEAKED_DATABASE_URL}"
 
 
-def mask_nothing(text: str) -> str:
-    return text
-
-
 def build_turn(
     number: int = 1,
     question: str = TURN_QUESTION,
@@ -46,4 +42,4 @@ def build_store(
     database: FakeSessionDatabase | None = None,
 ) -> tuple[PostgresSessionStore, FakeSessionDatabase]:
     fake_database = FakeSessionDatabase() if database is None else database
-    return PostgresSessionStore(fake_database, mask_nothing), fake_database
+    return PostgresSessionStore(fake_database), fake_database

@@ -11,8 +11,6 @@ from kant4.rag.session import (
 from kant4.shared_model.errors import InvalidInputError
 from kant4.shared_model.interfaces import SessionService
 from kant4.util import (
-    EmbeddingSettings,
-    ModelEndpointSettings,
     SessionSettings,
     SessionStoreKind,
     Settings,
@@ -135,19 +133,13 @@ def test_the_same_store_serves_writes_and_reads(
     assert fake_session_database.sessions[SESSION_ID].turn_count == 1
 
 
-def test_created_store_masks_the_database_address_and_other_secrets_in_questions(
+def test_created_store_keeps_the_question_as_it_was_asked(
     fake_session_database: FakeSessionDatabase,
 ) -> None:
-    endpoint = ModelEndpointSettings(
-        model_name="embedding", api_token=SecretStr(ENDPOINT_CREDENTIAL)
-    )
-    settings = build_postgres_settings().model_copy(
-        update={"embedding": EmbeddingSettings(endpoint=endpoint)}
-    )
-    question = f"{LEAKED_CREDENTIAL} 와 {ENDPOINT_CREDENTIAL} 와 a@b.com"
-    create_session_store(settings).append_turn(
+    question = f"{LEAKED_CREDENTIAL} 와 a@b.com"
+    create_session_store(build_postgres_settings()).append_turn(
         SESSION_ID, build_turn(1, question=question)
     )
     stored_turn = fake_session_database.turns[(SESSION_ID, 1)].turn
     assert isinstance(stored_turn, dict)
-    assert stored_turn["question"] == "*** 와 *** 와 [EMAIL]"
+    assert stored_turn["question"] == question
