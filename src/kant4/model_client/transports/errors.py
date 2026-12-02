@@ -1,0 +1,55 @@
+import logging
+
+from kant4.shared_model.errors import ContractError, ModelCallError, ModelTimeoutError
+
+NO_STATUS = "-"
+
+logger = logging.getLogger(__name__)
+
+
+class EmbeddingHttpCallError(ModelCallError):
+    pass
+
+
+class EmbeddingAuthenticationError(EmbeddingHttpCallError):
+    pass
+
+
+class EmbeddingRateLimitError(EmbeddingHttpCallError):
+    pass
+
+
+class EmbeddingServerError(EmbeddingHttpCallError):
+    pass
+
+
+class EmbeddingRequestRejectedError(EmbeddingHttpCallError):
+    pass
+
+
+class EmbeddingConnectionError(EmbeddingHttpCallError):
+    pass
+
+
+class EmbeddingResponseFormatError(EmbeddingHttpCallError):
+    pass
+
+
+class EmbeddingDimensionMismatchError(EmbeddingHttpCallError):
+    pass
+
+
+class EmbeddingRequestTimeoutError(ModelTimeoutError):
+    pass
+
+
+def log_embedding_failure(
+    action: str, error: ContractError, status_code: int | None, attempt: int
+) -> None:
+    logger.warning(
+        "임베딩 호출 실패 action=%s error=%s status=%s attempt=%d",
+        action,
+        type(error).__name__,
+        NO_STATUS if status_code is None else status_code,
+        attempt,
+    )

@@ -1,4 +1,5 @@
 import pytest
+from pydantic import SecretStr
 
 from kant4.model_client import factory
 from kant4.model_client.factory import (
@@ -16,6 +17,7 @@ from kant4.model_client.transports import (
     FakeChatTransport,
     FakeEmbeddingTransport,
     FakeRerankTransport,
+    HttpEmbeddingTransport,
     RerankTransport,
     build_echo_reply,
 )
@@ -233,11 +235,47 @@ def test_create_transports_build_fake_transports_for_fake_kind() -> None:
     )
 
 
-@pytest.mark.parametrize("kind", UNIMPLEMENTED_KINDS)
-def test_create_embedder_rejects_unimplemented_transport(kind: TransportKind) -> None:
-    settings = Settings(embedding=build_embedding_settings(kind))
+def test_create_embedder_rejects_unimplemented_local_transport() -> None:
+    settings = Settings(embedding=build_embedding_settings(TransportKind.LOCAL))
     with pytest.raises(InvalidInputError, match="미구현 전달 방식"):
         create_embedder(settings)
+
+
+def build_http_embedding_settings(
+    base_url: str | None, api_token: SecretStr | None
+) -> EmbeddingSettings:
+    return EmbeddingSettings(
+        endpoint=ModelEndpointSettings(
+            transport=TransportKind.HTTP,
+            base_url=base_url,
+            model_name="text-embedding-3-small",
+            api_token=api_token,
+        ),
+        dimension=CUSTOM_DIMENSION,
+    )
+
+
+def test_create_embedding_transport_builds_http_transport() -> None:
+    settings = build_http_embedding_settings(
+        "https://models.invalid/v1", SecretStr("sample-value")
+    )
+    transport = create_embedding_transport(settings)
+    assert isinstance(transport, HttpEmbeddingTransport)
+
+
+@pytest.mark.parametrize(
+    ("base_url", "api_token", "missing_name"),
+    [
+        (None, SecretStr("sample-value"), "EMBEDDING_BASE_URL"),
+        ("https://models.invalid/v1", None, "EMBEDDING_API_TOKEN"),
+    ],
+)
+def test_create_embedding_transport_rejects_http_without_required_setting(
+    base_url: str | None, api_token: SecretStr | None, missing_name: str
+) -> None:
+    settings = build_http_embedding_settings(base_url, api_token)
+    with pytest.raises(InvalidInputError, match=missing_name):
+        create_embedding_transport(settings)
 
 
 @pytest.mark.parametrize("kind", UNIMPLEMENTED_KINDS)
