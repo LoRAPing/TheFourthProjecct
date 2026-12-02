@@ -12,6 +12,7 @@ from kant4.finetune.train.manifests import (
     DatasetManifest,
     DatasetRowSummary,
     ExcludedRow,
+    OverLimitRow,
     ResumeMismatchError,
     RunManifest,
     build_dataset_manifest,
@@ -93,7 +94,7 @@ def run_directory(
     tmp_path: Path, sft_settings: SftRunSettings
 ) -> tuple[Path, ActualConfig]:
     actual_config = build_actual_config(
-        sft_settings, build_indexed_profile_choice(0, None)
+        sft_settings, build_indexed_profile_choice(0, None), 4096
     )
     dataset_manifest = build_dataset_manifest(
         sft_settings,
@@ -102,6 +103,8 @@ def run_directory(
             total_samples=5,
             valid_samples=4,
             excluded_rows=[ExcludedRow(row_number=3, record_id=None, reason="x")],
+            over_limit_rows=[],
+            over_limit_included=True,
         ),
         CREATED_AT,
         EXAMPLES_SHA256,
@@ -159,7 +162,14 @@ def test_write_json_atomically_keeps_previous_file_on_invalid_payload(
 def test_build_dataset_manifest_records_counts_and_checks_total(
     sft_settings: SftRunSettings,
 ) -> None:
-    excluded_rows = [ExcludedRow(row_number=4, record_id="q-4", reason="token_limit")]
+    excluded_rows = [
+        ExcludedRow(
+            row_number=4,
+            record_id="q-4",
+            reason="token_limit_after_oom: 합산 5000 토큰 > 상한 4096",
+        )
+    ]
+    over_limit_rows = [OverLimitRow(row_number=4, record_id="q-4", token_count=5000)]
 
     mapped_settings = dataclasses.replace(
         sft_settings, field_mapping={"answer": "reference_answer"}
@@ -167,7 +177,7 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
     dataset_manifest = build_dataset_manifest(
         mapped_settings,
         FILE_SHA256,
-        DatasetRowSummary(9, 8, excluded_rows),
+        DatasetRowSummary(9, 8, excluded_rows, over_limit_rows, False),
         CREATED_AT,
         EXAMPLES_SHA256,
     )
@@ -184,11 +194,13 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
     assert dataset_manifest["created_at"] == "2026-12-02T03:00:00+00:00"
     assert dataset_manifest["field_mapping"] == {"answer": "reference_answer"}
     assert dataset_manifest["training_examples_sha256"] == EXAMPLES_SHA256
+    assert dataset_manifest["over_limit_rows"] == over_limit_rows
+    assert dataset_manifest["over_limit_included"] is False
     with pytest.raises(ValueError, match="전체 10"):
         build_dataset_manifest(
             sft_settings,
             FILE_SHA256,
-            DatasetRowSummary(10, 8, excluded_rows),
+            DatasetRowSummary(10, 8, excluded_rows, over_limit_rows, False),
             CREATED_AT,
             EXAMPLES_SHA256,
         )

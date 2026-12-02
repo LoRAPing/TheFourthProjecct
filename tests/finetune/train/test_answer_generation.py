@@ -122,7 +122,10 @@ def patch_adapter_loaders_recording_calls(
 ) -> list[object]:
     calls: list[object] = []
 
-    def load_base_model(settings: SftRunSettings) -> LoadedBaseModel:
+    def load_base_model(
+        settings: SftRunSettings, max_seq_length: int
+    ) -> LoadedBaseModel:
+        calls.append(max_seq_length)
         return LoadedBaseModel(
             base_model, tokenizer, TRAINED_IDENTITY, QUANTIZATION_STUB
         )
@@ -173,6 +176,7 @@ def test_load_adapter_for_inference_applies_adapter_to_same_base_path(
     inference_model = load_adapter_for_inference(sft_settings, "final_adapter")
 
     assert calls == [
+        sft_settings.max_total_tokens,
         (base_model, "final_adapter", False),
         adapter_model,
         "final_adapter",

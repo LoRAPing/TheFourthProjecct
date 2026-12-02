@@ -173,6 +173,7 @@ def fake_comparison(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         calls.loads.append(profile)
         return build_stub_session(tiny_lora_model_factory())
@@ -277,8 +278,10 @@ def test_choose_comparison_profile_prefers_passed_search_then_settings(
     run_paths = start_run(
         comparison_settings, tiny_prepared, searched_choice, session_report_stub
     )
-    passed_search = ProfileSearchResult("passed", run_paths, None, "통과")
-    failed_search = ProfileSearchResult("oom", run_paths, None, "OOM")
+    passed_search = ProfileSearchResult(
+        "passed", run_paths, None, "통과", tiny_prepared
+    )
+    failed_search = ProfileSearchResult("oom", run_paths, None, "OOM", tiny_prepared)
     unconfigured_settings = dataclasses.replace(comparison_settings, profile_index=None)
 
     assert choose_comparison_profile(comparison_settings, passed_search) == (
@@ -390,6 +393,7 @@ def test_run_optimizer_comparison_records_model_load_oom_and_continues(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         load_result = load_results.pop(0)
         if isinstance(load_result, RuntimeError):
@@ -496,7 +500,9 @@ def test_run_optimizer_comparison_releases_search_session_first(
     tiny_lora_model_factory: Callable[[], PeftModel],
 ) -> None:
     search_session = build_stub_session(tiny_lora_model_factory())
-    search_result = ProfileSearchResult("oom", None, search_session, "OOM")
+    search_result = ProfileSearchResult(
+        "oom", None, search_session, "OOM", comparison_inputs.prepared
+    )
     single_settings = dataclasses.replace(
         comparison_inputs.settings, comparison_optimizers=("adamw_torch",)
     )
@@ -546,6 +552,7 @@ def test_optimizer_comparison_trains_tiny_model_and_counts_non_padding_tokens_on
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         return build_stub_session(tiny_lora_model_factory())
 
@@ -578,6 +585,7 @@ def test_optimizer_comparison_trains_tiny_model_and_counts_non_padding_tokens_on
         assert run_manifest["actual_config"] == build_actual_config(
             build_experiment_settings(cpu_settings, experiment["optimizer"]),
             build_indexed_profile_choice(0, None),
+            comparison_inputs.prepared.training_max_length,
         )
 
 
@@ -714,6 +722,7 @@ def test_run_optimizer_comparison_records_load_error_and_runs_next_optimizer(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         load_result = load_results.pop(0)
         if isinstance(load_result, OSError):

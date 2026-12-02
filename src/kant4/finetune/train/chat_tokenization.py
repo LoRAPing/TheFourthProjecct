@@ -48,7 +48,7 @@ class TrainingExample:
 
 @dataclass(frozen=True)
 class ExcludedReason:
-    code: Literal["parse_error", "missing_fields", "empty_answer", "token_limit"]
+    code: Literal["parse_error", "missing_fields", "empty_answer"]
     detail: str
 
 
@@ -158,15 +158,9 @@ def build_training_example(
         *answer_ids,
         resolve_end_of_turn_id(tokenizer, settings.end_of_turn_token),
     ]
-    total_length = len(prompt.token_ids) + len(completion_ids)
-    if total_length > settings.max_total_tokens:
-        return ExcludedReason(
-            code="token_limit",
-            detail=f"합산 {total_length} 토큰 > 상한 {settings.max_total_tokens}",
-        )
     return TrainingExample(
         input_ids=prompt.token_ids + completion_ids,
-        attention_mask=[1] * total_length,
+        attention_mask=[1] * (len(prompt.token_ids) + len(completion_ids)),
         labels=[IGNORE_LABEL_ID] * len(prompt.token_ids) + completion_ids,
         prompt_length=len(prompt.token_ids),
     )

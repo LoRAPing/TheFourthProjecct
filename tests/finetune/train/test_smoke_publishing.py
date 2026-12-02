@@ -369,6 +369,7 @@ def test_summarize_run_lists_profiles_checks_and_hub_state(
         "rank 64, alpha 64" in summary
     )
     assert "실제 L4 학습: 미수행" in summary
+    assert "상한 초과 1건 포함" in summary
     assert "template_alignment: passed" in summary
     assert "Hub 검증: 미수행" in summary
     assert "어댑터 재로드·생성 미실행 / 동일 기반 가중치 복원 미실행" in summary
@@ -381,7 +382,7 @@ def test_format_helpers_render_profile_and_attempt(
     run_manifest = read_run_manifest(run_paths.run_manifest_path)
     attempt = AttemptRecord(
         run_id="run-1",
-        search_key=build_search_key(smoke_settings, "c" * 64),
+        search_key=build_search_key(smoke_settings, "c" * 64, True),
         profile_index=0,
         profile=build_profile_record(build_indexed_profile_choice(0, None).profile),
         label="initial",
@@ -394,7 +395,9 @@ def test_format_helpers_render_profile_and_attempt(
         recorded_at="2026-12-02T03:00:00+00:00",
     )
 
-    assert "토큰 상한 1024, nf4" in format_profile_config(run_manifest["actual_config"])
+    assert "토큰 상한 1024, 학습 최대 길이 1739, nf4" in format_profile_config(
+        run_manifest["actual_config"]
+    )
     assert "(8, 2, 64, 64) → oom stage=training peak=21.5 GiB" in format_attempt_record(
         attempt
     )
@@ -404,7 +407,9 @@ def test_format_helpers_render_profile_and_attempt(
 def patch_tiny_inference_loader_recording_models(
     monkeypatch: pytest.MonkeyPatch, tokenizer: PreTrainedTokenizerFast
 ) -> list[PeftModel]:
-    def load_tiny_base_model(settings: SftRunSettings) -> LoadedBaseModel:
+    def load_tiny_base_model(
+        settings: SftRunSettings, max_seq_length: int
+    ) -> LoadedBaseModel:
         return LoadedBaseModel(
             model=build_tiny_base_model(tokenizer),
             loader_tokenizer=tokenizer,

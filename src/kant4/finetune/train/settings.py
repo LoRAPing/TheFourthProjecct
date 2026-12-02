@@ -73,7 +73,7 @@ class SftRunSettings:
     tokenizer_id: str | None = None
     tokenizer_revision: str | None = None
     use_exact_model_name: bool = True
-    max_total_tokens: int = 2048
+    max_total_tokens: int = 4096
     learning_rate: float = 1e-4
     lora_dropout: float = 0.0
     lora_target_modules: tuple[str, ...] = DEFAULT_LORA_TARGET_MODULES
@@ -87,7 +87,7 @@ class SftRunSettings:
     stop_after_checkpoint_step: int | None = 2
     max_train_samples: int | None = None
     min_valid_samples: int = 8
-    long_sample_min_tokens: int = 1843
+    long_sample_min_tokens: int = 3687
     end_of_turn_token: str = "<|im_end|>"
     enable_thinking: bool = False
     max_new_tokens: int = 512
@@ -134,6 +134,7 @@ def resolve_tokenizer_source(settings: SftRunSettings) -> TokenizerSource:
 
 class ActualConfig(TypedDict):
     max_total_tokens: int
+    training_max_length: int
     micro_batch_size: int
     gradient_accumulation_steps: int
     target_effective_batch_size: int
@@ -192,12 +193,13 @@ def build_profile_record(profile: TrainProfile) -> ProfileRecord:
 
 
 def build_actual_config(
-    settings: SftRunSettings, profile_choice: ProfileChoice
+    settings: SftRunSettings, profile_choice: ProfileChoice, training_max_length: int
 ) -> ActualConfig:
     profile = profile_choice.profile
     tokenizer_source = resolve_tokenizer_source(settings)
     return ActualConfig(
         max_total_tokens=settings.max_total_tokens,
+        training_max_length=training_max_length,
         micro_batch_size=profile.micro_batch_size,
         gradient_accumulation_steps=profile.gradient_accumulation_steps,
         target_effective_batch_size=profile.micro_batch_size

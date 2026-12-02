@@ -112,7 +112,7 @@ def test_build_training_example_masks_everything_but_answer_and_end_token(
     assert example.attention_mask == [1] * len(example.input_ids)
 
 
-def test_build_training_example_excludes_rows_over_token_limit(
+def test_build_training_example_keeps_rows_over_token_limit(
     fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
 ) -> None:
     base_example = build_valid_example(
@@ -130,10 +130,10 @@ def test_build_training_example_excludes_rows_over_token_limit(
     )
 
     assert isinstance(fitting_example, TrainingExample)
-    assert len(fitting_example.input_ids) == sft_settings.max_total_tokens == 2048
-    assert isinstance(overflowing_example, ExcludedReason)
-    assert overflowing_example.code == "token_limit"
-    assert "2049" in overflowing_example.detail
+    assert len(fitting_example.input_ids) == sft_settings.max_total_tokens == 4096
+    assert isinstance(overflowing_example, TrainingExample)
+    assert len(overflowing_example.input_ids) == 4097
+    assert overflowing_example.attention_mask == [1] * 4097
 
 
 def test_build_training_example_excludes_empty_answer(
@@ -180,7 +180,7 @@ def test_verify_template_alignment_reports_first_mismatch(
 
 @pytest.mark.parametrize(
     ("prompt_length", "expected_max_new_tokens", "expect_skip"),
-    [(100, 512, False), (1984, 64, False), (2000, 48, True), (2100, 0, True)],
+    [(100, 512, False), (4032, 64, False), (4048, 48, True), (4148, 0, True)],
 )
 def test_compute_generation_budget_limits_output_and_reports_skip(
     sft_settings: SftRunSettings,

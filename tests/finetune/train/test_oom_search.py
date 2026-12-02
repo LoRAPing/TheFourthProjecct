@@ -13,6 +13,7 @@ from kant4.finetune.train.oom_search import (
     build_run_id,
     build_search_key,
     choose_next_profile,
+    choose_next_search_profile,
     is_out_of_memory_error,
     read_attempt_records,
 )
@@ -48,7 +49,7 @@ def build_attempt(
 
 @pytest.fixture
 def search_key(sft_settings: SftRunSettings) -> SearchKey:
-    return build_search_key(sft_settings, FILE_SHA256)
+    return build_search_key(sft_settings, FILE_SHA256, True)
 
 
 def test_build_search_key_uses_model_token_limit_and_file_hash(
@@ -57,8 +58,9 @@ def test_build_search_key_uses_model_token_limit_and_file_hash(
     assert search_key == {
         "model_id": "unsloth/Qwen3-14B",
         "model_revision": None,
-        "max_total_tokens": 2048,
+        "max_total_tokens": 4096,
         "file_sha256": FILE_SHA256,
+        "over_limit_included": True,
     }
 
 
@@ -105,8 +107,10 @@ def test_choose_next_profile_ignores_other_keys_and_retries_failed(
     sft_settings: SftRunSettings, search_key: SearchKey
 ) -> None:
     other_key: SearchKey = {**search_key, "file_sha256": "d" * 64}
+    excluded_key: SearchKey = {**search_key, "over_limit_included": False}
     attempts = [
         build_attempt(other_key, 0, "oom"),
+        build_attempt(excluded_key, 0, "oom"),
         build_attempt(search_key, 0, "failed"),
     ]
 
@@ -203,6 +207,38 @@ def test_choose_next_profile_prefers_settings_and_requires_custom_reason(
         "optimizer 상태 병목",
     )
     assert (indexed_choice.profile_index, indexed_choice.label) == (3, "fallback-3")
+
+
+def test_choose_next_search_profile_returns_none_after_last_profile_oom(
+    search_key: SearchKey,
+) -> None:
+    exhausted_attempts = [
+        build_attempt(search_key, profile_index, "oom")
+        for profile_index in range(len(OOM_FALLBACK_PROFILES))
+    ]
+
+    assert choose_next_search_profile(exhausted_attempts, search_key) is None
+    assert choose_next_search_profile(exhausted_attempts[:-1], search_key) == (
+        choose_next_profile(
+            SftRunSettings(dataset_path="x.jsonl", dataset_type="raw_test"),
+            exhausted_attempts[:-1],
+            search_key,
+        )
+    )
+
+
+def test_choose_next_search_profile_tries_remaining_profiles_after_fixed_last_oom(
+    search_key: SearchKey,
+) -> None:
+    last_index = len(OOM_FALLBACK_PROFILES) - 1
+    attempts = [build_attempt(search_key, last_index, "oom")]
+    chosen_indexes: list[int] = []
+    while (choice := choose_next_search_profile(attempts, search_key)) is not None:
+        assert choice.profile_index is not None
+        chosen_indexes.append(choice.profile_index)
+        attempts.append(build_attempt(search_key, choice.profile_index, "oom"))
+
+    assert chosen_indexes == list(range(last_index))
 
 
 class OutOfMemoryError(RuntimeError):

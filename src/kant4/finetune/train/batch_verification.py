@@ -42,7 +42,7 @@ def compare_example_with_batch(
     captured_batch: CapturedBatch,
     row_position: int,
     end_of_turn_id: int,
-    max_total_tokens: int,
+    training_max_length: int,
 ) -> BatchComparison:
     attention_mask = captured_batch["attention_mask"][row_position]
     batch_labels = captured_batch["labels"][row_position]
@@ -67,7 +67,7 @@ def compare_example_with_batch(
         and unpadded_labels[batch_label_positions[-1]] == end_of_turn_id
     )
     padding_labels_masked = all(label == IGNORE_LABEL_ID for label in padding_labels)
-    within_token_limit = len(unpadded_input_ids) <= max_total_tokens
+    within_token_limit = len(unpadded_input_ids) <= training_max_length
     return BatchComparison(
         passed=token_count_matches
         and input_ids_match
@@ -94,7 +94,7 @@ def compare_examples_with_batch(
     examples: Sequence[TrainingExample],
     captured_batch: CapturedBatch,
     end_of_turn_id: int,
-    max_total_tokens: int,
+    training_max_length: int,
 ) -> list[BatchComparison]:
     compared_row_count = min(len(examples), len(captured_batch["input_ids"]))
     return [
@@ -103,7 +103,7 @@ def compare_examples_with_batch(
             captured_batch,
             row_position,
             end_of_turn_id,
-            max_total_tokens,
+            training_max_length,
         )
         for row_position in range(compared_row_count)
     ]

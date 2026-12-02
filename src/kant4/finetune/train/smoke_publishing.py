@@ -350,7 +350,8 @@ def format_profile_config(config: ActualConfig) -> str:
         f"\N{MULTIPLICATION SIGN} 누적 {config['gradient_accumulation_steps']} "
         f"(유효 {config['target_effective_batch_size']}), "
         f"rank {config['lora_rank']}, alpha {config['lora_alpha']}, "
-        f"토큰 상한 {config['max_total_tokens']}, {config['quantization']}"
+        f"토큰 상한 {config['max_total_tokens']}, "
+        f"학습 최대 길이 {config['training_max_length']}, {config['quantization']}"
     )
 
 
@@ -369,7 +370,11 @@ def _summarize_training_lines(
     settings: SftRunSettings, run_manifest: RunManifest
 ) -> list[str]:
     dataset_manifest = read_dataset_manifest(run_manifest["dataset_manifest"])
-    search_key = build_search_key(settings, dataset_manifest["file_sha256"])
+    search_key = build_search_key(
+        settings,
+        dataset_manifest["file_sha256"],
+        dataset_manifest["over_limit_included"],
+    )
     attempts = [
         attempt
         for attempt in read_attempt_records(build_attempt_log_path(settings))
@@ -392,6 +397,8 @@ def _summarize_training_lines(
             f" 전체 {dataset_manifest['total_samples']}"
             f" / 유효 {dataset_manifest['valid_samples']}"
             f" / 제외 {dataset_manifest['excluded_samples']}"
+            f", 상한 초과 {len(dataset_manifest['over_limit_rows'])}건"
+            f" {'포함' if dataset_manifest['over_limit_included'] else '제외'}"
             f", 학습 {run_manifest['train_samples']}건"
             f", sha256 {dataset_manifest['file_sha256']}"
         ),

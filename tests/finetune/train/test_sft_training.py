@@ -14,6 +14,7 @@ from transformers import (
     TrainingArguments,
     training_args,
 )
+from trl.trainer.sft_config import SFTConfig
 from trl.trainer.sft_trainer import SFTTrainer
 
 from kant4.finetune.train import sft_training
@@ -166,7 +167,7 @@ def test_build_sft_config_sets_trl_fields(
     monkeypatch.setattr(training_args, "is_torch_bf16_gpu_available", lambda: True)
     profile = build_indexed_profile_choice(1, None).profile
 
-    sft_config = build_sft_config(sft_settings, profile, tmp_path / "checkpoints")
+    sft_config = build_sft_config(sft_settings, profile, tmp_path / "checkpoints", 4500)
 
     assert (
         sft_config.per_device_train_batch_size,
@@ -188,7 +189,7 @@ def test_build_sft_config_sets_trl_fields(
     assert sft_config.train_sampling_strategy == "sequential"
     assert (sft_config.seed, sft_config.data_seed) == (3407, 3407)
     assert (sft_config.max_length, sft_config.packing, sft_config.padding_free) == (
-        2048,
+        4500,
         False,
         False,
     )
@@ -216,6 +217,7 @@ def test_build_sft_config_applies_comparison_trainer_options(
         dataclasses.replace(sft_settings, bf16=False),
         profile,
         tmp_path / "checkpoints",
+        sft_settings.max_total_tokens,
         comparison_options,
     )
 
@@ -369,6 +371,7 @@ def test_run_trainer_detects_nan_loss_from_real_trainer_on_cpu(
             ordered_rows=prepared.ordered_rows,
             collator=build_recording_collator(tiny_chat_tokenizer),
             callbacks=[],
+            training_max_length=prepared.training_max_length,
         ),
         nan_settings,
         build_indexed_profile_choice(3, None).profile,
@@ -377,6 +380,8 @@ def test_run_trainer_detects_nan_loss_from_real_trainer_on_cpu(
 
     outcome = run_trainer(lambda: trainer, None, nan_settings.total_steps)
 
+    assert isinstance(trainer.args, SFTConfig)
+    assert trainer.args.max_length == prepared.training_max_length
     assert outcome["global_step"] == 2
     assert math.isnan(trainer.state.log_history[0]["loss"])
     assert outcome["outcome"] == "failed"

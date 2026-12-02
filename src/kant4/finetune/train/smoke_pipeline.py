@@ -38,6 +38,7 @@ from .manifests import (
     DatasetManifest,
     DatasetRowSummary,
     ExcludedRow,
+    OverLimitRow,
     PipelineCheck,
     ResumeMismatchError,
     ResumeRejectionCheck,
@@ -65,6 +66,7 @@ from .oom_search import (
     build_run_id,
     build_search_key,
     choose_next_profile,
+    choose_next_search_profile,
     is_out_of_memory_error,
     read_attempt_records,
 )
@@ -149,6 +151,7 @@ class PreparedData:
     template_alignment: TemplateAlignmentReport
     end_of_turn_id: int
     longest_example_length: int
+    training_max_length: int
 
 
 @dataclass(frozen=True)
@@ -157,6 +160,7 @@ class ProfileSearchResult:
     run_paths: RunPaths | None
     session: TrainingSession | None
     message: str
+    prepared: PreparedData
 
 
 @dataclass(frozen=True)
@@ -291,12 +295,85 @@ def split_source_rows(
 #         )
 
 
+def _decide_over_limit_included(
+    settings: SftRunSettings, file_sha256: str, over_limit_row_count: int
+) -> bool:
+    if over_limit_row_count == 0:
+        return True
+    included_search_key = build_search_key(settings, file_sha256, True)
+    attempts = read_attempt_records(build_attempt_log_path(settings))
+    return choose_next_search_profile(attempts, included_search_key) is not None
+
+
+def _build_over_limit_row(prepared_row: PreparedRow) -> OverLimitRow:
+    return OverLimitRow(
+        row_number=prepared_row.row_number,
+        record_id=prepared_row.record.record_id,
+        token_count=len(prepared_row.example.input_ids),
+    )
+
+
+def _build_token_limit_excluded_row(
+    prepared_row: PreparedRow, max_total_tokens: int
+) -> ExcludedRow:
+    return ExcludedRow(
+        row_number=prepared_row.row_number,
+        record_id=prepared_row.record.record_id,
+        reason=(
+            f"token_limit_after_oom: 합산 {len(prepared_row.example.input_ids)} 토큰 "
+            f"> 상한 {max_total_tokens}"
+        ),
+    )
+
+
+def _select_training_rows(
+    settings: SftRunSettings,
+    tokenizer: ChatTokenizer,
+    source_rows: Sequence[SourceRow],
+    file_sha256: str,
+) -> tuple[list[PreparedRow], DatasetRowSummary]:
+    prepared_rows, excluded_rows = split_source_rows(source_rows, tokenizer, settings)
+    over_limit_rows = [
+        prepared_row
+        for prepared_row in prepared_rows
+        if len(prepared_row.example.input_ids) > settings.max_total_tokens
+    ]
+    over_limit_included = _decide_over_limit_included(
+        settings, file_sha256, len(over_limit_rows)
+    )
+    if not over_limit_included:
+        prepared_rows = [
+            prepared_row
+            for prepared_row in prepared_rows
+            if len(prepared_row.example.input_ids) <= settings.max_total_tokens
+        ]
+        excluded_rows = sorted(
+            [
+                *excluded_rows,
+                *[
+                    _build_token_limit_excluded_row(row, settings.max_total_tokens)
+                    for row in over_limit_rows
+                ],
+            ],
+            key=lambda excluded_row: excluded_row["row_number"],
+        )
+    return prepared_rows, DatasetRowSummary(
+        total_samples=len(source_rows),
+        valid_samples=len(prepared_rows),
+        excluded_rows=excluded_rows,
+        over_limit_rows=[_build_over_limit_row(row) for row in over_limit_rows],
+        over_limit_included=over_limit_included,
+    )
+
+
 def prepare_training_data(
     settings: SftRunSettings, tokenizer: ChatTokenizer
 ) -> PreparedData:
     file_sha256 = compute_file_sha256(settings.dataset_path)
     source_rows = read_jsonl_rows(settings.dataset_path, settings.field_mapping)
-    prepared_rows, excluded_rows = split_source_rows(source_rows, tokenizer, settings)
+    prepared_rows, row_summary = _select_training_rows(
+        settings, tokenizer, source_rows, file_sha256
+    )
     if not prepared_rows:
         raise ValueError(
             f"{settings.dataset_path} 에 유효한 학습 행이 없다. "
@@ -321,17 +398,14 @@ def prepare_training_data(
         dataset_manifest=build_dataset_manifest(
             settings,
             file_sha256,
-            DatasetRowSummary(
-                total_samples=len(source_rows),
-                valid_samples=len(prepared_rows),
-                excluded_rows=excluded_rows,
-            ),
+            row_summary,
             datetime.now(UTC),
             compute_training_examples_sha256(ordered_rows),
         ),
         template_alignment=template_alignment,
         end_of_turn_id=resolve_end_of_turn_id(tokenizer, settings.end_of_turn_token),
         longest_example_length=longest_example_length,
+        training_max_length=max(settings.max_total_tokens, longest_example_length),
     )
 
 
@@ -390,9 +464,13 @@ def build_initial_run_manifest(
         training_method=TRAINING_METHOD,
         quantization={},
         requested_config=build_actual_config(
-            settings, build_indexed_profile_choice(0, None)
+            settings,
+            build_indexed_profile_choice(0, None),
+            prepared.training_max_length,
         ),
-        actual_config=build_actual_config(settings, choice),
+        actual_config=build_actual_config(
+            settings, choice, prepared.training_max_length
+        ),
         environment=cast(JsonObject, environment),
         training_steps=None,
         peak_vram_gib=None,
@@ -451,7 +529,11 @@ def _append_profile_attempt(
         build_attempt_log_path(settings),
         AttemptRecord(
             run_id=run_context.run_paths.run_dir.name,
-            search_key=build_search_key(settings, run_context.prepared.file_sha256),
+            search_key=build_search_key(
+                settings,
+                run_context.prepared.file_sha256,
+                run_context.prepared.dataset_manifest["over_limit_included"],
+            ),
             profile_index=choice.profile_index,
             profile=build_profile_record(choice.profile),
             label=choice.label,
@@ -477,10 +559,15 @@ def _build_outcome_changes(outcome: TrainingOutcome | None) -> dict[str, JsonVal
 
 
 def load_attempt_session(
-    settings: SftRunSettings, profile: TrainProfile, tokenizer: PreTrainedTokenizerBase
+    settings: SftRunSettings,
+    profile: TrainProfile,
+    tokenizer: PreTrainedTokenizerBase,
+    training_max_length: int,
 ) -> TrainingSession | AttemptFailure:
     try:
-        loaded_session = load_training_session(settings, profile, tokenizer)
+        loaded_session = load_training_session(
+            settings, profile, tokenizer, training_max_length
+        )
     except RuntimeError as error:
         if not is_out_of_memory_error(error):
             raise
@@ -541,6 +628,7 @@ def _train_first_steps(
             ordered_rows=run_context.prepared.ordered_rows,
             collator=collator,
             callbacks=callbacks,
+            training_max_length=run_context.prepared.training_max_length,
         ),
         settings,
         run_context.choice.profile,
@@ -582,7 +670,6 @@ def _record_batch_check(
     prepared: PreparedData,
     profile: TrainProfile,
     captured_batch: CapturedBatch | None,
-    max_total_tokens: int,
 ) -> None:
     if captured_batch is None:
         record_pipeline_check(
@@ -597,7 +684,7 @@ def _record_batch_check(
         [prepared_row.example for prepared_row in prepared.ordered_rows],
         captured_batch,
         prepared.end_of_turn_id,
-        max_total_tokens,
+        prepared.training_max_length,
     )
     batch_rows = len(captured_batch["input_ids"])
     record_pipeline_check(
@@ -642,12 +729,12 @@ def _record_checkpoint_check(
 
 
 def _finish_failed_attempt(
-    run_paths: RunPaths,
-    choice: ProfileChoice,
+    run_context: TrainingRunContext,
     failure: AttemptFailure,
     peak_vram: PeakVramReading,
     outcome: TrainingOutcome | None,
 ) -> ProfileSearchResult:
+    run_paths = run_context.run_paths
     update_run_manifest(
         run_paths.run_manifest_path,
         {
@@ -669,13 +756,17 @@ def _finish_failed_attempt(
         },
     )
     message = (
-        f"[{choice.label}] {failure.outcome} ({failure.failure_stage}) "
+        f"[{run_context.choice.label}] {failure.outcome} ({failure.failure_stage}) "
         f"{failure.error_summary} "
         f"/ peak reserved {peak_vram['peak_reserved_gib']} GiB ({peak_vram['basis']})"
     )
     # print(message)
     return ProfileSearchResult(
-        status=failure.outcome, run_paths=run_paths, session=None, message=message
+        status=failure.outcome,
+        run_paths=run_paths,
+        session=None,
+        message=message,
+        prepared=run_context.prepared,
     )
 
 
@@ -710,7 +801,6 @@ def _finish_passed_attempt(
         run_context.prepared,
         choice.profile,
         first_steps.captured_batch,
-        settings.max_total_tokens,
     )
     _record_checkpoint_check(run_paths, "checkpoint_saved", outcome["global_step"])
     message = (
@@ -727,14 +817,15 @@ def _execute_profile_attempt(run_context: TrainingRunContext) -> ProfileSearchRe
     run_paths = run_context.run_paths
     reset_peak_vram_stats()
     loaded_session = load_attempt_session(
-        run_context.settings, choice.profile, run_context.tokenizer
+        run_context.settings,
+        choice.profile,
+        run_context.tokenizer,
+        run_context.prepared.training_max_length,
     )
     if isinstance(loaded_session, AttemptFailure):
         peak_vram = read_peak_vram(ATTEMPT_PEAK_VRAM_BASIS)
         _append_profile_attempt(run_context, loaded_session, peak_vram, False)
-        return _finish_failed_attempt(
-            run_paths, choice, loaded_session, peak_vram, None
-        )
+        return _finish_failed_attempt(run_context, loaded_session, peak_vram, None)
     record_loaded_model(run_paths, loaded_session)
     first_steps = _train_first_steps(run_context, loaded_session)
     peak_vram = read_peak_vram(ATTEMPT_PEAK_VRAM_BASIS)
@@ -752,11 +843,15 @@ def _execute_profile_attempt(run_context: TrainingRunContext) -> ProfileSearchRe
         _append_profile_attempt(
             run_context, failure, peak_vram, outcome["first_step_passed"]
         )
-        return _finish_failed_attempt(run_paths, choice, failure, peak_vram, outcome)
+        return _finish_failed_attempt(run_context, failure, peak_vram, outcome)
     _append_profile_attempt(run_context, None, peak_vram, True)
     message = _finish_passed_attempt(run_context, first_steps, peak_vram)
     return ProfileSearchResult(
-        status="passed", run_paths=run_paths, session=loaded_session, message=message
+        status="passed",
+        run_paths=run_paths,
+        session=loaded_session,
+        message=message,
+        prepared=run_context.prepared,
     )
 
 
@@ -794,14 +889,49 @@ def has_enough_free_vram(free_vram: FreeVramReport) -> bool:
     return free_vram_gib / total_vram_gib >= MIN_FREE_VRAM_RATIO_FOR_NEXT_PROFILE
 
 
+def _has_included_over_limit_rows(prepared: PreparedData) -> bool:
+    dataset_manifest = prepared.dataset_manifest
+    return dataset_manifest["over_limit_included"] and bool(
+        dataset_manifest["over_limit_rows"]
+    )
+
+
 def run_profile_search(
     settings: SftRunSettings,
     tokenizer: PreTrainedTokenizerBase,
     prepared: PreparedData,
     environment: SessionReport,
 ) -> ProfileSearchResult:
+    search_result = _search_profiles(settings, tokenizer, prepared, environment)
+    if search_result.status != "exhausted" or not _has_included_over_limit_rows(
+        prepared
+    ):
+        return search_result
+    excluded_prepared = prepare_training_data(settings, tokenizer)
+    retried_result = _search_profiles(
+        settings, tokenizer, excluded_prepared, environment
+    )
+    over_limit_row_count = len(prepared.dataset_manifest["over_limit_rows"])
+    return dataclasses.replace(
+        retried_result,
+        message=(
+            f"상한 초과 {over_limit_row_count}행을 포함한 탐색이 모든 프로필에서 "
+            "OOM 이라 그 행을 빼고 0번 프로필부터 다시 탐색했다.\n"
+            f"{retried_result.message}"
+        ),
+    )
+
+
+def _search_profiles(
+    settings: SftRunSettings,
+    tokenizer: PreTrainedTokenizerBase,
+    prepared: PreparedData,
+    environment: SessionReport,
+) -> ProfileSearchResult:
     attempt_log_path = build_attempt_log_path(settings)
-    search_key = build_search_key(settings, prepared.file_sha256)
+    search_key = build_search_key(
+        settings, prepared.file_sha256, prepared.dataset_manifest["over_limit_included"]
+    )
     while (
         choice := choose_next_profile(
             settings, read_attempt_records(attempt_log_path), search_key
@@ -832,6 +962,7 @@ def run_profile_search(
             "OOM 하향 프로필을 모두 시도했다. "
             "oom_attempts.json 과 각 run_manifest 를 확인한다."
         ),
+        prepared=prepared,
     )
 
 
@@ -888,6 +1019,7 @@ def _continue_training(
             ordered_rows=run_context.prepared.ordered_rows,
             collator=build_recording_collator(run_context.tokenizer),
             callbacks=[TrainingProgressCallback(run_paths.run_manifest_path)],
+            training_max_length=run_context.prepared.training_max_length,
         ),
         run_context.settings,
         run_context.choice.profile,
@@ -966,7 +1098,10 @@ def _load_matching_resume_session(
 ) -> TrainingSession:
     if session is None:
         session = load_training_session(
-            run_context.settings, run_context.choice.profile, run_context.tokenizer
+            run_context.settings,
+            run_context.choice.profile,
+            run_context.tokenizer,
+            run_context.prepared.training_max_length,
         )
     recorded_identity = WeightIdentity(
         recorded_manifest["weight_repo_id"], recorded_manifest["weight_revision"]
@@ -999,7 +1134,7 @@ def resume_run(
         run_paths.run_dir,
         prepared.dataset_manifest,
         prepared.selected_row_numbers,
-        build_actual_config(settings, choice),
+        build_actual_config(settings, choice, prepared.training_max_length),
     )
     reset_peak_vram_stats()
     peak_basis = (

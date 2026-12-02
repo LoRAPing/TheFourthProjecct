@@ -33,6 +33,12 @@ class ExcludedRow(TypedDict):
     reason: str
 
 
+class OverLimitRow(TypedDict):
+    row_number: int
+    record_id: str | None
+    token_count: int
+
+
 class DatasetManifest(TypedDict):
     dataset_name: str
     dataset_source: str
@@ -48,6 +54,8 @@ class DatasetManifest(TypedDict):
     excluded_rows: list[ExcludedRow]
     required_fields: list[str]
     max_total_tokens: int
+    over_limit_rows: list[OverLimitRow]
+    over_limit_included: bool
     created_at: str
 
 
@@ -107,6 +115,8 @@ class DatasetRowSummary:
     total_samples: int
     valid_samples: int
     excluded_rows: list[ExcludedRow]
+    over_limit_rows: list[OverLimitRow]
+    over_limit_included: bool
 
 
 def format_utc_timestamp(moment: datetime) -> str:
@@ -165,6 +175,8 @@ def build_dataset_manifest(
         excluded_rows=excluded_rows,
         required_fields=list(REQUIRED_FIELDS),
         max_total_tokens=settings.max_total_tokens,
+        over_limit_rows=row_summary.over_limit_rows,
+        over_limit_included=row_summary.over_limit_included,
         created_at=format_utc_timestamp(created_at),
     )
 

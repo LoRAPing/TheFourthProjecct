@@ -140,6 +140,7 @@ class SftTrainerParts:
     ordered_rows: Sequence[PreparedRow]
     collator: RecordingSeq2SeqCollator
     callbacks: Sequence[TrainerCallback]
+    training_max_length: int
 
 
 @dataclass(frozen=True)
@@ -176,6 +177,7 @@ def build_sft_config(
     settings: SftRunSettings,
     profile: TrainProfile,
     checkpoint_dir: str | Path,
+    training_max_length: int,
     trainer_options: SftTrainerOptions = SMOKE_TRAINER_OPTIONS,
 ) -> SFTConfig:
     return SFTConfig(
@@ -199,7 +201,7 @@ def build_sft_config(
         include_num_input_tokens_seen=(
             "non_padding" if trainer_options.count_non_padding_tokens else "no"
         ),
-        max_length=settings.max_total_tokens,
+        max_length=training_max_length,
         packing=False,
         padding_free=False,
         dataset_kwargs={"skip_prepare_dataset": True},
@@ -231,7 +233,13 @@ def build_sft_trainer(
 ) -> SFTTrainer:
     return SFTTrainer(
         model=trainer_parts.model,
-        args=build_sft_config(settings, profile, checkpoint_dir, trainer_options),
+        args=build_sft_config(
+            settings,
+            profile,
+            checkpoint_dir,
+            trainer_parts.training_max_length,
+            trainer_options,
+        ),
         data_collator=trainer_parts.collator,
         train_dataset=build_training_dataset(trainer_parts.ordered_rows),
         processing_class=trainer_parts.tokenizer,

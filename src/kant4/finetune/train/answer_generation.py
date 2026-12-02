@@ -139,7 +139,7 @@ def load_adapter_for_inference(
 ) -> InferenceModel:
     from unsloth import FastLanguageModel
 
-    base_model = load_quantized_base_model(settings)
+    base_model = load_quantized_base_model(settings, settings.max_total_tokens)
     adapter_model = PeftModel.from_pretrained(
         base_model.model, str(adapter_dir), is_trainable=False
     )

@@ -30,14 +30,19 @@ from kant4.finetune.train.manifests import (
 from kant4.finetune.train.model_setup import TrainingSession, WeightIdentity
 from kant4.finetune.train.oom_search import (
     AttemptOutcome,
+    AttemptRecord,
+    append_attempt_record,
+    build_search_key,
     read_attempt_records,
 )
 from kant4.finetune.train.session_check import FreeVramReport, SessionReport
 from kant4.finetune.train.settings import (
+    OOM_FALLBACK_PROFILES,
     SftRunSettings,
     TrainProfile,
     build_actual_config,
     build_indexed_profile_choice,
+    build_profile_record,
 )
 from kant4.finetune.train.sft_training import (
     REQUIRED_CHECKPOINT_FILES,
@@ -80,6 +85,7 @@ class SearchInputs:
 @dataclass
 class FakeTrainingCalls:
     loads: list[TrainProfile] = field(default_factory=list[TrainProfile])
+    load_max_lengths: list[int] = field(default_factory=list[int])
     trainer_outcomes: list[TrainingOutcome] = field(
         default_factory=list[TrainingOutcome]
     )
@@ -239,8 +245,10 @@ def fake_training(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         calls.loads.append(profile)
+        calls.load_max_lengths.append(training_max_length)
         return build_stub_session(tiny_lora_model_factory())
 
     def pop_trainer_outcome(
@@ -293,14 +301,12 @@ def test_split_source_rows_keeps_valid_rows_and_reports_reasons(
         source_rows, fake_tokenizer, smoke_settings
     )
 
-    assert len(prepared_rows) == 9
-    assert [row["row_number"] for row in excluded_rows] == [5, 6, 7]
+    assert len(prepared_rows) == 10
+    assert [row["row_number"] for row in excluded_rows] == [5, 6]
     assert [row["reason"].split(":")[0] for row in excluded_rows] == [
         "parse_error",
         "missing_fields",
-        "token_limit",
     ]
-    assert excluded_rows[2]["record_id"] == "too-long"
 
 
 def test_prepare_training_data_orders_rows_and_builds_dataset_manifest(
@@ -314,17 +320,79 @@ def test_prepare_training_data_orders_rows_and_builds_dataset_manifest(
         manifest["excluded_samples"],
     ) == (
         12,
-        9,
-        3,
+        10,
+        2,
     )
     assert manifest["file_sha256"] == compute_file_sha256(smoke_dataset_path)
-    assert prepared.selected_row_numbers[0] == 3
-    assert sorted(prepared.selected_row_numbers) == [1, 2, 3, 8, 9, 10, 11, 12, 13]
+    assert prepared.selected_row_numbers[0] == 7
+    assert sorted(prepared.selected_row_numbers) == [1, 2, 3, 7, 8, 9, 10, 11, 12, 13]
     assert prepared.template_alignment["passed"] is True
     assert prepared.longest_example_length == len(
         prepared.ordered_rows[0].example.input_ids
     )
     assert prepared.end_of_turn_id == 2
+
+
+def test_prepare_training_data_includes_over_limit_rows_and_extends_max_length(
+    smoke_settings: SftRunSettings, prepared: PreparedData
+) -> None:
+    manifest = prepared.dataset_manifest
+
+    assert manifest["over_limit_included"] is True
+    assert manifest["over_limit_rows"] == [
+        {
+            "row_number": 7,
+            "record_id": "too-long",
+            "token_count": prepared.longest_example_length,
+        }
+    ]
+    assert prepared.longest_example_length > smoke_settings.max_total_tokens
+    assert prepared.training_max_length == prepared.longest_example_length
+
+
+def test_prepare_training_data_excludes_over_limit_rows_after_included_search_oom(
+    smoke_settings: SftRunSettings,
+    prepared: PreparedData,
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
+    write_oom_attempts(smoke_settings, prepared.file_sha256, True)
+
+    excluded_prepared = prepare_training_data(smoke_settings, fake_tokenizer)
+
+    manifest = excluded_prepared.dataset_manifest
+    assert manifest["over_limit_included"] is False
+    assert manifest["over_limit_rows"] == prepared.dataset_manifest["over_limit_rows"]
+    assert (
+        manifest["total_samples"],
+        manifest["valid_samples"],
+        manifest["excluded_samples"],
+    ) == (12, 9, 3)
+    assert [row["row_number"] for row in manifest["excluded_rows"]] == [5, 6, 7]
+    assert manifest["excluded_rows"][2]["reason"] == (
+        f"token_limit_after_oom: 합산 {prepared.longest_example_length} 토큰 "
+        f"> 상한 {smoke_settings.max_total_tokens}"
+    )
+    assert 7 not in excluded_prepared.selected_row_numbers
+    assert excluded_prepared.training_max_length == smoke_settings.max_total_tokens
+
+
+def test_prepare_training_data_keeps_over_limit_rows_after_only_last_profile_oom(
+    smoke_settings: SftRunSettings,
+    prepared: PreparedData,
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
+    last_index = len(OOM_FALLBACK_PROFILES) - 1
+    write_oom_attempts(
+        smoke_settings,
+        prepared.file_sha256,
+        True,
+        range(last_index, last_index + 1),
+    )
+
+    kept_prepared = prepare_training_data(smoke_settings, fake_tokenizer)
+
+    assert kept_prepared.dataset_manifest["over_limit_included"] is True
+    assert kept_prepared.selected_row_numbers == prepared.selected_row_numbers
 
 
 def test_prepare_training_data_rejects_file_without_valid_rows(
@@ -428,6 +496,32 @@ def test_start_run_writes_both_manifests_and_refuses_existing_run_dir(
         start_run(smoke_settings, prepared, choice, session_report_stub)
 
 
+def write_oom_attempts(
+    settings: SftRunSettings,
+    file_sha256: str,
+    over_limit_included: bool,
+    profile_indexes: range = range(len(OOM_FALLBACK_PROFILES)),
+) -> None:
+    for profile_index in profile_indexes:
+        append_attempt_record(
+            build_attempt_log_path(settings),
+            AttemptRecord(
+                run_id=f"run-{profile_index}",
+                search_key=build_search_key(settings, file_sha256, over_limit_included),
+                profile_index=profile_index,
+                profile=build_profile_record(OOM_FALLBACK_PROFILES[profile_index]),
+                label=f"fallback-{profile_index}",
+                reason=None,
+                outcome="oom",
+                failure_stage="training",
+                peak_vram_gib=None,
+                peak_vram_basis=None,
+                first_step_passed=False,
+                recorded_at="2026-12-02T03:00:00+00:00",
+            ),
+        )
+
+
 def build_fixed_run_id(*arguments: object) -> str:
     return "fixed-run"
 
@@ -476,7 +570,12 @@ def test_rebuild_profile_choice_reads_profile_from_actual_config(
 ) -> None:
     choice = build_indexed_profile_choice(4, "rank 하향")
 
-    assert rebuild_profile_choice(build_actual_config(smoke_settings, choice)) == choice
+    assert (
+        rebuild_profile_choice(
+            build_actual_config(smoke_settings, choice, smoke_settings.max_total_tokens)
+        )
+        == choice
+    )
 
 
 def test_run_profile_search_steps_down_after_training_oom(
@@ -527,6 +626,63 @@ def test_run_profile_search_steps_down_after_training_oom(
     )
 
 
+def test_run_profile_search_retries_without_over_limit_rows_after_all_profiles_oom(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_training: FakeTrainingCalls,
+    search_inputs: SearchInputs,
+) -> None:
+    run_numbers = iter(range(100))
+
+    def build_numbered_run_id(*arguments: object) -> str:
+        return f"run-{next(run_numbers)}"
+
+    monkeypatch.setattr(smoke_pipeline, "build_run_id", build_numbered_run_id)
+    profile_count = len(OOM_FALLBACK_PROFILES)
+    fake_training.trainer_outcomes = [
+        *[build_outcome("oom", 0, "OutOfMemoryError: x")] * profile_count,
+        build_outcome("passed", 2),
+    ]
+
+    result = run_search(search_inputs)
+
+    attempts = read_attempt_records(build_attempt_log_path(search_inputs.settings))
+    assert [
+        (attempt["search_key"]["over_limit_included"], attempt["profile_index"])
+        for attempt in attempts
+    ] == [*[(True, index) for index in range(profile_count)], (False, 0)]
+    assert result.status == "passed"
+    assert result.prepared.dataset_manifest["over_limit_included"] is False
+    assert 7 not in result.prepared.selected_row_numbers
+    assert "상한 초과 1행" in result.message
+    assert fake_training.load_max_lengths == [
+        *[search_inputs.prepared.training_max_length] * profile_count,
+        search_inputs.settings.max_total_tokens,
+    ]
+
+
+def test_run_profile_search_reports_exhausted_without_over_limit_rows(
+    fake_training: FakeTrainingCalls,
+    search_inputs: SearchInputs,
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
+    roomy_settings = dataclasses.replace(search_inputs.settings, max_total_tokens=2048)
+    roomy_inputs = dataclasses.replace(
+        search_inputs,
+        settings=roomy_settings,
+        prepared=prepare_training_data(roomy_settings, fake_tokenizer),
+    )
+    fake_training.trainer_outcomes = [
+        build_outcome("oom", 0, "OutOfMemoryError: x")
+    ] * len(OOM_FALLBACK_PROFILES)
+
+    result = run_search(roomy_inputs)
+
+    assert roomy_inputs.prepared.dataset_manifest["over_limit_rows"] == []
+    assert (result.status, result.run_paths) == ("exhausted", None)
+    assert result.prepared is roomy_inputs.prepared
+    assert len(fake_training.loads) == len(OOM_FALLBACK_PROFILES)
+
+
 def test_run_profile_search_records_model_load_oom(
     monkeypatch: pytest.MonkeyPatch,
     fake_training: FakeTrainingCalls,
@@ -542,6 +698,7 @@ def test_run_profile_search_records_model_load_oom(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         load_result = load_results.pop(0)
         if isinstance(load_result, RuntimeError):
@@ -700,6 +857,7 @@ def test_smoke_flow_trains_stops_resumes_and_blocks_changed_selection_on_cpu(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         return build_stub_session(tiny_lora_model_factory())
 
@@ -713,6 +871,10 @@ def test_smoke_flow_trains_stops_resumes_and_blocks_changed_selection_on_cpu(
     assert search_result.status == "passed", search_result.message
     assert search_result.run_paths is not None
     stopped_manifest = read_run_manifest(search_result.run_paths.run_manifest_path)
+    assert stopped_manifest["actual_config"]["training_max_length"] == (
+        prepared_data.longest_example_length
+    )
+    assert prepared_data.longest_example_length > smoke_settings.max_total_tokens
     resume_result = resume_run(
         smoke_settings,
         tiny_chat_tokenizer,
@@ -870,6 +1032,7 @@ def test_resume_run_blocks_mismatched_base_weights_before_training(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         session = build_stub_session(tiny_lora_model_factory())
         session.weight_identity = WeightIdentity("Qwen/Qwen3-14B", "b" * 40)
@@ -901,6 +1064,7 @@ def test_resume_run_allows_unverified_base_weights_and_records_them(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         session = build_stub_session(tiny_lora_model_factory())
         session.weight_identity = WeightIdentity("Qwen/Qwen3-14B", None)

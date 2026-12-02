@@ -95,7 +95,7 @@ def test_build_actual_config_records_profile_and_fixed_settings(
     sft_settings: SftRunSettings,
 ) -> None:
     actual_config = build_actual_config(
-        sft_settings, build_indexed_profile_choice(1, "OOM")
+        sft_settings, build_indexed_profile_choice(1, "OOM"), 4500
     )
 
     assert actual_config["micro_batch_size"] == 4
@@ -103,7 +103,8 @@ def test_build_actual_config_records_profile_and_fixed_settings(
     assert actual_config["target_effective_batch_size"] == 16
     assert actual_config["lora_rank"] == actual_config["lora_alpha"] == 64
     assert actual_config["lora_target_modules"] == list(DEFAULT_LORA_TARGET_MODULES)
-    assert actual_config["max_total_tokens"] == 2048
+    assert actual_config["max_total_tokens"] == 4096
+    assert actual_config["training_max_length"] == 4500
     assert actual_config["learning_rate"] == 1e-4
     assert actual_config["lora_dropout"] == 0.0
     assert actual_config["quantization"] == "nf4"
@@ -142,7 +143,9 @@ def test_build_actual_config_uses_resolved_tokenizer_source() -> None:
         dataset_path="x.jsonl", dataset_type="raw_test", model_revision="c" * 40
     )
 
-    actual_config = build_actual_config(settings, build_indexed_profile_choice(0, None))
+    actual_config = build_actual_config(
+        settings, build_indexed_profile_choice(0, None), settings.max_total_tokens
+    )
 
     assert (actual_config["tokenizer_id"], actual_config["tokenizer_revision"]) == (
         "unsloth/Qwen3-14B",

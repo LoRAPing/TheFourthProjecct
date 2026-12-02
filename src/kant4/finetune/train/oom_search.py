@@ -27,6 +27,7 @@ class SearchKey(TypedDict):
     model_revision: str | None
     max_total_tokens: int
     file_sha256: str
+    over_limit_included: bool
 
 
 class AttemptRecord(TypedDict):
@@ -44,12 +45,15 @@ class AttemptRecord(TypedDict):
     recorded_at: str
 
 
-def build_search_key(settings: SftRunSettings, file_sha256: str) -> SearchKey:
+def build_search_key(
+    settings: SftRunSettings, file_sha256: str, over_limit_included: bool
+) -> SearchKey:
     return SearchKey(
         model_id=settings.model_id,
         model_revision=settings.model_revision,
         max_total_tokens=settings.max_total_tokens,
         file_sha256=file_sha256,
+        over_limit_included=over_limit_included,
     )
 
 
@@ -106,12 +110,9 @@ def _keep_latest_attempt_per_profile(
     return list(latest_by_profile.values())
 
 
-def choose_next_profile(
-    settings: SftRunSettings, attempts: Sequence[AttemptRecord], search_key: SearchKey
+def choose_next_search_profile(
+    attempts: Sequence[AttemptRecord], search_key: SearchKey
 ) -> ProfileChoice | None:
-    configured_choice = choose_configured_profile(settings)
-    if configured_choice is not None:
-        return configured_choice
     latest_attempts = _keep_latest_attempt_per_profile(
         [attempt for attempt in attempts if attempt["search_key"] == search_key]
     )
@@ -120,19 +121,43 @@ def choose_next_profile(
     ]
     if passed_attempts:
         return _rebuild_profile_choice(passed_attempts[-1])
-    oom_indexes = [
+    oom_indexes = {
         attempt["profile_index"]
         for attempt in latest_attempts
         if attempt["outcome"] == "oom" and attempt["profile_index"] is not None
+    }
+    remaining_profile_indexes = [
+        profile_index
+        for profile_index in range(len(OOM_FALLBACK_PROFILES))
+        if profile_index not in oom_indexes
     ]
+    if not remaining_profile_indexes:
+        return None
     if not oom_indexes:
         return build_indexed_profile_choice(0, "최초 시도")
-    next_index = max(oom_indexes) + 1
-    if next_index >= len(OOM_FALLBACK_PROFILES):
-        return None
+    highest_oom_index = max(oom_indexes)
+    smaller_profile_indexes = [
+        profile_index
+        for profile_index in remaining_profile_indexes
+        if profile_index > highest_oom_index
+    ]
+    if smaller_profile_indexes:
+        return build_indexed_profile_choice(
+            smaller_profile_indexes[0], f"{highest_oom_index}번 프로필 OOM 이후 하향"
+        )
     return build_indexed_profile_choice(
-        next_index, f"{max(oom_indexes)}번 프로필 OOM 이후 하향"
+        remaining_profile_indexes[0],
+        f"{highest_oom_index}번 프로필 OOM 이후 남은 프로필 탐색",
     )
+
+
+def choose_next_profile(
+    settings: SftRunSettings, attempts: Sequence[AttemptRecord], search_key: SearchKey
+) -> ProfileChoice | None:
+    configured_choice = choose_configured_profile(settings)
+    if configured_choice is not None:
+        return configured_choice
+    return choose_next_search_profile(attempts, search_key)
 
 
 def is_out_of_memory_error(error: BaseException) -> bool:
