@@ -1,7 +1,7 @@
 import math
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, TypedDict
@@ -45,6 +45,7 @@ REQUIRED_CHECKPOINT_FILES = (
 )
 LOGGING_STEPS = 1
 ERROR_SUMMARY_MAX_CHARACTERS = 500
+LOGGED_TRAINING_METRICS = ("loss", "grad_norm")
 
 
 class RecordingSeq2SeqCollator:
@@ -185,6 +186,7 @@ def build_sft_config(
         learning_rate=settings.learning_rate,
         max_steps=settings.total_steps,
         logging_steps=LOGGING_STEPS,
+        logging_nan_inf_filter=False,
         save_strategy="steps" if trainer_options.save_checkpoints else "no",
         save_steps=settings.save_steps,
         bf16=settings.bf16,
@@ -251,51 +253,113 @@ def find_last_finite_loss(log_history: Sequence[Mapping[str, object]]) -> float 
     return None
 
 
-def _decide_training_outcome(
-    error_summary: str | None, first_step_passed: bool
-) -> AttemptOutcome:
-    if error_summary is not None:
-        return "oom"
-    return "passed" if first_step_passed else "failed"
+def _is_non_finite_number(metric_value: object) -> bool:
+    return isinstance(metric_value, int | float) and not math.isfinite(metric_value)
+
+
+def find_non_finite_metric_steps(
+    log_history: Sequence[Mapping[str, object]],
+) -> list[int | None]:
+    return [
+        logged_step if isinstance(logged_step := log_entry.get("step"), int) else None
+        for log_entry in log_history
+        if any(
+            _is_non_finite_number(log_entry.get(metric_name))
+            for metric_name in LOGGED_TRAINING_METRICS
+        )
+    ]
+
+
+def _describe_training_shortfall(
+    state: TrainerState, expected_global_step: int
+) -> str | None:
+    non_finite_steps = find_non_finite_metric_steps(state.log_history)
+    if non_finite_steps:
+        return (
+            "non_finite_metric: loss 또는 grad_norm 이 NaN/Inf 인 "
+            f"step {non_finite_steps}"
+        )
+    if find_last_finite_loss(state.log_history) is None:
+        return "no_finite_loss: 기록된 유한 loss 가 없다"
+    if state.global_step < expected_global_step:
+        return (
+            f"step_shortfall: global_step {state.global_step} "
+            f"< 기대 {expected_global_step}"
+        )
+    return None
 
 
 def run_trainer(
-    trainer: ResumableTrainer, resume_checkpoint: str | None
+    build_trainer: Callable[[], ResumableTrainer],
+    resume_checkpoint: str | None,
+    expected_global_step: int,
 ) -> TrainingOutcome:
     started_at = time.perf_counter()
-    error_summary: str | None = None
+    trainer: ResumableTrainer | None = None
+    oom_summary: str | None = None
     try:
+        trainer = build_trainer()
         trainer.train(resume_from_checkpoint=resume_checkpoint)
     except RuntimeError as error:
         if not is_out_of_memory_error(error):
-            error.add_note(f"학습 중단 위치: global_step={trainer.state.global_step}")
+            if trainer is not None:
+                error.add_note(
+                    f"학습 중단 위치: global_step={trainer.state.global_step}"
+                )
             raise
-        error_summary = summarize_exception(error)
-    final_loss = find_last_finite_loss(trainer.state.log_history)
-    first_step_passed = trainer.state.global_step >= 1 and final_loss is not None
+        oom_summary = summarize_exception(error)
+    state = TrainerState() if trainer is None else trainer.state
+    shortfall = _describe_training_shortfall(state, expected_global_step)
+    final_loss = find_last_finite_loss(state.log_history)
+    outcome: AttemptOutcome = "passed"
+    if oom_summary is not None:
+        outcome = "oom"
+    elif shortfall is not None:
+        outcome = "failed"
     return TrainingOutcome(
-        outcome=_decide_training_outcome(error_summary, first_step_passed),
-        global_step=trainer.state.global_step,
+        outcome=outcome,
+        global_step=state.global_step,
         final_loss=final_loss,
-        first_step_passed=first_step_passed,
+        first_step_passed=state.global_step >= 1 and final_loss is not None,
         training_time_seconds=round(time.perf_counter() - started_at, 3),
-        error_summary=error_summary,
+        error_summary=oom_summary or shortfall,
     )
 
 
-def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
+@dataclass(frozen=True)
+class CheckpointSelection:
+    checkpoint_path: str | None
+    skipped_incomplete_checkpoints: list[str]
+
+
+def _list_checkpoints_newest_first(checkpoint_dir: str | Path) -> list[str]:
     checkpoint_root = Path(checkpoint_dir)
     if not checkpoint_root.is_dir():
-        return None
+        return []
     checkpoints_by_step = {
         int(name_match.group(1)): checkpoint_path
         for checkpoint_path in checkpoint_root.iterdir()
         if checkpoint_path.is_dir()
         and (name_match := CHECKPOINT_NAME_PATTERN.fullmatch(checkpoint_path.name))
     }
-    if not checkpoints_by_step:
-        return None
-    return str(checkpoints_by_step[max(checkpoints_by_step)])
+    return [
+        str(checkpoints_by_step[step])
+        for step in sorted(checkpoints_by_step, reverse=True)
+    ]
+
+
+def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
+    checkpoints = _list_checkpoints_newest_first(checkpoint_dir)
+    return checkpoints[0] if checkpoints else None
+
+
+def find_latest_complete_checkpoint(checkpoint_dir: str | Path) -> CheckpointSelection:
+    skipped_checkpoints: list[str] = []
+    for checkpoint_path in _list_checkpoints_newest_first(checkpoint_dir):
+        if not find_missing_checkpoint_files(checkpoint_path):
+            return CheckpointSelection(checkpoint_path, skipped_checkpoints)
+        skipped_checkpoints.append(checkpoint_path)
+    return CheckpointSelection(None, skipped_checkpoints)
 
 
 def find_missing_checkpoint_files(checkpoint_path: str | Path) -> list[str]:

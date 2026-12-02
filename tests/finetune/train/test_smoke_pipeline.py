@@ -7,13 +7,23 @@ from types import SimpleNamespace
 
 import pytest
 from peft import PeftModel
-from transformers import PreTrainedTokenizerBase, PreTrainedTokenizerFast, Trainer
+from transformers import (
+    PreTrainedTokenizerBase,
+    PreTrainedTokenizerFast,
+    Trainer,
+    TrainerState,
+)
 from trl.trainer.sft_trainer import SFTTrainer
 
-from kant4.finetune.train import smoke_pipeline
-from kant4.finetune.train.jsonl_source import compute_file_sha256, read_jsonl_rows
+from kant4.finetune.train import sft_training, smoke_pipeline
+from kant4.finetune.train.jsonl_source import (
+    JsonValue,
+    compute_file_sha256,
+    read_jsonl_rows,
+)
 from kant4.finetune.train.manifests import (
     ResumeMismatchError,
+    RunManifest,
     read_dataset_manifest,
     read_run_manifest,
 )
@@ -29,7 +39,10 @@ from kant4.finetune.train.settings import (
     build_actual_config,
     build_indexed_profile_choice,
 )
-from kant4.finetune.train.sft_training import TrainingOutcome
+from kant4.finetune.train.sft_training import (
+    REQUIRED_CHECKPOINT_FILES,
+    TrainingOutcome,
+)
 from kant4.finetune.train.smoke_pipeline import (
     PreparedData,
     ProfileSearchResult,
@@ -38,6 +51,7 @@ from kant4.finetune.train.smoke_pipeline import (
     build_data_checks,
     build_initial_run_manifest,
     build_run_paths,
+    compute_first_segment_target_step,
     convert_passed_to_check_status,
     has_enough_free_vram,
     prepare_training_data,
@@ -50,6 +64,7 @@ from kant4.finetune.train.smoke_pipeline import (
     start_run,
     verify_resume_rejection,
 )
+from tests.finetune.train.conftest import SMOKE_CONTEXT_REPEATS, build_smoke_record
 from tests.finetune.train.fakes import FakeQwenTokenizer
 from tests.finetune.train.stack_builders import QUANTIZATION_STUB, TRAINABLE_STUB
 
@@ -68,7 +83,16 @@ class FakeTrainingCalls:
     trainer_outcomes: list[TrainingOutcome] = field(
         default_factory=list[TrainingOutcome]
     )
+    resume_checkpoints: list[str | None] = field(default_factory=list[str | None])
     releases: int = 0
+
+
+@dataclass
+class StateOnlyTrainer:
+    state: TrainerState
+
+    def train(self, resume_from_checkpoint: str | None = None) -> None:
+        return None
 
 
 def build_stub_session(model: PeftModel) -> TrainingSession:
@@ -108,6 +132,81 @@ def build_unused_trainer(*arguments: object) -> SimpleNamespace:
     return SimpleNamespace()
 
 
+def write_checkpoint(
+    run_paths: smoke_pipeline.RunPaths,
+    step: int,
+    filenames: tuple[str, ...] = REQUIRED_CHECKPOINT_FILES,
+) -> Path:
+    checkpoint_path = run_paths.checkpoint_dir / f"checkpoint-{step}"
+    checkpoint_path.mkdir(parents=True)
+    for filename in filenames:
+        (checkpoint_path / filename).write_text("x", encoding="utf-8")
+    return checkpoint_path
+
+
+def run_passed_search_with_checkpoint(
+    fake_training: FakeTrainingCalls, search_inputs: SearchInputs
+) -> smoke_pipeline.RunPaths:
+    fake_training.trainer_outcomes = [build_outcome("passed", 2)]
+    search_result = run_search(search_inputs)
+    assert search_result.run_paths is not None
+    write_checkpoint(search_result.run_paths, 2)
+    return search_result.run_paths
+
+
+def resume_from_run_dir(
+    search_inputs: SearchInputs, run_paths: smoke_pipeline.RunPaths
+) -> smoke_pipeline.ResumeResult:
+    return resume_run(
+        dataclasses.replace(
+            search_inputs.settings, resume_run_dir=str(run_paths.run_dir)
+        ),
+        search_inputs.tokenizer,
+        search_inputs.prepared,
+        search_inputs.environment,
+        None,
+    )
+
+
+def write_alt_answer_dataset(tmp_path: Path) -> Path:
+    records = [
+        {
+            **build_smoke_record(f"q{index}", repeat),
+            "alt_answer": "전기 대비 99.9% 증가했다.",
+        }
+        for index, repeat in enumerate(SMOKE_CONTEXT_REPEATS, start=1)
+    ]
+    dataset_path = tmp_path / "with_alt_answer.jsonl"
+    dataset_path.write_text(
+        "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
+        encoding="utf-8",
+    )
+    return dataset_path
+
+
+def rebuild_search_inputs(
+    search_inputs: SearchInputs, settings: SftRunSettings
+) -> SearchInputs:
+    return dataclasses.replace(
+        search_inputs,
+        settings=settings,
+        prepared=prepare_training_data(settings, search_inputs.tokenizer),
+    )
+
+
+def summarize_batch_check(
+    run_manifest: RunManifest,
+) -> tuple[int, JsonValue, JsonValue]:
+    batch_detail = run_manifest["pipeline_checks"]["trainer_batch_preserved"]["detail"]
+    assert isinstance(batch_detail, dict)
+    assert isinstance(batch_detail["rows"], list)
+    return (
+        len(batch_detail["rows"]),
+        batch_detail["micro_batch_size"],
+        batch_detail["failed_row_positions"],
+    )
+
+
 @pytest.fixture
 def prepared(
     smoke_settings: SftRunSettings, fake_tokenizer: FakeQwenTokenizer
@@ -144,7 +243,10 @@ def fake_training(
         calls.loads.append(profile)
         return build_stub_session(tiny_lora_model_factory())
 
-    def pop_trainer_outcome(trainer: object, checkpoint: str | None) -> TrainingOutcome:
+    def pop_trainer_outcome(
+        build_trainer: object, checkpoint: str | None, expected_global_step: int
+    ) -> TrainingOutcome:
+        calls.resume_checkpoints.append(checkpoint)
         return calls.trainer_outcomes.pop(0)
 
     def release_with_ample_vram() -> FreeVramReport:
@@ -499,7 +601,9 @@ def test_run_profile_attempt_marks_manifest_failed_on_unexpected_error(
     fake_training: FakeTrainingCalls,
     search_inputs: SearchInputs,
 ) -> None:
-    def raise_unexpected_error(trainer: object, checkpoint: str | None) -> None:
+    def raise_unexpected_error(
+        build_trainer: object, checkpoint: str | None, expected_global_step: int
+    ) -> None:
         raise ValueError("unexpected")
 
     monkeypatch.setattr(smoke_pipeline, "run_trainer", raise_unexpected_error)
@@ -538,6 +642,53 @@ def test_resume_run_requires_passed_search_or_resume_dir(
         )
 
 
+def assert_stopped_at_checkpoint_two_with_passed_checks(
+    stopped_manifest: RunManifest,
+) -> None:
+    stopped_checkpoint_path = stopped_manifest["checkpoint_path"]
+    assert (stopped_manifest["status"], stopped_manifest["training_steps"]) == (
+        "interrupted",
+        2,
+    )
+    assert stopped_checkpoint_path is not None
+    assert stopped_checkpoint_path.endswith("checkpoint-2")
+    for check_name in (
+        "first_optimizer_step",
+        "trainer_batch_preserved",
+        "checkpoint_saved",
+    ):
+        assert stopped_manifest["pipeline_checks"][check_name]["status"] == "passed", (
+            check_name
+        )
+    assert summarize_batch_check(stopped_manifest) == (8, 8, [])
+
+
+def assert_reordered_resume_blocked_without_manifest_change(
+    smoke_settings: SftRunSettings,
+    tiny_chat_tokenizer: PreTrainedTokenizerFast,
+    session_report_stub: SessionReport,
+    completed_run_dir: Path,
+) -> None:
+    completed_manifest_path = build_run_paths(completed_run_dir).run_manifest_path
+    reordered_settings = dataclasses.replace(
+        smoke_settings,
+        data_seed=smoke_settings.data_seed + 1,
+        resume_run_dir=str(completed_run_dir),
+    )
+    manifest_text_before = completed_manifest_path.read_text(encoding="utf-8")
+    with pytest.raises(ResumeMismatchError, match="selected_row_numbers"):
+        resume_run(
+            reordered_settings,
+            tiny_chat_tokenizer,
+            prepare_training_data(reordered_settings, tiny_chat_tokenizer),
+            session_report_stub,
+            None,
+        )
+    manifest_text_after = completed_manifest_path.read_text(encoding="utf-8")
+    assert manifest_text_after == manifest_text_before
+    assert json.loads(manifest_text_after)["training_steps"] == 3
+
+
 def test_smoke_flow_trains_stops_resumes_and_blocks_changed_selection_on_cpu(
     monkeypatch: pytest.MonkeyPatch,
     smoke_settings: SftRunSettings,
@@ -571,21 +722,7 @@ def test_smoke_flow_trains_stops_resumes_and_blocks_changed_selection_on_cpu(
     )
     rejection_check = verify_resume_rejection(prepared_data, resume_result.run_paths)
 
-    stopped_checkpoint_path = stopped_manifest["checkpoint_path"]
-    assert (stopped_manifest["status"], stopped_manifest["training_steps"]) == (
-        "interrupted",
-        2,
-    )
-    assert stopped_checkpoint_path is not None
-    assert stopped_checkpoint_path.endswith("checkpoint-2")
-    for check_name in (
-        "first_optimizer_step",
-        "trainer_batch_preserved",
-        "checkpoint_saved",
-    ):
-        assert stopped_manifest["pipeline_checks"][check_name]["status"] == "passed", (
-            check_name
-        )
+    assert_stopped_at_checkpoint_two_with_passed_checks(stopped_manifest)
     assert (resume_result.global_step, resume_result.reached_total_steps) == (3, True)
     completed_manifest = read_run_manifest(resume_result.run_paths.run_manifest_path)
     assert completed_manifest["status"] == "completed"
@@ -595,24 +732,223 @@ def test_smoke_flow_trains_stops_resumes_and_blocks_changed_selection_on_cpu(
     )
     assert rejection_check["passed"] is True
 
-    reordered_settings = dataclasses.replace(
+    assert_reordered_resume_blocked_without_manifest_change(
         smoke_settings,
-        data_seed=smoke_settings.data_seed + 1,
-        resume_run_dir=str(resume_result.run_paths.run_dir),
+        tiny_chat_tokenizer,
+        session_report_stub,
+        resume_result.run_paths.run_dir,
     )
-    manifest_text_before = resume_result.run_paths.run_manifest_path.read_text(
-        encoding="utf-8"
+
+
+@pytest.mark.parametrize(
+    ("stop_step", "total_steps", "expected_step"),
+    [(2, 3, 2), (None, 3, 3), (5, 3, 3)],
+)
+def test_compute_first_segment_target_step_uses_stop_step_within_total(
+    smoke_settings: SftRunSettings,
+    stop_step: int | None,
+    total_steps: int,
+    expected_step: int,
+) -> None:
+    settings = dataclasses.replace(
+        smoke_settings,
+        stop_after_checkpoint_step=stop_step,
+        total_steps=total_steps,
     )
-    with pytest.raises(ResumeMismatchError, match="selected_row_numbers"):
-        resume_run(
-            reordered_settings,
-            tiny_chat_tokenizer,
-            prepare_training_data(reordered_settings, tiny_chat_tokenizer),
-            session_report_stub,
-            None,
-        )
-    manifest_text_after = resume_result.run_paths.run_manifest_path.read_text(
-        encoding="utf-8"
+
+    assert compute_first_segment_target_step(settings) == expected_step
+
+
+def test_run_profile_search_steps_down_after_trainer_build_oom(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_training: FakeTrainingCalls,
+    search_inputs: SearchInputs,
+) -> None:
+    build_results: list[RuntimeError | StateOnlyTrainer] = [
+        RuntimeError("CUDA out of memory while building trainer"),
+        StateOnlyTrainer(
+            TrainerState(global_step=2, log_history=[{"loss": 1.4, "step": 2}])
+        ),
+    ]
+
+    def build_or_raise(*arguments: object) -> StateOnlyTrainer:
+        build_result = build_results.pop(0)
+        if isinstance(build_result, RuntimeError):
+            raise build_result
+        return build_result
+
+    monkeypatch.setattr(smoke_pipeline, "build_sft_trainer", build_or_raise)
+    monkeypatch.setattr(smoke_pipeline, "run_trainer", sft_training.run_trainer)
+
+    result = run_search(search_inputs)
+
+    attempts = read_attempt_records(build_attempt_log_path(search_inputs.settings))
+    assert [(attempt["label"], attempt["outcome"]) for attempt in attempts] == [
+        ("initial", "oom"),
+        ("fallback-1", "passed"),
+    ]
+    assert result.status == "passed"
+
+
+def test_run_profile_search_fails_when_first_segment_misses_stop_step(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_training: FakeTrainingCalls,
+    search_inputs: SearchInputs,
+) -> None:
+    short_trainer = StateOnlyTrainer(
+        TrainerState(global_step=1, log_history=[{"loss": 1.4, "step": 1}])
     )
-    assert manifest_text_after == manifest_text_before
-    assert json.loads(manifest_text_after)["training_steps"] == 3
+
+    def build_short_trainer(*arguments: object) -> StateOnlyTrainer:
+        return short_trainer
+
+    monkeypatch.setattr(smoke_pipeline, "build_sft_trainer", build_short_trainer)
+    monkeypatch.setattr(smoke_pipeline, "run_trainer", sft_training.run_trainer)
+
+    result = run_search(search_inputs)
+
+    assert result.status == "failed"
+    assert result.run_paths is not None
+    run_manifest = read_run_manifest(result.run_paths.run_manifest_path)
+    assert (run_manifest["status"], run_manifest["failure_stage"]) == (
+        "failed",
+        "training",
+    )
+    assert "step_shortfall" in result.message
+
+
+def test_resume_run_rejects_changed_field_mapping_with_same_selection(
+    tmp_path: Path,
+    fake_training: FakeTrainingCalls,
+    search_inputs: SearchInputs,
+) -> None:
+    original_settings = dataclasses.replace(
+        search_inputs.settings, dataset_path=str(write_alt_answer_dataset(tmp_path))
+    )
+    original_inputs = rebuild_search_inputs(search_inputs, original_settings)
+    run_paths = run_passed_search_with_checkpoint(fake_training, original_inputs)
+    remapped_settings = dataclasses.replace(
+        original_settings,
+        field_mapping={
+            "alt_answer": "reference_answer",
+            "reference_answer": "unused_answer",
+        },
+    )
+    remapped_inputs = rebuild_search_inputs(search_inputs, remapped_settings)
+    manifest_text_before = run_paths.run_manifest_path.read_text(encoding="utf-8")
+
+    with pytest.raises(ResumeMismatchError) as raised:
+        resume_from_run_dir(remapped_inputs, run_paths)
+
+    assert (
+        remapped_inputs.prepared.selected_row_numbers
+        == original_inputs.prepared.selected_row_numbers
+    )
+    assert (
+        remapped_inputs.prepared.ordered_rows[0].record.reference_answer
+        != original_inputs.prepared.ordered_rows[0].record.reference_answer
+    )
+    assert "field_mapping" in str(raised.value)
+    assert "training_examples_sha256" in str(raised.value)
+    assert "selected_row_numbers" not in str(raised.value)
+    assert fake_training.resume_checkpoints == [None]
+    assert run_paths.run_manifest_path.read_text(encoding="utf-8") == (
+        manifest_text_before
+    )
+
+
+def test_resume_run_blocks_mismatched_base_weights_before_training(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_training: FakeTrainingCalls,
+    search_inputs: SearchInputs,
+    tiny_lora_model_factory: Callable[[], PeftModel],
+) -> None:
+    run_paths = run_passed_search_with_checkpoint(fake_training, search_inputs)
+    released_models: list[TrainingSession] = []
+
+    def load_other_revision(
+        settings: SftRunSettings,
+        profile: TrainProfile,
+        tokenizer: PreTrainedTokenizerBase,
+    ) -> TrainingSession:
+        session = build_stub_session(tiny_lora_model_factory())
+        session.weight_identity = WeightIdentity("Qwen/Qwen3-14B", "b" * 40)
+        released_models.append(session)
+        return session
+
+    monkeypatch.setattr(smoke_pipeline, "load_training_session", load_other_revision)
+    manifest_text_before = run_paths.run_manifest_path.read_text(encoding="utf-8")
+
+    with pytest.raises(ResumeMismatchError, match="기반 가중치"):
+        resume_from_run_dir(search_inputs, run_paths)
+
+    assert fake_training.resume_checkpoints == [None]
+    assert released_models[0].model is None
+    assert run_paths.run_manifest_path.read_text(encoding="utf-8") == (
+        manifest_text_before
+    )
+
+
+def test_resume_run_allows_unverified_base_weights_and_records_them(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_training: FakeTrainingCalls,
+    search_inputs: SearchInputs,
+    tiny_lora_model_factory: Callable[[], PeftModel],
+) -> None:
+    run_paths = run_passed_search_with_checkpoint(fake_training, search_inputs)
+
+    def load_without_revision(
+        settings: SftRunSettings,
+        profile: TrainProfile,
+        tokenizer: PreTrainedTokenizerBase,
+    ) -> TrainingSession:
+        session = build_stub_session(tiny_lora_model_factory())
+        session.weight_identity = WeightIdentity("Qwen/Qwen3-14B", None)
+        return session
+
+    monkeypatch.setattr(smoke_pipeline, "load_training_session", load_without_revision)
+    fake_training.trainer_outcomes = [build_outcome("passed", 3)]
+
+    resume_result = resume_from_run_dir(search_inputs, run_paths)
+
+    resume_detail = read_run_manifest(run_paths.run_manifest_path)["pipeline_checks"][
+        "resume_global_step"
+    ]["detail"]
+    assert resume_result.reached_total_steps is True
+    assert isinstance(resume_detail, dict)
+    assert resume_detail["base_weights_match"] == "unverified"
+
+
+def test_resume_run_uses_newest_complete_checkpoint_and_records_skipped(
+    fake_training: FakeTrainingCalls, search_inputs: SearchInputs
+) -> None:
+    run_paths = run_passed_search_with_checkpoint(fake_training, search_inputs)
+    incomplete_checkpoint = write_checkpoint(
+        run_paths, 3, REQUIRED_CHECKPOINT_FILES[:2]
+    )
+    fake_training.trainer_outcomes = [build_outcome("passed", 3)]
+
+    resume_from_run_dir(search_inputs, run_paths)
+
+    resume_detail = read_run_manifest(run_paths.run_manifest_path)["pipeline_checks"][
+        "resume_global_step"
+    ]["detail"]
+    complete_checkpoint = str(run_paths.checkpoint_dir / "checkpoint-2")
+    assert fake_training.resume_checkpoints[-1] == complete_checkpoint
+    assert isinstance(resume_detail, dict)
+    assert resume_detail["resumed_from"] == complete_checkpoint
+    assert resume_detail["skipped_incomplete_checkpoints"] == [
+        str(incomplete_checkpoint)
+    ]
+
+
+def test_resume_run_reports_when_no_checkpoint_is_complete(
+    fake_training: FakeTrainingCalls, search_inputs: SearchInputs
+) -> None:
+    fake_training.trainer_outcomes = [build_outcome("passed", 2)]
+    search_result = run_search(search_inputs)
+    assert search_result.run_paths is not None
+    write_checkpoint(search_result.run_paths, 2, REQUIRED_CHECKPOINT_FILES[:1])
+
+    with pytest.raises(FileNotFoundError, match="checkpoint-2"):
+        resume_from_run_dir(search_inputs, search_result.run_paths)

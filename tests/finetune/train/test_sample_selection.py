@@ -1,6 +1,10 @@
 from kant4.finetune.train.chat_tokenization import TrainingExample
 from kant4.finetune.train.jsonl_source import QaRecord
-from kant4.finetune.train.sample_selection import PreparedRow, order_training_rows
+from kant4.finetune.train.sample_selection import (
+    PreparedRow,
+    compute_training_examples_sha256,
+    order_training_rows,
+)
 
 
 def build_prepared_row(row_number: int, token_count: int) -> PreparedRow:
@@ -46,3 +50,26 @@ def test_order_training_rows_puts_longest_first_and_keeps_it_when_truncating() -
 
 def test_order_training_rows_accepts_empty_input() -> None:
     assert order_training_rows([], data_seed=3407, max_train_samples=None) == []
+
+
+def test_compute_training_examples_sha256_changes_with_tokens_labels_and_order() -> (
+    None
+):
+    rows = build_rows()
+    relabeled_row = PreparedRow(
+        row_number=rows[0].row_number,
+        record=rows[0].record,
+        example=TrainingExample(
+            input_ids=rows[0].example.input_ids,
+            attention_mask=rows[0].example.attention_mask,
+            labels=[-100, *rows[0].example.labels[1:]],
+            prompt_length=1,
+        ),
+    )
+
+    base_hash = compute_training_examples_sha256(rows)
+
+    assert base_hash == compute_training_examples_sha256(build_rows())
+    assert len(base_hash) == 64
+    assert compute_training_examples_sha256([relabeled_row, *rows[1:]]) != base_hash
+    assert compute_training_examples_sha256(list(reversed(rows))) != base_hash

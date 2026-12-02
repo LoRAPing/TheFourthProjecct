@@ -96,23 +96,33 @@ def _rebuild_profile_choice(record: AttemptRecord) -> ProfileChoice:
     )
 
 
+def _keep_latest_attempt_per_profile(
+    attempts: Sequence[AttemptRecord],
+) -> list[AttemptRecord]:
+    latest_by_profile: dict[int | None, AttemptRecord] = {}
+    for attempt in attempts:
+        latest_by_profile.pop(attempt["profile_index"], None)
+        latest_by_profile[attempt["profile_index"]] = attempt
+    return list(latest_by_profile.values())
+
+
 def choose_next_profile(
     settings: SftRunSettings, attempts: Sequence[AttemptRecord], search_key: SearchKey
 ) -> ProfileChoice | None:
     configured_choice = choose_configured_profile(settings)
     if configured_choice is not None:
         return configured_choice
-    matching_attempts = [
-        attempt for attempt in attempts if attempt["search_key"] == search_key
-    ]
+    latest_attempts = _keep_latest_attempt_per_profile(
+        [attempt for attempt in attempts if attempt["search_key"] == search_key]
+    )
     passed_attempts = [
-        attempt for attempt in matching_attempts if attempt["outcome"] == "passed"
+        attempt for attempt in latest_attempts if attempt["outcome"] == "passed"
     ]
     if passed_attempts:
         return _rebuild_profile_choice(passed_attempts[-1])
     oom_indexes = [
         attempt["profile_index"]
-        for attempt in matching_attempts
+        for attempt in latest_attempts
         if attempt["outcome"] == "oom" and attempt["profile_index"] is not None
     ]
     if not oom_indexes:

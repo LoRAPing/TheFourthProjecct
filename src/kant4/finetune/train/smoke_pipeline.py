@@ -2,13 +2,18 @@ import dataclasses
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Literal, cast
 
 from transformers import PreTrainedTokenizerBase, TrainerCallback
 from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
 
-from .batch_verification import CapturedBatch, compare_example_with_batch
+from .batch_verification import (
+    BatchComparison,
+    CapturedBatch,
+    compare_examples_with_batch,
+)
 from .chat_tokenization import (
     ChatTokenizer,
     ExcludedReason,
@@ -34,6 +39,7 @@ from .manifests import (
     DatasetRowSummary,
     ExcludedRow,
     PipelineCheck,
+    ResumeMismatchError,
     ResumeRejectionCheck,
     RunManifest,
     build_dataset_manifest,
@@ -50,6 +56,7 @@ from .model_setup import (
     judge_base_weights_restore,
     load_training_session,
     release_gpu_memory,
+    release_training_session,
     require_session_model,
 )
 from .oom_search import (
@@ -61,7 +68,11 @@ from .oom_search import (
     is_out_of_memory_error,
     read_attempt_records,
 )
-from .sample_selection import PreparedRow, order_training_rows
+from .sample_selection import (
+    PreparedRow,
+    compute_training_examples_sha256,
+    order_training_rows,
+)
 from .session_check import (
     FreeVramReport,
     PeakVramReading,
@@ -88,6 +99,7 @@ from .sft_training import (
     build_recording_collator,
     build_sft_trainer,
     find_latest_checkpoint,
+    find_latest_complete_checkpoint,
     find_missing_checkpoint_files,
     run_trainer,
     summarize_exception,
@@ -315,6 +327,7 @@ def prepare_training_data(
                 excluded_rows=excluded_rows,
             ),
             datetime.now(UTC),
+            compute_training_examples_sha256(ordered_rows),
         ),
         template_alignment=template_alignment,
         end_of_turn_id=resolve_end_of_turn_id(tokenizer, settings.end_of_turn_token),
@@ -501,6 +514,12 @@ def record_loaded_model(run_paths: RunPaths, session: TrainingSession) -> None:
     )
 
 
+def compute_first_segment_target_step(settings: SftRunSettings) -> int:
+    if settings.stop_after_checkpoint_step is None:
+        return settings.total_steps
+    return min(settings.stop_after_checkpoint_step, settings.total_steps)
+
+
 def _train_first_steps(
     run_context: TrainingRunContext, session: TrainingSession
 ) -> FirstStepsResult:
@@ -514,7 +533,8 @@ def _train_first_steps(
         callbacks.append(
             StopAfterCheckpointCallback(settings.stop_after_checkpoint_step)
         )
-    trainer = build_sft_trainer(
+    build_trainer = partial(
+        build_sft_trainer,
         SftTrainerParts(
             model=require_session_model(session),
             tokenizer=run_context.tokenizer,
@@ -527,8 +547,34 @@ def _train_first_steps(
         run_paths.checkpoint_dir,
     )
     update_run_manifest(run_paths.run_manifest_path, {"status": "running"})
-    outcome = run_trainer(trainer, None)
+    outcome = run_trainer(
+        build_trainer, None, compute_first_segment_target_step(settings)
+    )
     return FirstStepsResult(outcome=outcome, captured_batch=collator.captured_batch)
+
+
+def _build_batch_rows_detail(
+    prepared: PreparedData, comparisons: Sequence[BatchComparison]
+) -> dict[str, JsonValue]:
+    return {
+        "failed_row_positions": [
+            comparison["row_position"]
+            for comparison in comparisons
+            if not comparison["passed"]
+        ],
+        "rows": cast(
+            JsonValue,
+            [
+                {
+                    **comparison,
+                    "row_number": prepared.ordered_rows[
+                        comparison["row_position"]
+                    ].row_number,
+                }
+                for comparison in comparisons
+            ],
+        ),
+    }
 
 
 def _record_batch_check(
@@ -547,10 +593,9 @@ def _record_batch_check(
             "collator 가 바뀌었는지 확인한다.",
         )
         return
-    comparison = compare_example_with_batch(
-        prepared.ordered_rows[0].example,
+    comparisons = compare_examples_with_batch(
+        [prepared_row.example for prepared_row in prepared.ordered_rows],
         captured_batch,
-        0,
         prepared.end_of_turn_id,
         max_total_tokens,
     )
@@ -559,17 +604,14 @@ def _record_batch_check(
         run_paths.run_manifest_path,
         "trainer_batch_preserved",
         convert_passed_to_check_status(
-            comparison["passed"] and batch_rows == profile.micro_batch_size
+            all(comparison["passed"] for comparison in comparisons)
+            and len(comparisons) == batch_rows == profile.micro_batch_size
         ),
-        cast(
-            JsonValue,
-            {
-                **comparison,
-                "row_number": prepared.ordered_rows[0].row_number,
-                "batch_rows": batch_rows,
-                "micro_batch_size": profile.micro_batch_size,
-            },
-        ),
+        {
+            "batch_rows": batch_rows,
+            "micro_batch_size": profile.micro_batch_size,
+            **_build_batch_rows_detail(prepared, comparisons),
+        },
     )
 
 
@@ -700,7 +742,11 @@ def _execute_profile_attempt(run_context: TrainingRunContext) -> ProfileSearchRe
     if outcome["outcome"] != "passed":
         failure = AttemptFailure(
             outcome="oom" if outcome["outcome"] == "oom" else "failed",
-            failure_stage="training" if outcome["outcome"] == "oom" else "first_step",
+            failure_stage=(
+                "training"
+                if outcome["outcome"] == "oom" or outcome["first_step_passed"]
+                else "first_step"
+            ),
             error_summary=outcome["error_summary"],
         )
         _append_profile_attempt(
@@ -806,16 +852,14 @@ def _resolve_resume_target(
     return search_result.run_paths, search_result.session
 
 
-def _find_resumable_checkpoint(run_paths: RunPaths) -> str:
-    latest_checkpoint = find_latest_checkpoint(run_paths.checkpoint_dir)
-    if latest_checkpoint is None:
-        raise FileNotFoundError(f"{run_paths.checkpoint_dir} 에 체크포인트가 없다.")
-    missing_files = find_missing_checkpoint_files(latest_checkpoint)
-    if missing_files:
+def _find_resumable_checkpoint(run_paths: RunPaths) -> tuple[str, list[str]]:
+    selection = find_latest_complete_checkpoint(run_paths.checkpoint_dir)
+    if selection.checkpoint_path is None:
         raise FileNotFoundError(
-            f"{latest_checkpoint} 에 재개용 파일이 없다: {missing_files}"
+            f"{run_paths.checkpoint_dir} 에 재개용 파일이 모두 있는 체크포인트가 없다. "
+            f"파일이 빠진 체크포인트: {selection.skipped_incomplete_checkpoints}"
         )
-    return latest_checkpoint
+    return selection.checkpoint_path, selection.skipped_incomplete_checkpoints
 
 
 def rebuild_profile_choice(actual_config: ActualConfig) -> ProfileChoice:
@@ -836,7 +880,8 @@ def _continue_training(
     run_context: TrainingRunContext, session: TrainingSession, checkpoint_path: str
 ) -> TrainingOutcome:
     run_paths = run_context.run_paths
-    trainer = build_sft_trainer(
+    build_trainer = partial(
+        build_sft_trainer,
         SftTrainerParts(
             model=require_session_model(session),
             tokenizer=run_context.tokenizer,
@@ -852,7 +897,9 @@ def _continue_training(
         run_paths.run_manifest_path, {"status": "running", "failure_stage": None}
     )
     try:
-        return run_trainer(trainer, checkpoint_path)
+        return run_trainer(
+            build_trainer, checkpoint_path, run_context.settings.total_steps
+        )
     except Exception:
         update_run_manifest(
             run_paths.run_manifest_path, {"status": "failed", "failure_stage": "resume"}
@@ -912,6 +959,31 @@ def _finish_resume(
     return reached_total_steps
 
 
+def _load_matching_resume_session(
+    run_context: TrainingRunContext,
+    recorded_manifest: RunManifest,
+    session: TrainingSession | None,
+) -> TrainingSession:
+    if session is None:
+        session = load_training_session(
+            run_context.settings, run_context.choice.profile, run_context.tokenizer
+        )
+    recorded_identity = WeightIdentity(
+        recorded_manifest["weight_repo_id"], recorded_manifest["weight_revision"]
+    )
+    if (
+        judge_base_weights_restore(recorded_identity, session.weight_identity)
+        == "mismatch"
+    ):
+        release_training_session(session)
+        raise ResumeMismatchError(
+            f"재개를 중단한다. {run_context.run_paths.run_dir} 의 기반 가중치 "
+            f"{recorded_identity} 와 지금 불러온 가중치 {session.weight_identity} "
+            "가 다르다. settings.model_id·model_revision 을 기록과 맞춘다."
+        )
+    return session
+
+
 def resume_run(
     settings: SftRunSettings,
     tokenizer: PreTrainedTokenizerBase,
@@ -920,12 +992,12 @@ def resume_run(
     search_result: ProfileSearchResult | None,
 ) -> ResumeResult:
     run_paths, session = _resolve_resume_target(settings, search_result)
-    checkpoint_path = _find_resumable_checkpoint(run_paths)
+    checkpoint_path, skipped_checkpoints = _find_resumable_checkpoint(run_paths)
     recorded_manifest = read_run_manifest(run_paths.run_manifest_path)
     choice = rebuild_profile_choice(recorded_manifest["actual_config"])
     validate_resume_inputs(
         run_paths.run_dir,
-        prepared.file_sha256,
+        prepared.dataset_manifest,
         prepared.selected_row_numbers,
         build_actual_config(settings, choice),
     )
@@ -935,8 +1007,6 @@ def resume_run(
         if session is None
         else RESUME_PEAK_VRAM_BASIS_REUSED_MODEL
     )
-    if session is None:
-        session = load_training_session(settings, choice.profile, tokenizer)
     run_context = TrainingRunContext(
         settings=settings,
         tokenizer=tokenizer,
@@ -944,9 +1014,11 @@ def resume_run(
         choice=choice,
         run_paths=run_paths,
     )
+    session = _load_matching_resume_session(run_context, recorded_manifest, session)
     outcome = _continue_training(run_context, session, checkpoint_path)
     resume_detail: dict[str, JsonValue] = {
         "resumed_from": checkpoint_path,
+        "skipped_incomplete_checkpoints": cast(JsonValue, skipped_checkpoints),
         "peak_vram": cast(JsonValue, read_peak_vram(peak_basis)),
         "session_checked_at": environment["checked_at"],
         "gpu_name": environment["gpu_name"],
@@ -968,7 +1040,7 @@ def verify_resume_rejection(
     recorded_manifest = read_run_manifest(run_paths.run_manifest_path)
     rejection_check = check_resume_rejects_changed_selection(
         run_paths.run_dir,
-        prepared.file_sha256,
+        prepared.dataset_manifest,
         prepared.selected_row_numbers,
         recorded_manifest["actual_config"],
     )

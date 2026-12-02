@@ -65,6 +65,7 @@ select = [
 "src/kant4/finetune/train/hub_publishing.py" = ["S105"]
 "src/kant4/finetune/train/sample_selection.py" = ["S311"]
 "src/kant4/finetune/train/session_check.py" = ["S603"]
+"src/kant4/finetune/train/optimizer_comparison.py" = ["BLE001"]
 "src/kant4/finetune/train/qlora_sft.ipynb" = ["F401", "S105", "S603", "S607"]
 "tests/finetune/**" = ["S105", "S106", "PLR2004"]
 

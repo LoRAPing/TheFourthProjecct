@@ -18,6 +18,13 @@ DATASET_SOURCE = "davidkim205/FinDartBench"
 CheckStatus = Literal["passed", "failed", "not_run", "unverified"]
 RunStatus = Literal["pending", "running", "completed", "failed", "interrupted"]
 RestoreStatus = Literal["passed", "unverified", "mismatch", "not_run"]
+RESUME_DATASET_KEYS = (
+    "file_sha256",
+    "training_examples_sha256",
+    "dataset_type",
+    "dataset_version",
+    "field_mapping",
+)
 
 
 class ExcludedRow(TypedDict):
@@ -33,6 +40,8 @@ class DatasetManifest(TypedDict):
     dataset_type: str
     source_path: str
     file_sha256: str
+    field_mapping: dict[str, str]
+    training_examples_sha256: str
     total_samples: int
     valid_samples: int
     excluded_samples: int
@@ -131,6 +140,7 @@ def build_dataset_manifest(
     file_sha256: str,
     row_summary: DatasetRowSummary,
     created_at: datetime,
+    training_examples_sha256: str,
 ) -> DatasetManifest:
     total_samples = row_summary.total_samples
     valid_samples = row_summary.valid_samples
@@ -147,6 +157,8 @@ def build_dataset_manifest(
         dataset_type=settings.dataset_type,
         source_path=settings.dataset_path,
         file_sha256=file_sha256,
+        field_mapping=dict(settings.field_mapping),
+        training_examples_sha256=training_examples_sha256,
         total_samples=total_samples,
         valid_samples=valid_samples,
         excluded_samples=len(excluded_rows),
@@ -221,19 +233,30 @@ def _describe_config_differences(
     ]
 
 
+def _describe_dataset_differences(
+    recorded: Mapping[str, object], current: Mapping[str, object]
+) -> list[str]:
+    return [
+        f"{dataset_key}: 기록 {recorded.get(dataset_key)!r} / "
+        f"현재 {current.get(dataset_key)!r}"
+        for dataset_key in RESUME_DATASET_KEYS
+        if recorded.get(dataset_key) != current.get(dataset_key)
+    ]
+
+
 def validate_resume_inputs(
     run_dir: str | Path,
-    file_sha256: str,
+    current_dataset_manifest: DatasetManifest,
     selected_row_numbers: Sequence[int],
     actual_config: ActualConfig,
 ) -> None:
-    dataset_manifest = read_dataset_manifest(Path(run_dir) / DATASET_MANIFEST_FILENAME)
+    recorded_dataset_manifest = read_dataset_manifest(
+        Path(run_dir) / DATASET_MANIFEST_FILENAME
+    )
     run_manifest = read_run_manifest(Path(run_dir) / RUN_MANIFEST_FILENAME)
-    differences: list[str] = []
-    if dataset_manifest["file_sha256"] != file_sha256:
-        differences.append(
-            f"file_sha256: 기록 {dataset_manifest['file_sha256']} / 현재 {file_sha256}"
-        )
+    differences = _describe_dataset_differences(
+        recorded_dataset_manifest, current_dataset_manifest
+    )
     selection_difference = _describe_selection_difference(
         run_manifest["selected_row_numbers"], list(selected_row_numbers)
     )
@@ -251,13 +274,13 @@ def validate_resume_inputs(
 
 def _is_resume_blocked(
     run_dir: str | Path,
-    file_sha256: str,
+    current_dataset_manifest: DatasetManifest,
     selected_row_numbers: Sequence[int],
     actual_config: ActualConfig,
 ) -> bool:
     try:
         validate_resume_inputs(
-            run_dir, file_sha256, selected_row_numbers, actual_config
+            run_dir, current_dataset_manifest, selected_row_numbers, actual_config
         )
     except ResumeMismatchError:
         return True
@@ -273,16 +296,22 @@ def _hash_manifest_files(run_dir: str | Path) -> list[str]:
 
 def check_resume_rejects_changed_selection(
     run_dir: str | Path,
-    file_sha256: str,
+    current_dataset_manifest: DatasetManifest,
     selected_row_numbers: Sequence[int],
     actual_config: ActualConfig,
 ) -> ResumeRejectionCheck:
     hashes_before = _hash_manifest_files(run_dir)
     reordered_blocked = _is_resume_blocked(
-        run_dir, file_sha256, list(reversed(selected_row_numbers)), actual_config
+        run_dir,
+        current_dataset_manifest,
+        list(reversed(selected_row_numbers)),
+        actual_config,
     )
     reduced_blocked = _is_resume_blocked(
-        run_dir, file_sha256, list(selected_row_numbers)[:-1], actual_config
+        run_dir,
+        current_dataset_manifest,
+        list(selected_row_numbers)[:-1],
+        actual_config,
     )
     manifests_unchanged = hashes_before == _hash_manifest_files(run_dir)
     return ResumeRejectionCheck(

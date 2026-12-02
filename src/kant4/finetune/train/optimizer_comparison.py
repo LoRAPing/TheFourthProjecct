@@ -1,6 +1,8 @@
 import dataclasses
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TypedDict, cast
 
@@ -15,10 +17,11 @@ from .experiment_tracking import (
     WandbRunTarget,
     build_wandb_record,
     finish_wandb_run,
-    read_wandb_api_key,
+    read_wandb_api_key_or_none,
     record_wandb_failure,
     start_wandb_run,
 )
+from .hub_publishing import redact_secret
 from .jsonl_source import JsonValue
 from .manifests import (
     CheckStatus,
@@ -56,6 +59,7 @@ from .sft_training import (
     build_recording_collator,
     build_sft_trainer,
     run_trainer,
+    summarize_exception,
 )
 from .smoke_pipeline import (
     UNEXPECTED_FAILURE_STAGE,
@@ -87,6 +91,8 @@ NO_PROFILE_MESSAGE = (
     "비교할 프로필이 없다. 8번 셀(프로필 탐색)을 통과시키거나 "
     "설정 셀의 profile_index 또는 CUSTOM_PROFILE_VALUES 를 채운다."
 )
+
+logger = logging.getLogger(__name__)
 
 
 class MeasurementBasis(TypedDict):
@@ -128,6 +134,7 @@ class OptimizerComparison(TypedDict):
     report_to: ReportTarget
     measurement_basis: MeasurementBasis
     experiments: list[OptimizerExperimentResult]
+    failed_optimizers: list[str]
 
 
 class ComparisonTableRow(TypedDict):
@@ -228,6 +235,7 @@ def _build_empty_comparison(context: ComparisonContext) -> OptimizerComparison:
             tokens_per_second=TOKENS_PER_SECOND_BASIS,
         ),
         experiments=[],
+        failed_optimizers=[],
     )
 
 
@@ -312,7 +320,8 @@ def _run_experiment_trainer(
     trainer_options: SftTrainerOptions,
 ) -> tuple[TrainingOutcome, StepMetricsCallback]:
     metrics_callback = StepMetricsCallback()
-    trainer = build_sft_trainer(
+    build_trainer = partial(
+        build_sft_trainer,
         SftTrainerParts(
             model=require_session_model(session),
             tokenizer=context.tokenizer,
@@ -326,13 +335,16 @@ def _run_experiment_trainer(
         trainer_options,
     )
     update_run_manifest(experiment.run_paths.run_manifest_path, {"status": "running"})
-    return run_trainer(trainer, None), metrics_callback
+    outcome = run_trainer(build_trainer, None, experiment.settings.total_steps)
+    return outcome, metrics_callback
 
 
-def _decide_failure_stage(outcome: AttemptOutcome) -> str | None:
-    if outcome == "passed":
+def _decide_failure_stage(outcome: TrainingOutcome) -> str | None:
+    if outcome["outcome"] == "passed":
         return None
-    return "training" if outcome == "oom" else "first_step"
+    if outcome["outcome"] == "oom" or outcome["first_step_passed"]:
+        return "training"
+    return "first_step"
 
 
 def _build_trained_result(
@@ -348,7 +360,7 @@ def _build_trained_result(
         run_dir=str(experiment.run_paths.run_dir),
         outcome=outcome["outcome"],
         oom=outcome["outcome"] == "oom",
-        failure_stage=_decide_failure_stage(outcome["outcome"]),
+        failure_stage=_decide_failure_stage(outcome),
         error_summary=outcome["error_summary"],
         global_step=outcome["global_step"],
         final_loss=outcome["final_loss"],
@@ -361,10 +373,11 @@ def _build_trained_result(
     )
 
 
-def _build_load_failure_result(
+def _build_untrained_result(
     experiment: OptimizerExperiment,
     failure: AttemptFailure,
     peak_vram: PeakVramReading,
+    wandb_record: WandbRunRecord,
 ) -> OptimizerExperimentResult:
     return OptimizerExperimentResult(
         optimizer=experiment.optimizer,
@@ -381,7 +394,32 @@ def _build_load_failure_result(
         step_metrics=[],
         peak_vram=peak_vram,
         free_vram_before_load=experiment.free_vram_before_load,
-        wandb=build_wandb_record(None, "not_run"),
+        wandb=wandb_record,
+    )
+
+
+def _build_unexpected_failure_result(
+    context: ComparisonContext,
+    experiment: OptimizerExperiment,
+    error: Exception,
+    wandb_record: WandbRunRecord,
+) -> OptimizerExperimentResult:
+    logger.warning(
+        "Optimizer 비교 실험을 실패로 기록하고 다음 실험으로 넘어간다 "
+        "action=%s optimizer=%s error=%s",
+        EXPERIMENT_CHECK_NAME,
+        experiment.optimizer,
+        type(error).__name__,
+    )
+    failure = AttemptFailure(
+        outcome="failed",
+        failure_stage=UNEXPECTED_FAILURE_STAGE,
+        error_summary=redact_secret(
+            summarize_exception(error), context.wandb_api_key or ""
+        ),
+    )
+    return _build_untrained_result(
+        experiment, failure, read_peak_vram(COMPARISON_PEAK_VRAM_BASIS), wandb_record
     )
 
 
@@ -397,9 +435,13 @@ def _train_loaded_session(
         outcome, metrics_callback = _run_experiment_trainer(
             context, experiment, session, _build_trainer_options(experiment, tracking)
         )
-    except Exception:
-        _finish_wandb_tracking(context, tracking, {}, succeeded=False)
-        raise
+    except Exception as error:
+        return _build_unexpected_failure_result(
+            context,
+            experiment,
+            error,
+            _finish_wandb_tracking(context, tracking, {}, succeeded=False),
+        )
     result = _build_trained_result(
         experiment,
         outcome,
@@ -448,8 +490,11 @@ def _execute_experiment(
         experiment.settings, context.choice.profile, context.tokenizer
     )
     if isinstance(loaded_session, AttemptFailure):
-        return _build_load_failure_result(
-            experiment, loaded_session, read_peak_vram(LOAD_OOM_PEAK_VRAM_BASIS)
+        return _build_untrained_result(
+            experiment,
+            loaded_session,
+            read_peak_vram(LOAD_OOM_PEAK_VRAM_BASIS),
+            build_wandb_record(None, "not_run"),
         )
     try:
         return _train_loaded_session(context, experiment, loaded_session)
@@ -473,12 +518,10 @@ def _run_optimizer_experiment(
     )
     try:
         result = _execute_experiment(context, experiment)
-    except Exception:
-        update_run_manifest(
-            run_paths.run_manifest_path,
-            {"status": "failed", "failure_stage": UNEXPECTED_FAILURE_STAGE},
+    except Exception as error:
+        result = _build_unexpected_failure_result(
+            context, experiment, error, build_wandb_record(None, "not_run")
         )
-        raise
     _record_experiment_result(run_paths, result)
     return result
 
@@ -505,7 +548,7 @@ def run_optimizer_comparison(
             datetime.now(UTC),
         ),
         wandb_api_key=(
-            read_wandb_api_key(settings.wandb_api_key_secret_name)
+            read_wandb_api_key_or_none(settings.wandb_api_key_secret_name)
             if settings.report_to == "wandb"
             else None
         ),
@@ -513,7 +556,10 @@ def run_optimizer_comparison(
     comparison = _build_empty_comparison(context)
     comparison_path = _build_comparison_path(settings, context.comparison_id)
     for optimizer in settings.comparison_optimizers:
-        comparison["experiments"].append(_run_optimizer_experiment(context, optimizer))
+        result = _run_optimizer_experiment(context, optimizer)
+        comparison["experiments"].append(result)
+        if result["outcome"] == "failed":
+            comparison["failed_optimizers"].append(optimizer)
         write_json_atomically(comparison_path, comparison)
     return comparison
 

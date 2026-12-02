@@ -18,7 +18,7 @@ from transformers import (
 )
 from trl.trainer.sft_trainer import SFTTrainer
 
-from kant4.finetune.train import optimizer_comparison, smoke_pipeline
+from kant4.finetune.train import optimizer_comparison, sft_training, smoke_pipeline
 from kant4.finetune.train.manifests import read_run_manifest
 from kant4.finetune.train.model_setup import TrainingSession, WeightIdentity
 from kant4.finetune.train.oom_search import AttemptOutcome
@@ -86,6 +86,17 @@ def build_stub_session(model: PeftModel) -> TrainingSession:
     )
 
 
+def build_raised_error_outcome(error_message: str) -> TrainingOutcome:
+    return TrainingOutcome(
+        outcome="failed",
+        global_step=0,
+        final_loss=None,
+        first_step_passed=False,
+        training_time_seconds=0.0,
+        error_summary=error_message,
+    )
+
+
 def build_outcome(outcome: AttemptOutcome, global_step: int) -> TrainingOutcome:
     return TrainingOutcome(
         outcome=outcome,
@@ -117,6 +128,16 @@ def drive_metrics_callbacks(trainer: FakeComparisonTrainer, global_step: int) ->
                     TrainerControl(),
                     logs={"loss": 3.0 - step * 0.5, "grad_norm": 0.1 * step},
                 )
+
+
+def apply_next_fake_training_outcome(
+    calls: FakeComparisonCalls, trainer: FakeComparisonTrainer
+) -> TrainingOutcome:
+    outcome = calls.trainer_outcomes.pop(0)
+    if outcome["outcome"] == "failed" and outcome["error_summary"] is not None:
+        raise ValueError(outcome["error_summary"])
+    drive_metrics_callbacks(trainer, outcome["global_step"])
+    return outcome
 
 
 def read_fake_peak_vram(basis_description: str) -> PeakVramReading:
@@ -170,11 +191,11 @@ def fake_comparison(
         return trainer
 
     def run_fake_trainer(
-        trainer: FakeComparisonTrainer, checkpoint: str | None
+        build_trainer: Callable[[], FakeComparisonTrainer],
+        checkpoint: str | None,
+        expected_global_step: int,
     ) -> TrainingOutcome:
-        outcome = calls.trainer_outcomes.pop(0)
-        drive_metrics_callbacks(trainer, outcome["global_step"])
-        return outcome
+        return apply_next_fake_training_outcome(calls, build_trainer())
 
     def count_released_session(session: TrainingSession) -> None:
         calls.released_sessions += 1
@@ -558,3 +579,176 @@ def test_optimizer_comparison_trains_tiny_model_and_counts_non_padding_tokens_on
             build_experiment_settings(cpu_settings, experiment["optimizer"]),
             build_indexed_profile_choice(0, None),
         )
+
+
+@dataclass
+class StateOnlyTrainer:
+    state: TrainerState
+
+    def train(self, resume_from_checkpoint: str | None = None) -> None:
+        return None
+
+
+def test_run_optimizer_comparison_records_trainer_build_oom_and_continues(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_comparison: FakeComparisonCalls,
+    comparison_inputs: ComparisonInputs,
+) -> None:
+    build_results: list[RuntimeError | StateOnlyTrainer] = [
+        RuntimeError("CUDA out of memory while building trainer"),
+        StateOnlyTrainer(
+            TrainerState(
+                global_step=3,
+                log_history=[{"loss": 1.2, "grad_norm": 0.4, "step": 3}],
+            )
+        ),
+    ]
+
+    def build_or_raise(*arguments: object) -> StateOnlyTrainer:
+        build_result = build_results.pop(0)
+        if isinstance(build_result, RuntimeError):
+            raise build_result
+        return build_result
+
+    monkeypatch.setattr(optimizer_comparison, "build_sft_trainer", build_or_raise)
+    monkeypatch.setattr(optimizer_comparison, "run_trainer", sft_training.run_trainer)
+
+    comparison = run_comparison(comparison_inputs)
+
+    build_oom_result, passed_result = comparison["experiments"]
+    assert (build_oom_result["outcome"], build_oom_result["failure_stage"]) == (
+        "oom",
+        "training",
+    )
+    assert build_oom_result["global_step"] == 0
+    assert (passed_result["outcome"], passed_result["global_step"]) == ("passed", 3)
+    assert comparison["failed_optimizers"] == []
+    assert fake_comparison.released_sessions == 2
+
+
+def test_run_optimizer_comparison_fails_experiment_that_misses_comparison_steps(
+    fake_comparison: FakeComparisonCalls,
+    comparison_inputs: ComparisonInputs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    short_trainer = StateOnlyTrainer(
+        TrainerState(global_step=2, log_history=[{"loss": 1.2, "step": 2}])
+    )
+
+    def build_short_trainer(*arguments: object) -> StateOnlyTrainer:
+        return short_trainer
+
+    monkeypatch.setattr(optimizer_comparison, "build_sft_trainer", build_short_trainer)
+    monkeypatch.setattr(optimizer_comparison, "run_trainer", sft_training.run_trainer)
+    single_settings = dataclasses.replace(
+        comparison_inputs.settings, comparison_optimizers=("adamw_torch",)
+    )
+
+    comparison = run_comparison(comparison_inputs, single_settings)
+
+    result = comparison["experiments"][0]
+    run_manifest = read_run_manifest(Path(result["run_dir"]) / "run_manifest.json")
+    assert (result["outcome"], result["failure_stage"]) == ("failed", "training")
+    assert result["error_summary"] == "step_shortfall: global_step 2 < 기대 3"
+    assert run_manifest["status"] == "failed"
+    assert comparison["failed_optimizers"] == ["adamw_torch"]
+
+
+def test_run_optimizer_comparison_records_training_error_and_runs_next_optimizer(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fake_colab_secrets: dict[str, str],
+    fake_comparison: FakeComparisonCalls,
+    comparison_inputs: ComparisonInputs,
+) -> None:
+    fake_colab_secrets["WANDB_API_KEY"] = WANDB_KEY
+    fake_wandb = FakeWandbModule()
+    monkeypatch.setitem(sys.modules, "wandb", fake_wandb.build_module())
+    wandb_settings = dataclasses.replace(comparison_inputs.settings, report_to="wandb")
+    fake_comparison.trainer_outcomes = [
+        build_raised_error_outcome(f"wandb callback rejected {WANDB_KEY}"),
+        build_outcome("passed", 3),
+    ]
+
+    with caplog.at_level(logging.WARNING):
+        comparison = run_comparison(comparison_inputs, wandb_settings)
+
+    failed_result, passed_result = comparison["experiments"]
+    failed_manifest = read_run_manifest(
+        Path(failed_result["run_dir"]) / "run_manifest.json"
+    )
+    assert (failed_result["outcome"], failed_result["failure_stage"]) == (
+        "failed",
+        "unexpected_error",
+    )
+    assert failed_result["error_summary"] == ("ValueError: wandb callback rejected ***")
+    assert failed_result["wandb"]["status"] == "passed"
+    assert [run.exit_codes for run in fake_wandb.started_runs] == [[1], [0]]
+    assert (failed_manifest["status"], failed_manifest["failure_stage"]) == (
+        "failed",
+        "unexpected_error",
+    )
+    assert passed_result["outcome"] == "passed"
+    assert comparison["failed_optimizers"] == ["adamw_torch"]
+    assert fake_comparison.released_sessions == 2
+    assert (
+        "action=optimizer_experiment optimizer=adamw_torch error=ValueError"
+        in caplog.text
+    )
+    assert WANDB_KEY not in read_output_texts(wandb_settings.output_root)
+    assert WANDB_KEY not in caplog.text
+
+
+def test_run_optimizer_comparison_records_load_error_and_runs_next_optimizer(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_comparison: FakeComparisonCalls,
+    comparison_inputs: ComparisonInputs,
+    tiny_lora_model_factory: Callable[[], PeftModel],
+) -> None:
+    load_results: list[OSError | TrainingSession] = [
+        OSError("disk quota exceeded"),
+        build_stub_session(tiny_lora_model_factory()),
+    ]
+
+    def load_or_raise(
+        settings: SftRunSettings,
+        profile: TrainProfile,
+        tokenizer: PreTrainedTokenizerBase,
+    ) -> TrainingSession:
+        load_result = load_results.pop(0)
+        if isinstance(load_result, OSError):
+            raise load_result
+        return load_result
+
+    monkeypatch.setattr(smoke_pipeline, "load_training_session", load_or_raise)
+    fake_comparison.trainer_outcomes = [build_outcome("passed", 3)]
+
+    comparison = run_comparison(comparison_inputs)
+
+    failed_result, passed_result = comparison["experiments"]
+    assert failed_result["error_summary"] == "OSError: disk quota exceeded"
+    assert failed_result["wandb"]["status"] == "not_run"
+    assert passed_result["outcome"] == "passed"
+    assert comparison["failed_optimizers"] == ["adamw_torch"]
+
+
+def test_run_optimizer_comparison_trains_without_wandb_when_key_is_missing(
+    caplog: pytest.LogCaptureFixture,
+    fake_colab_secrets: dict[str, str],
+    fake_comparison: FakeComparisonCalls,
+    comparison_inputs: ComparisonInputs,
+) -> None:
+    wandb_settings = dataclasses.replace(
+        comparison_inputs.settings,
+        report_to="wandb",
+        comparison_optimizers=("adamw_torch",),
+    )
+    fake_comparison.trainer_outcomes = [build_outcome("passed", 3)]
+
+    with caplog.at_level(logging.WARNING):
+        comparison = run_comparison(comparison_inputs, wandb_settings)
+
+    result = comparison["experiments"][0]
+    assert (result["outcome"], result["wandb"]["status"]) == ("passed", "not_run")
+    assert fake_comparison.trainers[0].trainer_options.report_to == "none"
+    assert "action=wandb_api_key_read error=WandbApiKeyReadError" in caplog.text

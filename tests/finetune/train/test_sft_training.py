@@ -1,15 +1,20 @@
 import dataclasses
 import math
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import torch
+from peft import PeftModel
 from transformers import (
     PreTrainedTokenizerFast,
+    Trainer,
     TrainerControl,
     TrainerState,
     TrainingArguments,
     training_args,
 )
+from trl.trainer.sft_trainer import SFTTrainer
 
 from kant4.finetune.train import sft_training
 from kant4.finetune.train.chat_tokenization import TrainingExample
@@ -21,14 +26,18 @@ from kant4.finetune.train.settings import SftRunSettings, build_indexed_profile_
 from kant4.finetune.train.sft_training import (
     REQUIRED_CHECKPOINT_FILES,
     SftTrainerOptions,
+    SftTrainerParts,
     StopAfterCheckpointCallback,
     TrainingProgressCallback,
     build_recording_collator,
     build_sft_config,
+    build_sft_trainer,
     build_training_dataset,
     find_last_finite_loss,
     find_latest_checkpoint,
+    find_latest_complete_checkpoint,
     find_missing_checkpoint_files,
+    find_non_finite_metric_steps,
     run_trainer,
     summarize_exception,
 )
@@ -62,6 +71,19 @@ class FakeTrainer:
         self.resume_checkpoints.append(resume_from_checkpoint)
         if self.train_error is not None:
             raise self.train_error
+
+
+def raise_while_building_trainer(error: Exception) -> Callable[[], FakeTrainer]:
+    def build_failing_trainer() -> FakeTrainer:
+        raise error
+
+    return build_failing_trainer
+
+
+def write_checkpoint_files(checkpoint_path: Path, filenames: tuple[str, ...]) -> None:
+    checkpoint_path.mkdir(parents=True)
+    for filename in filenames:
+        (checkpoint_path / filename).write_text("x", encoding="utf-8")
 
 
 @pytest.fixture
@@ -174,6 +196,7 @@ def test_build_sft_config_sets_trl_fields(
     assert sft_config.remove_unused_columns is False
     assert sft_config.gradient_checkpointing is True
     assert sft_config.save_only_model is False
+    assert sft_config.logging_nan_inf_filter is False
     assert sft_config.report_to in ("none", [])
     assert sft_config.include_num_input_tokens_seen == "no"
 
@@ -221,7 +244,7 @@ def test_run_trainer_returns_oom_outcome_as_plain_values() -> None:
         global_step=0,
     )
 
-    outcome = run_trainer(trainer, None)
+    outcome = run_trainer(lambda: trainer, None, 2)
 
     assert outcome["outcome"] == "oom"
     assert (
@@ -235,7 +258,7 @@ def test_run_trainer_reraises_other_errors_with_step_note() -> None:
     trainer = FakeTrainer(train_error=RuntimeError("shape mismatch"), global_step=1)
 
     with pytest.raises(RuntimeError, match="shape mismatch") as raised:
-        run_trainer(trainer, "checkpoint-2")
+        run_trainer(lambda: trainer, "checkpoint-2", 3)
 
     assert "global_step=1" in raised.value.__notes__[0]
     assert trainer.resume_checkpoints == ["checkpoint-2"]
@@ -246,7 +269,7 @@ def test_run_trainer_passes_after_finite_loss() -> None:
         global_step=2, log_history=[{"loss": 2.0}, {"loss": 1.5}, {"train": 1}]
     )
 
-    outcome = run_trainer(trainer, None)
+    outcome = run_trainer(lambda: trainer, None, 2)
 
     assert (outcome["outcome"], outcome["global_step"], outcome["final_loss"]) == (
         "passed",
@@ -257,10 +280,108 @@ def test_run_trainer_passes_after_finite_loss() -> None:
 
 
 def test_run_trainer_fails_without_finite_loss() -> None:
-    assert (
-        run_trainer(FakeTrainer(log_history=[{"loss": math.nan}]), None)["outcome"]
-        == "failed"
+    trainer = FakeTrainer(log_history=[{"loss": math.nan}])
+
+    assert run_trainer(lambda: trainer, None, 2)["outcome"] == "failed"
+
+
+def test_run_trainer_fails_on_non_finite_metric_before_last_finite_loss() -> None:
+    trainer = FakeTrainer(
+        global_step=3,
+        log_history=[
+            {"loss": 2.0, "grad_norm": 0.5, "step": 1},
+            {"loss": math.nan, "grad_norm": math.nan, "step": 2},
+            {"loss": 1.5, "grad_norm": math.inf, "step": 3},
+        ],
     )
+
+    outcome = run_trainer(lambda: trainer, None, 3)
+
+    assert (outcome["outcome"], outcome["final_loss"]) == ("failed", 1.5)
+    assert outcome["error_summary"] is not None
+    assert outcome["error_summary"].startswith("non_finite_metric")
+    assert "[2, 3]" in outcome["error_summary"]
+
+
+def test_run_trainer_fails_when_global_step_misses_expected_step() -> None:
+    trainer = FakeTrainer(global_step=1, log_history=[{"loss": 2.0, "step": 1}])
+
+    outcome = run_trainer(lambda: trainer, None, 2)
+
+    assert (outcome["outcome"], outcome["first_step_passed"]) == ("failed", True)
+    assert outcome["error_summary"] == "step_shortfall: global_step 1 < 기대 2"
+
+
+def test_run_trainer_records_oom_raised_while_building_trainer() -> None:
+    outcome = run_trainer(
+        raise_while_building_trainer(RuntimeError("CUDA out of memory in init")),
+        None,
+        2,
+    )
+
+    assert (outcome["outcome"], outcome["global_step"]) == ("oom", 0)
+    assert outcome["error_summary"] == "RuntimeError: CUDA out of memory in init"
+
+
+def test_run_trainer_reraises_non_oom_error_raised_while_building_trainer() -> None:
+    with pytest.raises(ValueError, match="bad config"):
+        run_trainer(raise_while_building_trainer(ValueError("bad config")), None, 2)
+
+
+def test_find_non_finite_metric_steps_reads_loss_and_grad_norm() -> None:
+    assert find_non_finite_metric_steps(
+        [
+            {"loss": 1.0, "grad_norm": 0.1, "step": 1},
+            {"loss": 1.0, "grad_norm": math.inf, "step": 2},
+            {"loss": math.nan},
+            {"train_loss": math.nan, "step": 4},
+        ]
+    ) == [2, None]
+
+
+def test_run_trainer_detects_nan_loss_from_real_trainer_on_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    smoke_settings: SftRunSettings,
+    tiny_chat_tokenizer: PreTrainedTokenizerFast,
+    tiny_lora_model_factory: Callable[[], PeftModel],
+) -> None:
+    def compute_nan_loss(
+        trainer: Trainer,
+        model: torch.nn.Module,
+        inputs: dict[str, torch.Tensor],
+        return_outputs: bool = False,
+        num_items_in_batch: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        finite_loss = Trainer.compute_loss(
+            trainer, model, inputs, num_items_in_batch=num_items_in_batch
+        )
+        assert isinstance(finite_loss, torch.Tensor)
+        return finite_loss * math.nan
+
+    monkeypatch.setattr(SFTTrainer, "compute_loss", compute_nan_loss)
+    nan_settings = dataclasses.replace(smoke_settings, total_steps=2, save_steps=2)
+    prepared = prepare_training_data(nan_settings, tiny_chat_tokenizer)
+    trainer = build_sft_trainer(
+        SftTrainerParts(
+            model=tiny_lora_model_factory(),
+            tokenizer=tiny_chat_tokenizer,
+            ordered_rows=prepared.ordered_rows,
+            collator=build_recording_collator(tiny_chat_tokenizer),
+            callbacks=[],
+        ),
+        nan_settings,
+        build_indexed_profile_choice(3, None).profile,
+        tmp_path / "checkpoints",
+    )
+
+    outcome = run_trainer(lambda: trainer, None, nan_settings.total_steps)
+
+    assert outcome["global_step"] == 2
+    assert math.isnan(trainer.state.log_history[0]["loss"])
+    assert outcome["outcome"] == "failed"
+    assert outcome["error_summary"] is not None
+    assert outcome["error_summary"].startswith("non_finite_metric")
 
 
 def test_find_last_finite_loss_skips_nan_and_missing() -> None:
@@ -287,6 +408,34 @@ def test_find_latest_checkpoint_uses_highest_step_and_reports_missing_files(
     assert latest_checkpoint is not None
     assert find_missing_checkpoint_files(latest_checkpoint) == ["rng_state.pth"]
     assert find_latest_checkpoint(tmp_path / "absent") is None
+
+
+def test_find_latest_complete_checkpoint_skips_newer_incomplete_checkpoints(
+    tmp_path: Path,
+) -> None:
+    write_checkpoint_files(tmp_path / "checkpoint-2", REQUIRED_CHECKPOINT_FILES)
+    write_checkpoint_files(tmp_path / "checkpoint-4", REQUIRED_CHECKPOINT_FILES[:2])
+    write_checkpoint_files(tmp_path / "checkpoint-10", ())
+
+    selection = find_latest_complete_checkpoint(tmp_path)
+
+    assert selection.checkpoint_path == str(tmp_path / "checkpoint-2")
+    assert selection.skipped_incomplete_checkpoints == [
+        str(tmp_path / "checkpoint-10"),
+        str(tmp_path / "checkpoint-4"),
+    ]
+
+
+def test_find_latest_complete_checkpoint_reports_none_when_all_incomplete(
+    tmp_path: Path,
+) -> None:
+    write_checkpoint_files(tmp_path / "checkpoint-2", REQUIRED_CHECKPOINT_FILES[:1])
+
+    selection = find_latest_complete_checkpoint(tmp_path)
+
+    assert selection.checkpoint_path is None
+    assert selection.skipped_incomplete_checkpoints == [str(tmp_path / "checkpoint-2")]
+    assert find_latest_complete_checkpoint(tmp_path / "absent").checkpoint_path is None
 
 
 def test_summarize_exception_keeps_type_and_first_line() -> None:

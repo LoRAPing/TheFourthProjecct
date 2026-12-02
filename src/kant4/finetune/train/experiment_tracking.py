@@ -3,12 +3,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, TypedDict
 
-from .errors import WandbRunFinishError, WandbRunStartError
+from .errors import WandbApiKeyReadError, WandbRunFinishError, WandbRunStartError
 from .hub_publishing import redact_secret
 from .jsonl_source import JsonValue
 from .manifests import CheckStatus
 from .sft_training import summarize_exception
 
+WANDB_KEY_READ_ACTION = "wandb_api_key_read"
 WANDB_START_ACTION = "wandb_init"
 WANDB_FINISH_ACTION = "wandb_finish"
 SUCCESS_EXIT_CODE = 0
@@ -46,15 +47,33 @@ class WandbRunRecord(TypedDict):
 
 
 def read_wandb_api_key(secret_name: str) -> str:
-    from google.colab import userdata
+    try:
+        from google.colab import userdata
 
-    api_key = userdata.get(secret_name)
+        api_key = userdata.get(secret_name)
+    except Exception as error:
+        raise WandbApiKeyReadError(
+            f"Colab Secrets 의 {secret_name} 을 읽지 못했다({type(error).__name__}). "
+            "왼쪽 보안 비밀(열쇠) 패널에서 값과 노트북 접근 허용을 확인한다."
+        ) from error
     if not isinstance(api_key, str) or not api_key.strip():
-        raise ValueError(
+        raise WandbApiKeyReadError(
             f"Colab Secrets 의 {secret_name} 값이 비어 있다. "
             "왼쪽 보안 비밀(열쇠) 패널에서 WandB API 키와 노트북 접근 허용을 확인한다."
         )
     return api_key.strip()
+
+
+def read_wandb_api_key_or_none(secret_name: str) -> str | None:
+    try:
+        return read_wandb_api_key(secret_name)
+    except WandbApiKeyReadError as error:
+        logger.warning(
+            "WandB 기록 없이 학습을 이어간다 action=%s error=%s",
+            WANDB_KEY_READ_ACTION,
+            type(error).__name__,
+        )
+        return None
 
 
 def start_wandb_run(

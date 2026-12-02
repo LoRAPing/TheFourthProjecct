@@ -4,3 +4,11 @@ class WandbRunStartError(Exception):
 
 class WandbRunFinishError(Exception):
     pass
+
+
+class WandbApiKeyReadError(Exception):
+    pass
+
+
+class IncompleteRunExportError(Exception):
+    pass

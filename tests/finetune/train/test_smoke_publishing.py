@@ -14,6 +14,7 @@ from kant4.finetune.train.answer_generation import (
     GenerationResult,
     ReloadedGeneration,
 )
+from kant4.finetune.train.errors import IncompleteRunExportError
 from kant4.finetune.train.jsonl_source import QaRecord
 from kant4.finetune.train.manifests import read_run_manifest, update_run_manifest
 from kant4.finetune.train.model_setup import (
@@ -43,6 +44,7 @@ from kant4.finetune.train.smoke_publishing import (
     judge_generation_status,
     publish_to_hub,
     read_trained_weight_identity,
+    require_completed_run,
     save_final_adapter,
     summarize_run,
     verify_hub_reload,
@@ -63,6 +65,13 @@ from tests.finetune.train.stack_builders import (
 HUB_TOKEN = "hf_secret_value_for_test"
 COMMIT_SHA = "b" * 40
 TRAINED_IDENTITY = WeightIdentity("Qwen/Qwen3-14B", None)
+
+
+def mark_run_completed(settings: SftRunSettings, run_paths: RunPaths) -> None:
+    update_run_manifest(
+        run_paths.run_manifest_path,
+        {"status": "completed", "training_steps": settings.total_steps},
+    )
 
 
 def build_generation(
@@ -106,6 +115,7 @@ def started_run(
             "weight_revision": TRAINED_IDENTITY.revision,
         },
     )
+    mark_run_completed(hub_settings, run_paths)
     run_paths.final_adapter_dir.mkdir()
     for filename in (
         "adapter_model.safetensors",
@@ -431,6 +441,7 @@ def test_save_and_local_reload_use_saved_adapter_and_tokenizer_on_cpu(
         build_indexed_profile_choice(0, None),
         session_report_stub,
     )
+    mark_run_completed(smoke_settings, run_paths)
     lora_model = tiny_lora_model_factory()
     session = TrainingSession(
         model=lora_model,
@@ -456,3 +467,75 @@ def test_save_and_local_reload_use_saved_adapter_and_tokenizer_on_cpu(
         read_json_object_field(reload_detail, "base_weights_restore_status")
         == "unverified"
     )
+
+
+@pytest.mark.parametrize(
+    ("status", "training_steps"),
+    [("failed", 2), ("interrupted", 2), ("completed", 2), ("running", None)],
+)
+def test_require_completed_run_rejects_unfinished_runs(
+    started_run: tuple[PreparedData, RunPaths],
+    status: str,
+    training_steps: int | None,
+) -> None:
+    _, run_paths = started_run
+    update_run_manifest(
+        run_paths.run_manifest_path,
+        {"status": status, "training_steps": training_steps},
+    )
+
+    with pytest.raises(IncompleteRunExportError, match=f"status={status}"):
+        require_completed_run(run_paths, "최종 어댑터 저장")
+
+
+def test_save_final_adapter_refuses_failed_resume_without_writing(
+    smoke_settings: SftRunSettings,
+    tiny_chat_tokenizer: PreTrainedTokenizerFast,
+    tiny_lora_model_factory: Callable[[], PeftModel],
+    session_report_stub: SessionReport,
+) -> None:
+    prepared = prepare_training_data(smoke_settings, tiny_chat_tokenizer)
+    run_paths = start_run(
+        smoke_settings,
+        prepared,
+        build_indexed_profile_choice(0, None),
+        session_report_stub,
+    )
+    update_run_manifest(
+        run_paths.run_manifest_path,
+        {"status": "failed", "failure_stage": "resume", "training_steps": 2},
+    )
+    lora_model = tiny_lora_model_factory()
+    session = TrainingSession(
+        model=lora_model,
+        weight_identity=TRAINED_IDENTITY,
+        quantization_report=QUANTIZATION_STUB,
+        trainable_report=summarize_trainable_parameters(lora_model),
+    )
+
+    with pytest.raises(IncompleteRunExportError, match="training_steps=2/3"):
+        save_final_adapter(session, tiny_chat_tokenizer, run_paths)
+
+    assert not run_paths.final_adapter_dir.exists()
+    assert (
+        "final_adapter_saved"
+        not in read_run_manifest(run_paths.run_manifest_path)["pipeline_checks"]
+    )
+
+
+def test_publish_to_hub_refuses_failed_run_without_contacting_hub(
+    fake_hub: FakeHubState,
+    hub_settings: SftRunSettings,
+    started_run: tuple[PreparedData, RunPaths],
+) -> None:
+    _, run_paths = started_run
+    update_run_manifest(
+        run_paths.run_manifest_path, {"status": "failed", "failure_stage": "resume"}
+    )
+
+    with pytest.raises(IncompleteRunExportError, match="Hub 업로드"):
+        publish_to_hub(hub_settings, run_paths)
+
+    run_manifest = read_run_manifest(run_paths.run_manifest_path)
+    assert (fake_hub.apis, fake_hub.hub_timeouts) == ([], [])
+    assert run_manifest["upload_status"] == "not_run"

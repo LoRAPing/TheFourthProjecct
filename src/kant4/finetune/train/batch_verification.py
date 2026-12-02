@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from typing import TypedDict
 
 from .chat_tokenization import IGNORE_LABEL_ID, TrainingExample
@@ -87,3 +88,22 @@ def compare_example_with_batch(
         padding_labels_masked=padding_labels_masked,
         within_token_limit=within_token_limit,
     )
+
+
+def compare_examples_with_batch(
+    examples: Sequence[TrainingExample],
+    captured_batch: CapturedBatch,
+    end_of_turn_id: int,
+    max_total_tokens: int,
+) -> list[BatchComparison]:
+    compared_row_count = min(len(examples), len(captured_batch["input_ids"]))
+    return [
+        compare_example_with_batch(
+            examples[row_position],
+            captured_batch,
+            row_position,
+            end_of_turn_id,
+            max_total_tokens,
+        )
+        for row_position in range(compared_row_count)
+    ]

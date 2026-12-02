@@ -1,3 +1,4 @@
+import dataclasses
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -8,6 +9,7 @@ import pytest
 from kant4.finetune.train.manifests import (
     DATASET_MANIFEST_FILENAME,
     RUN_MANIFEST_FILENAME,
+    DatasetManifest,
     DatasetRowSummary,
     ExcludedRow,
     ResumeMismatchError,
@@ -30,12 +32,21 @@ from kant4.finetune.train.settings import (
 
 CREATED_AT = datetime(2026, 12, 2, 12, 0, tzinfo=timezone(timedelta(hours=9)))
 FILE_SHA256 = "a" * 64
+EXAMPLES_SHA256 = "e" * 64
 SELECTED_ROW_NUMBERS = [7, 2, 5, 9]
 
 
 class ActualConfigChanges(TypedDict, total=False):
     data_seed: int
     micro_batch_size: int
+
+
+class DatasetManifestChanges(TypedDict, total=False):
+    file_sha256: str
+    training_examples_sha256: str
+    dataset_type: str
+    dataset_version: str | None
+    field_mapping: dict[str, str]
 
 
 def build_run_manifest(
@@ -93,6 +104,7 @@ def run_directory(
             excluded_rows=[ExcludedRow(row_number=3, record_id=None, reason="x")],
         ),
         CREATED_AT,
+        EXAMPLES_SHA256,
     )
     write_json_atomically(tmp_path / DATASET_MANIFEST_FILENAME, dataset_manifest)
     write_json_atomically(
@@ -100,6 +112,10 @@ def run_directory(
         build_run_manifest(actual_config, SELECTED_ROW_NUMBERS),
     )
     return tmp_path, actual_config
+
+
+def read_recorded_dataset_manifest(run_dir: Path) -> DatasetManifest:
+    return read_dataset_manifest(run_dir / DATASET_MANIFEST_FILENAME)
 
 
 def read_manifest_bytes(run_dir: Path) -> list[bytes]:
@@ -145,8 +161,15 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
 ) -> None:
     excluded_rows = [ExcludedRow(row_number=4, record_id="q-4", reason="token_limit")]
 
+    mapped_settings = dataclasses.replace(
+        sft_settings, field_mapping={"answer": "reference_answer"}
+    )
     dataset_manifest = build_dataset_manifest(
-        sft_settings, FILE_SHA256, DatasetRowSummary(9, 8, excluded_rows), CREATED_AT
+        mapped_settings,
+        FILE_SHA256,
+        DatasetRowSummary(9, 8, excluded_rows),
+        CREATED_AT,
+        EXAMPLES_SHA256,
     )
 
     assert dataset_manifest["dataset_name"] == "FinDartBench"
@@ -159,12 +182,15 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
         "reference_answer",
     ]
     assert dataset_manifest["created_at"] == "2026-12-02T03:00:00+00:00"
+    assert dataset_manifest["field_mapping"] == {"answer": "reference_answer"}
+    assert dataset_manifest["training_examples_sha256"] == EXAMPLES_SHA256
     with pytest.raises(ValueError, match="전체 10"):
         build_dataset_manifest(
             sft_settings,
             FILE_SHA256,
             DatasetRowSummary(10, 8, excluded_rows),
             CREATED_AT,
+            EXAMPLES_SHA256,
         )
 
 
@@ -209,32 +235,41 @@ def test_validate_resume_inputs_accepts_identical_inputs(
 ) -> None:
     run_dir, actual_config = run_directory
 
-    validate_resume_inputs(run_dir, FILE_SHA256, SELECTED_ROW_NUMBERS, actual_config)
+    validate_resume_inputs(
+        run_dir,
+        read_recorded_dataset_manifest(run_dir),
+        SELECTED_ROW_NUMBERS,
+        actual_config,
+    )
 
 
 @pytest.mark.parametrize(
-    ("file_sha256", "selected_row_numbers", "config_changes", "expected_message"),
+    ("dataset_changes", "selected_row_numbers", "config_changes", "expected_message"),
     [
-        ("b" * 64, SELECTED_ROW_NUMBERS, {}, "file_sha256"),
-        (FILE_SHA256, [2, 7, 5, 9], {}, "0 번째 위치"),
-        (FILE_SHA256, [7, 2, 5], {}, "기록 4 행 / 현재 3 행"),
+        ({"file_sha256": "b" * 64}, SELECTED_ROW_NUMBERS, {}, "file_sha256"),
         (
-            FILE_SHA256,
+            {"training_examples_sha256": "f" * 64},
             SELECTED_ROW_NUMBERS,
-            {"data_seed": 1},
-            "actual_config.data_seed",
+            {},
+            "training_examples_sha256",
         ),
         (
-            FILE_SHA256,
+            {"field_mapping": {"answer": "reference_answer"}},
             SELECTED_ROW_NUMBERS,
-            {"micro_batch_size": 4},
-            "micro_batch_size",
+            {},
+            "field_mapping",
         ),
+        ({"dataset_type": "curated"}, SELECTED_ROW_NUMBERS, {}, "dataset_type"),
+        ({"dataset_version": "v2"}, SELECTED_ROW_NUMBERS, {}, "dataset_version"),
+        ({}, [2, 7, 5, 9], {}, "0 번째 위치"),
+        ({}, [7, 2, 5], {}, "기록 4 행 / 현재 3 행"),
+        ({}, SELECTED_ROW_NUMBERS, {"data_seed": 1}, "actual_config.data_seed"),
+        ({}, SELECTED_ROW_NUMBERS, {"micro_batch_size": 4}, "micro_batch_size"),
     ],
 )
 def test_validate_resume_inputs_blocks_mismatch_without_touching_manifests(
     run_directory: tuple[Path, ActualConfig],
-    file_sha256: str,
+    dataset_changes: DatasetManifestChanges,
     selected_row_numbers: list[int],
     config_changes: ActualConfigChanges,
     expected_message: str,
@@ -245,7 +280,7 @@ def test_validate_resume_inputs_blocks_mismatch_without_touching_manifests(
     with pytest.raises(ResumeMismatchError, match=expected_message):
         validate_resume_inputs(
             run_dir,
-            file_sha256,
+            {**read_recorded_dataset_manifest(run_dir), **dataset_changes},
             selected_row_numbers,
             {**actual_config, **config_changes},
         )
@@ -259,7 +294,12 @@ def test_validate_resume_inputs_lists_every_difference(
     run_dir, actual_config = run_directory
 
     with pytest.raises(ResumeMismatchError) as raised:
-        validate_resume_inputs(run_dir, "b" * 64, [9], {**actual_config, "seed": 1})
+        validate_resume_inputs(
+            run_dir,
+            {**read_recorded_dataset_manifest(run_dir), "file_sha256": "b" * 64},
+            [9],
+            {**actual_config, "seed": 1},
+        )
 
     assert all(
         name in str(raised.value)
@@ -274,7 +314,10 @@ def test_check_resume_rejects_changed_selection_reports_blocked_and_preserved(
     manifest_bytes_before = read_manifest_bytes(run_dir)
 
     rejection_check = check_resume_rejects_changed_selection(
-        run_dir, FILE_SHA256, SELECTED_ROW_NUMBERS, actual_config
+        run_dir,
+        read_recorded_dataset_manifest(run_dir),
+        SELECTED_ROW_NUMBERS,
+        actual_config,
     )
 
     assert rejection_check == {

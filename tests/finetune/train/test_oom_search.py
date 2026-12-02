@@ -130,6 +130,52 @@ def test_choose_next_profile_reuses_passed_profile(
     assert (choice.profile_index, choice.profile) == (1, OOM_FALLBACK_PROFILES[1])
 
 
+def test_choose_next_profile_steps_down_when_passed_profile_later_hits_oom(
+    sft_settings: SftRunSettings, search_key: SearchKey
+) -> None:
+    attempts = [
+        build_attempt(search_key, 0, "oom"),
+        build_attempt(search_key, 1, "passed"),
+        build_attempt(search_key, 1, "oom"),
+    ]
+
+    choice = choose_next_profile(sft_settings, attempts, search_key)
+
+    assert choice is not None
+    assert (choice.profile_index, choice.reason) == (2, "1번 프로필 OOM 이후 하향")
+
+
+def test_choose_next_profile_reuses_latest_passed_after_older_oom(
+    sft_settings: SftRunSettings, search_key: SearchKey
+) -> None:
+    attempts = [
+        build_attempt(search_key, 0, "passed"),
+        build_attempt(search_key, 0, "oom"),
+        build_attempt(search_key, 1, "passed"),
+        build_attempt(search_key, 0, "passed"),
+    ]
+
+    choice = choose_next_profile(sft_settings, attempts, search_key)
+
+    assert choice is not None
+    assert choice.profile_index == 0
+
+
+def test_choose_next_profile_ends_search_instead_of_repeating_oom_profile(
+    sft_settings: SftRunSettings, search_key: SearchKey
+) -> None:
+    attempts = [build_attempt(search_key, 0, "passed")]
+    chosen_indexes: list[int] = []
+    while (
+        choice := choose_next_profile(sft_settings, attempts, search_key)
+    ) is not None and len(chosen_indexes) <= len(OOM_FALLBACK_PROFILES):
+        assert choice.profile_index is not None
+        chosen_indexes.append(choice.profile_index)
+        attempts.append(build_attempt(search_key, choice.profile_index, "oom"))
+
+    assert chosen_indexes == [0, 1, 2, 3, 4, 5]
+
+
 def test_choose_next_profile_prefers_settings_and_requires_custom_reason(
     sft_settings: SftRunSettings, search_key: SearchKey
 ) -> None:

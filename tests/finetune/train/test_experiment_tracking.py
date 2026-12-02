@@ -1,14 +1,20 @@
 import logging
 import sys
+from types import SimpleNamespace
 
 import pytest
 
-from kant4.finetune.train.errors import WandbRunFinishError, WandbRunStartError
+from kant4.finetune.train.errors import (
+    WandbApiKeyReadError,
+    WandbRunFinishError,
+    WandbRunStartError,
+)
 from kant4.finetune.train.experiment_tracking import (
     WandbRunTarget,
     build_wandb_record,
     finish_wandb_run,
     read_wandb_api_key,
+    read_wandb_api_key_or_none,
     record_wandb_failure,
     start_wandb_run,
 )
@@ -41,8 +47,38 @@ def test_read_wandb_api_key_strips_value_and_rejects_empty_secret(
     fake_colab_secrets["EMPTY"] = "  "
 
     assert read_wandb_api_key("WANDB_API_KEY") == WANDB_KEY
-    with pytest.raises(ValueError, match="EMPTY 값이 비어 있다"):
+    with pytest.raises(WandbApiKeyReadError, match="EMPTY 값이 비어 있다"):
         read_wandb_api_key("EMPTY")
+
+
+def test_read_wandb_api_key_wraps_secret_access_error(
+    monkeypatch: pytest.MonkeyPatch, fake_colab_secrets: dict[str, str]
+) -> None:
+    def deny_secret_access(secret_name: str) -> str:
+        raise PermissionError(f"notebook has no access to {secret_name}")
+
+    colab_module = sys.modules["google.colab"]
+    monkeypatch.setattr(
+        colab_module, "userdata", SimpleNamespace(get=deny_secret_access)
+    )
+
+    with pytest.raises(WandbApiKeyReadError, match="PermissionError") as raised:
+        read_wandb_api_key("WANDB_API_KEY")
+
+    assert isinstance(raised.value.__cause__, PermissionError)
+
+
+def test_read_wandb_api_key_or_none_warns_and_returns_none_for_missing_secret(
+    caplog: pytest.LogCaptureFixture, fake_colab_secrets: dict[str, str]
+) -> None:
+    fake_colab_secrets["WANDB_API_KEY"] = f" {WANDB_KEY} "
+
+    with caplog.at_level(logging.WARNING):
+        missing_key = read_wandb_api_key_or_none("MISSING")
+
+    assert missing_key is None
+    assert read_wandb_api_key_or_none("WANDB_API_KEY") == WANDB_KEY
+    assert "action=wandb_api_key_read error=WandbApiKeyReadError" in caplog.text
 
 
 def test_start_wandb_run_passes_key_only_through_settings_with_timeouts(

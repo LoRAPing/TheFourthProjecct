@@ -10,6 +10,7 @@ from .answer_generation import (
     choose_generation_row,
     generate_with_saved_adapter,
 )
+from .errors import IncompleteRunExportError
 from .hub_publishing import (
     configure_hub_timeout,
     download_model_snapshot,
@@ -104,9 +105,29 @@ def read_trained_weight_identity(run_manifest: RunManifest) -> WeightIdentity:
     )
 
 
+def require_completed_run(run_paths: RunPaths, action: str) -> RunManifest:
+    run_manifest = read_run_manifest(run_paths.run_manifest_path)
+    training_steps = run_manifest["training_steps"]
+    total_steps = run_manifest["actual_config"]["total_steps"]
+    if (
+        run_manifest["status"] != "completed"
+        or training_steps is None
+        or training_steps < total_steps
+    ):
+        raise IncompleteRunExportError(
+            f"{run_paths.run_dir} 의 학습이 끝나지 않아 {action} 을 하지 않는다 "
+            f"(status={run_manifest['status']}, "
+            f"training_steps={training_steps}/{total_steps}, "
+            f"failure_stage={run_manifest['failure_stage']}). "
+            "9번 셀(재개)의 결과와 run_manifest.json 을 확인한다."
+        )
+    return run_manifest
+
+
 def save_final_adapter(
     session: TrainingSession, tokenizer: PreTrainedTokenizerBase, run_paths: RunPaths
 ) -> str:
+    require_completed_run(run_paths, "최종 어댑터 저장")
     final_model = require_session_model(session)
     final_model.save_pretrained(str(run_paths.final_adapter_dir))
     tokenizer.save_pretrained(str(run_paths.final_adapter_dir))
@@ -197,6 +218,7 @@ def publish_to_hub(settings: SftRunSettings, run_paths: RunPaths) -> str | None:
     if not is_hub_target_configured(settings):
         # print(HUB_SETTINGS_REQUIRED_MESSAGE)
         return None
+    require_completed_run(run_paths, "Hub 업로드")
     configure_hub_timeout(settings.hub_timeout_seconds)
     hub_token = read_hub_token(settings.hub_token_secret_name)
     update_run_manifest(
