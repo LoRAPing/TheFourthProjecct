@@ -28,11 +28,19 @@ class QdrantChunkWriteError(IngestError):
     pass
 
 
-class QdrantManifestWriteError(IngestError):
+class QdrantIndexAliasSwitchError(IngestError):
     pass
 
 
-class QdrantChunksNotWrittenError(IngestError):
+class QdrantCollectionCleanupError(IngestError):
+    pass
+
+
+class QdrantClientCloseError(IndexNotReadyError):
+    pass
+
+
+class QdrantManifestWriteError(IngestError):
     pass
 
 

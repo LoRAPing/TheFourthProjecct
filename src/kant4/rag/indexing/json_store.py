@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from collections.abc import Sequence
@@ -6,8 +7,11 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from kant4.rag.indexing.contents import IndexContents
+from kant4.rag.indexing.store import check_manifest_matches_index_name
 from kant4.shared_model.errors import IndexNotReadyError, IngestError, InvalidInputError
 from kant4.shared_model.types import Chunk, IndexManifest, RetrievedChunk
+
+logger = logging.getLogger(__name__)
 
 INDEX_FILE_SUFFIX = ".json"
 TEMPORARY_FILE_SUFFIX = ".tmp"
@@ -28,15 +32,17 @@ class JsonFileIndexStore:
         self._index_directory = index_directory
         self._contents_by_name: dict[str, IndexContents] = {}
 
-    def write_chunks(
+    def write_index(
         self,
         index_name: str,
         chunks: Sequence[Chunk],
         vectors: Sequence[Sequence[float]],
+        manifest: IndexManifest,
     ) -> None:
+        check_manifest_matches_index_name(index_name, manifest)
         contents = IndexContents(chunks, vectors)
         stored_index = StoredIndex(
-            manifest=None,
+            manifest=manifest,
             chunks=list(chunks),
             vectors=[list(vector) for vector in vectors],
         )
@@ -56,16 +62,6 @@ class JsonFileIndexStore:
     def read_manifest(self, index_name: str) -> IndexManifest | None:
         stored_index = self._read_stored_index(index_name)
         return None if stored_index is None else stored_index.manifest
-
-    def write_manifest(self, manifest: IndexManifest) -> None:
-        stored_index = self._read_stored_index(manifest.index_name)
-        if stored_index is None:
-            raise IngestError(
-                f"청크를 쓰기 전에는 매니페스트를 쓸 수 없다: {manifest.index_name}"
-            )
-        self._write_stored_index(
-            manifest.index_name, stored_index.model_copy(update={"manifest": manifest})
-        )
 
     def _build_index_path(self, index_name: str) -> Path:
         if not INDEX_NAME_PATTERN.fullmatch(index_name):
@@ -97,7 +93,19 @@ class JsonFileIndexStore:
             )
             os.replace(temporary_path, index_path)
         except OSError as error:
+            self._discard_temporary_file(temporary_path)
             raise IngestError(f"색인 파일을 쓰지 못했다: {index_path.name}") from error
+
+    def _discard_temporary_file(self, temporary_path: Path) -> None:
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError as error:
+            logger.warning(
+                "색인 임시 파일을 지우지 못했다 action=discard_index_temporary_file "
+                "error=%s file=%s",
+                type(error).__name__,
+                temporary_path.name,
+            )
 
     def _load_contents(self, index_name: str) -> IndexContents:
         loaded_contents = self._contents_by_name.get(index_name)

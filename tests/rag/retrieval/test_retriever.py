@@ -19,6 +19,7 @@ from tests.rag.builders import (
     build_indexed_fixture,
     build_mode_retriever,
     build_request_context,
+    write_index_with_default_manifest,
 )
 from tests.rag.conformance import (
     assert_retrieval_result_follows_contract,
@@ -121,7 +122,7 @@ async def test_retrieve_chunks_returns_empty_result_for_empty_index(
 ) -> None:
     indexed = build_indexed_fixture()
     empty_store = InMemoryIndexStore()
-    empty_store.write_chunks(FIXTURE_INDEX_NAME, [], [])
+    write_index_with_default_manifest(empty_store, FIXTURE_INDEX_NAME, [], [])
     retriever = build_mode_retriever(replace(indexed, store=empty_store))
     result = await retriever.retrieve_chunks(
         build_request(mode), build_request_context()

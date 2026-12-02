@@ -1,3 +1,4 @@
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 
@@ -13,6 +14,12 @@ from kant4.shared_model.errors import IngestError, InvalidInputError
 from kant4.shared_model.types import Chunk, IndexManifest
 
 MANIFEST_COLLECTION_SUFFIX = "__manifest"
+BUILD_COLLECTION_INFIX = "__build_"
+BUILD_ID_LENGTH = 12
+BUILD_SUFFIX_PATTERN = re.compile(
+    rf"{BUILD_COLLECTION_INFIX}[0-9a-f]{{{BUILD_ID_LENGTH}}}"
+)
+ENDS_WITH_BUILD_SUFFIX = re.compile(rf"{BUILD_SUFFIX_PATTERN.pattern}$")
 MANIFEST_POINT_ID = 1
 MANIFEST_PAYLOAD_KEY = "manifest"
 MANIFEST_VECTOR_SIZE = 1
@@ -30,10 +37,26 @@ def check_index_name(index_name: str) -> None:
         raise InvalidInputError(
             "색인 이름은 영문자·숫자로 시작하고 영문자·숫자·점·밑줄·하이픈만 쓴다"
         )
+    if ENDS_WITH_BUILD_SUFFIX.search(index_name):
+        raise InvalidInputError(
+            f"색인 이름은 {BUILD_COLLECTION_INFIX}와 영소문자·숫자 "
+            f"{BUILD_ID_LENGTH}자로 끝날 수 없다: {index_name}"
+        )
     if index_name.endswith(MANIFEST_COLLECTION_SUFFIX):
         raise InvalidInputError(
             f"색인 이름은 {MANIFEST_COLLECTION_SUFFIX} 로 끝날 수 없다: {index_name}"
         )
+
+
+def build_build_collection_name(index_name: str) -> str:
+    return f"{index_name}{BUILD_COLLECTION_INFIX}{uuid.uuid4().hex[:BUILD_ID_LENGTH]}"
+
+
+def is_build_collection_of(index_name: str, collection_name: str) -> bool:
+    if not collection_name.startswith(index_name):
+        return False
+    suffix = collection_name[len(index_name) :]
+    return BUILD_SUFFIX_PATTERN.fullmatch(suffix) is not None
 
 
 def build_manifest_collection_name(index_name: str) -> str:

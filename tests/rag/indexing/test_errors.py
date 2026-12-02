@@ -4,7 +4,6 @@ import pytest
 
 from kant4.rag.indexing import (
     QdrantChunkPayloadError,
-    QdrantChunksNotWrittenError,
     QdrantChunkWriteError,
     QdrantClientCreationError,
     QdrantIndexCollectionMissingError,
@@ -38,7 +37,6 @@ ERROR_TYPES_BY_CONTRACT_TYPE: list[tuple[type[ContractError], type[ContractError
     (QdrantIndexDeleteError, IngestError),
     (QdrantChunkWriteError, IngestError),
     (QdrantManifestWriteError, IngestError),
-    (QdrantChunksNotWrittenError, IngestError),
     (QdrantManifestReadError, IndexNotReadyError),
     (QdrantManifestPayloadError, IndexNotReadyError),
     (QdrantIndexCollectionMissingError, IndexNotReadyError),

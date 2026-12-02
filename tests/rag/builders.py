@@ -16,7 +16,7 @@ from kant4.model_client.transports import (
 from kant4.rag.answering import AnswerDefaults, RagAnswerService
 from kant4.rag.assembly import create_indexer
 from kant4.rag.context import ContextAssembler, TokenBudget
-from kant4.rag.indexing import InMemoryIndexStore, RagIndexer
+from kant4.rag.indexing import IndexStore, InMemoryIndexStore, RagIndexer
 from kant4.rag.retrieval import (
     Bm25Searcher,
     DenseSearcher,
@@ -54,6 +54,7 @@ from tests.model_client.builders import (
     build_embedder,
     build_reranker,
 )
+from tests.shared_model.factories import build_index_manifest
 
 FIXTURE_DOCUMENTS_DIR = (
     Path(__file__).resolve().parent.parent / "fixtures" / "documents"
@@ -365,3 +366,18 @@ def build_service_harness(
         ),
     )
     return ServiceHarness(service, chat_transport, recorder, retriever)
+
+
+def build_named_index_manifest(index_name: str = FIXTURE_INDEX_NAME) -> IndexManifest:
+    return build_index_manifest().model_copy(update={"index_name": index_name})
+
+
+def write_index_with_default_manifest(
+    store: IndexStore,
+    index_name: str,
+    chunks: Sequence[Chunk],
+    vectors: Sequence[Sequence[float]],
+) -> None:
+    store.write_index(
+        index_name, chunks, vectors, build_named_index_manifest(index_name)
+    )

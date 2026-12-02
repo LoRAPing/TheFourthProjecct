@@ -9,7 +9,12 @@ from kant4.rag.retrieval import (
     fuse_rankings_by_rrf,
 )
 from kant4.shared_model.types import Chunk, RetrievedChunk
-from tests.rag.builders import FixedQueryEmbedder, build_chunk, build_retrieved_chunks
+from tests.rag.builders import (
+    FixedQueryEmbedder,
+    build_chunk,
+    build_retrieved_chunks,
+    write_index_with_default_manifest,
+)
 
 INDEX_NAME = "hybrid-index"
 RESULT_LIMIT = 2
@@ -26,7 +31,9 @@ def build_hybrid_searcher() -> HybridSearcher:
         build_chunk("doc-3#0", "gamma"),
     ]
     store = InMemoryIndexStore()
-    store.write_chunks(INDEX_NAME, chunks, [[1.0, 0.0], [0.0, 1.0], [0.7, 0.7]])
+    write_index_with_default_manifest(
+        store, INDEX_NAME, chunks, [[1.0, 0.0], [0.0, 1.0], [0.7, 0.7]]
+    )
     dense_searcher = DenseSearcher(FixedQueryEmbedder([1.0, 0.0]), store, INDEX_NAME)
     return HybridSearcher(dense_searcher, Bm25Searcher(store, INDEX_NAME))
 

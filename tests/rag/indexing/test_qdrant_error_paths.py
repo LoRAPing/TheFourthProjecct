@@ -7,7 +7,7 @@ from qdrant_client import QdrantClient
 
 from kant4.rag.indexing import (
     QdrantChunkWriteError,
-    QdrantIndexDeleteError,
+    QdrantIndexAliasSwitchError,
     QdrantIndexStore,
     QdrantKeywordIndexLoadError,
     QdrantManifestReadError,
@@ -20,15 +20,19 @@ from kant4.shared_model.errors import (
     IngestError,
     RetrievalError,
 )
-from tests.rag.builders import FIXTURE_INDEX_NAME, STORE_CHUNKS, STORE_VECTORS
+from tests.rag.builders import (
+    FIXTURE_INDEX_NAME,
+    STORE_CHUNKS,
+    STORE_VECTORS,
+    write_index_with_default_manifest,
+)
 from tests.rag.indexing.qdrant_builders import (
     LEAKED_CREDENTIAL,
     build_client_failure,
     build_memory_qdrant_client,
     build_memory_qdrant_store,
-    make_client_method_fail,
+    make_client_method_fail_after_healthy_calls,
 )
-from tests.shared_model.factories import build_index_manifest
 
 StoreOperation = Callable[[QdrantIndexStore], None]
 
@@ -42,28 +46,22 @@ class ErrorPathCase:
     error_type: type[ContractError]
     contract_type: type[ContractError]
     action: str
+    healthy_call_count: int = 0
 
 
 def prepare_nothing(store: QdrantIndexStore) -> None:
     return None
 
 
-def prepare_chunks(store: QdrantIndexStore) -> None:
-    store.write_chunks(FIXTURE_INDEX_NAME, STORE_CHUNKS, STORE_VECTORS)
+def prepare_index_with_manifest(store: QdrantIndexStore) -> None:
+    write_index_with_default_manifest(
+        store, FIXTURE_INDEX_NAME, STORE_CHUNKS, STORE_VECTORS
+    )
 
 
-def prepare_chunks_and_manifest(store: QdrantIndexStore) -> None:
-    prepare_chunks(store)
-    write_manifest_operation(store)
-
-
-def write_chunks_operation(store: QdrantIndexStore) -> None:
-    store.write_chunks(FIXTURE_INDEX_NAME, STORE_CHUNKS, STORE_VECTORS)
-
-
-def write_manifest_operation(store: QdrantIndexStore) -> None:
-    store.write_manifest(
-        build_index_manifest().model_copy(update={"index_name": FIXTURE_INDEX_NAME})
+def write_index_operation(store: QdrantIndexStore) -> None:
+    write_index_with_default_manifest(
+        store, FIXTURE_INDEX_NAME, STORE_CHUNKS, STORE_VECTORS
     )
 
 
@@ -85,27 +83,27 @@ def search_by_keywords_operation(store: QdrantIndexStore) -> None:
 
 ERROR_PATH_CASES = [
     ErrorPathCase(
-        "delete_checks_existence",
-        "collection_exists",
-        write_chunks_operation,
+        "publish_alias_lookup",
+        "get_aliases",
+        write_index_operation,
         prepare_nothing,
-        QdrantIndexDeleteError,
+        QdrantIndexAliasSwitchError,
         IngestError,
-        "delete_qdrant_index",
+        "switch_qdrant_index_alias",
     ),
     ErrorPathCase(
-        "delete_removes_collection",
-        "delete_collection",
-        write_chunks_operation,
-        prepare_chunks,
-        QdrantIndexDeleteError,
+        "publish_alias_switch",
+        "update_collection_aliases",
+        write_index_operation,
+        prepare_index_with_manifest,
+        QdrantIndexAliasSwitchError,
         IngestError,
-        "delete_qdrant_index",
+        "switch_qdrant_index_alias",
     ),
     ErrorPathCase(
         "chunk_collection_creation",
         "create_collection",
-        write_chunks_operation,
+        write_index_operation,
         prepare_nothing,
         QdrantChunkWriteError,
         IngestError,
@@ -114,44 +112,37 @@ ERROR_PATH_CASES = [
     ErrorPathCase(
         "chunk_upsert",
         "upsert",
-        write_chunks_operation,
+        write_index_operation,
         prepare_nothing,
         QdrantChunkWriteError,
         IngestError,
         "write_qdrant_chunks",
     ),
     ErrorPathCase(
-        "manifest_existence_check",
-        "collection_exists",
-        write_manifest_operation,
-        prepare_chunks,
-        QdrantManifestWriteError,
-        IngestError,
-        "write_qdrant_manifest",
-    ),
-    ErrorPathCase(
         "manifest_upsert",
         "upsert",
-        write_manifest_operation,
-        prepare_chunks,
+        write_index_operation,
+        prepare_nothing,
         QdrantManifestWriteError,
         IngestError,
         "write_qdrant_manifest",
+        healthy_call_count=1,
     ),
     ErrorPathCase(
         "manifest_collection_creation",
         "create_collection",
-        write_manifest_operation,
-        prepare_chunks,
+        write_index_operation,
+        prepare_nothing,
         QdrantManifestWriteError,
         IngestError,
         "write_qdrant_manifest",
+        healthy_call_count=1,
     ),
     ErrorPathCase(
         "manifest_existence_read",
         "collection_exists",
         read_manifest_operation,
-        prepare_chunks,
+        prepare_index_with_manifest,
         QdrantManifestReadError,
         IndexNotReadyError,
         "read_qdrant_manifest",
@@ -160,14 +151,14 @@ ERROR_PATH_CASES = [
         "manifest_retrieve",
         "retrieve",
         read_manifest_operation,
-        prepare_chunks_and_manifest,
+        prepare_index_with_manifest,
         QdrantManifestReadError,
         IndexNotReadyError,
         "read_qdrant_manifest",
     ),
     ErrorPathCase(
-        "vector_existence_check_after_rejected_query",
-        "collection_exists",
+        "vector_alias_lookup_after_rejected_query",
+        "get_aliases",
         search_by_vector_operation,
         prepare_nothing,
         QdrantVectorSearchError,
@@ -178,7 +169,7 @@ ERROR_PATH_CASES = [
         "vector_point_count_after_rejected_query",
         "count",
         search_by_vector_with_other_dimension_operation,
-        prepare_chunks,
+        prepare_index_with_manifest,
         QdrantVectorSearchError,
         RetrievalError,
         "search_qdrant_by_vector",
@@ -187,16 +178,16 @@ ERROR_PATH_CASES = [
         "vector_query",
         "query_points",
         search_by_vector_operation,
-        prepare_chunks,
+        prepare_index_with_manifest,
         QdrantVectorSearchError,
         RetrievalError,
         "search_qdrant_by_vector",
     ),
     ErrorPathCase(
-        "keyword_existence_check",
-        "collection_exists",
+        "keyword_alias_lookup",
+        "get_aliases",
         search_by_keywords_operation,
-        prepare_chunks,
+        prepare_index_with_manifest,
         QdrantKeywordIndexLoadError,
         RetrievalError,
         "load_qdrant_keyword_index",
@@ -205,7 +196,7 @@ ERROR_PATH_CASES = [
         "keyword_scroll",
         "scroll",
         search_by_keywords_operation,
-        prepare_chunks,
+        prepare_index_with_manifest,
         QdrantKeywordIndexLoadError,
         RetrievalError,
         "load_qdrant_keyword_index",
@@ -226,7 +217,9 @@ def test_client_failure_becomes_the_named_error_with_the_cause_attached(
 ) -> None:
     store, client = prepare_store(case)
     failure = build_client_failure()
-    make_client_method_fail(monkeypatch, client, case.failing_method, failure)
+    make_client_method_fail_after_healthy_calls(
+        monkeypatch, client, case.failing_method, failure, case.healthy_call_count
+    )
     with pytest.raises(case.error_type) as raised:
         case.operation(store)
     assert type(raised.value) is case.error_type
@@ -241,8 +234,12 @@ def test_client_failure_logs_action_error_name_and_index_name(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     store, client = prepare_store(case)
-    make_client_method_fail(
-        monkeypatch, client, case.failing_method, build_client_failure()
+    make_client_method_fail_after_healthy_calls(
+        monkeypatch,
+        client,
+        case.failing_method,
+        build_client_failure(),
+        case.healthy_call_count,
     )
     caplog.set_level(logging.WARNING)
     with pytest.raises(case.error_type):
@@ -265,8 +262,12 @@ def test_client_failure_keeps_credentials_out_of_logs_and_error_message(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     store, client = prepare_store(case)
-    make_client_method_fail(
-        monkeypatch, client, case.failing_method, build_client_failure()
+    make_client_method_fail_after_healthy_calls(
+        monkeypatch,
+        client,
+        case.failing_method,
+        build_client_failure(),
+        case.healthy_call_count,
     )
     caplog.set_level(logging.DEBUG)
     with pytest.raises(case.error_type) as raised:

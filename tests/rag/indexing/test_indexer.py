@@ -1,4 +1,5 @@
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from kant4.shared_model.errors import IngestError, ModelCallError
 from kant4.shared_model.types import (
     Chunk,
     IndexBuildRequest,
+    IndexManifest,
     IndexProgress,
     SourceDocument,
 )
@@ -337,3 +339,47 @@ def test_build_index_records_duplicate_chunk_id_in_failures(tmp_path: Path) -> N
 
 def test_get_manifest_returns_none_for_unknown_index() -> None:
     assert build_indexer().get_manifest("unknown") is None
+
+
+def test_build_index_writes_chunks_and_manifest_with_one_store_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = InMemoryIndexStore()
+    write_calls: list[str] = []
+    original_write_index = store.write_index
+
+    def record_write_index(
+        index_name: str,
+        chunks: Sequence[Chunk],
+        vectors: Sequence[Sequence[float]],
+        manifest: IndexManifest,
+    ) -> None:
+        write_calls.append(index_name)
+        original_write_index(index_name, chunks, vectors, manifest)
+
+    monkeypatch.setattr(store, "write_index", record_write_index)
+    manifest = build_indexer(store).build_index(build_request())
+    assert write_calls == [FIXTURE_INDEX_NAME]
+    assert store.read_manifest(FIXTURE_INDEX_NAME) == manifest
+
+
+def test_build_index_keeps_previous_index_when_the_store_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = InMemoryIndexStore()
+    write_document(tmp_path, "doc", "첫 번째 본문")
+    first_manifest = build_indexer(store).build_index(build_request(tmp_path))
+
+    def fail_to_write_index(
+        index_name: str,
+        chunks: Sequence[Chunk],
+        vectors: Sequence[Sequence[float]],
+        manifest: IndexManifest,
+    ) -> None:
+        raise IngestError("injected")
+
+    monkeypatch.setattr(store, "write_index", fail_to_write_index)
+    write_document(tmp_path, "doc", "두 번째 본문")
+    with pytest.raises(IngestError):
+        build_indexer(store).build_index(build_request(tmp_path, rebuild=True))
+    assert store.read_manifest(FIXTURE_INDEX_NAME) == first_manifest

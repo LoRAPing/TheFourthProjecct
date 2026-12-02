@@ -127,12 +127,13 @@ class RagIndexer:
                 f"{summarize_failures(failures)}"
             )
         vectors = self._embed_chunks(deduplicated.chunks, reporter)
-        self._store.write_chunks(request.index_name, deduplicated.chunks, vectors)
+        manifest = self._build_manifest(request, deduplicated, failures)
+        self._store.write_index(
+            request.index_name, deduplicated.chunks, vectors, manifest
+        )
         reporter.report_stage(
             UPSERT_STAGE, len(deduplicated.chunks), len(deduplicated.chunks)
         )
-        manifest = self._build_manifest(request, deduplicated, failures)
-        self._store.write_manifest(manifest)
         return manifest
 
     def get_manifest(self, index_name: str) -> IndexManifest | None:

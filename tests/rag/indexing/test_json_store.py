@@ -12,18 +12,19 @@ from tests.rag.builders import (
     FIXTURE_INDEX_NAME,
     STORE_CHUNKS,
     STORE_VECTORS,
+    build_named_index_manifest,
+    write_index_with_default_manifest,
 )
-from tests.shared_model.factories import build_index_manifest
 
 CHUNKS = STORE_CHUNKS
 VECTORS = STORE_VECTORS
 
 
-def test_write_chunks_creates_one_json_file_named_after_the_index(
+def test_write_index_creates_one_json_file_named_after_the_index(
     tmp_path: Path,
 ) -> None:
     store = JsonFileIndexStore(tmp_path / "index")
-    store.write_chunks(FIXTURE_INDEX_NAME, CHUNKS, VECTORS)
+    write_index_with_default_manifest(store, FIXTURE_INDEX_NAME, CHUNKS, VECTORS)
     assert [path.name for path in (tmp_path / "index").iterdir()] == [
         f"{FIXTURE_INDEX_NAME}.json"
     ]
@@ -31,11 +32,8 @@ def test_write_chunks_creates_one_json_file_named_after_the_index(
 
 def test_new_store_instance_reads_what_another_instance_wrote(tmp_path: Path) -> None:
     writer = JsonFileIndexStore(tmp_path)
-    writer.write_chunks(FIXTURE_INDEX_NAME, CHUNKS, VECTORS)
-    manifest = build_index_manifest().model_copy(
-        update={"index_name": FIXTURE_INDEX_NAME}
-    )
-    writer.write_manifest(manifest)
+    manifest = build_named_index_manifest()
+    writer.write_index(FIXTURE_INDEX_NAME, CHUNKS, VECTORS, manifest)
     reader = JsonFileIndexStore(tmp_path)
     assert reader.read_manifest(FIXTURE_INDEX_NAME) == manifest
     ranked = reader.search_by_vector(FIXTURE_INDEX_NAME, [1.0, 0.0], 10)
@@ -46,12 +44,9 @@ def test_new_store_instance_reads_what_another_instance_wrote(tmp_path: Path) ->
     )
 
 
-def test_write_chunks_leaves_no_temporary_file_behind(tmp_path: Path) -> None:
+def test_write_index_leaves_no_temporary_file_behind(tmp_path: Path) -> None:
     store = JsonFileIndexStore(tmp_path)
-    store.write_chunks(FIXTURE_INDEX_NAME, CHUNKS, VECTORS)
-    store.write_manifest(
-        build_index_manifest().model_copy(update={"index_name": FIXTURE_INDEX_NAME})
-    )
+    write_index_with_default_manifest(store, FIXTURE_INDEX_NAME, CHUNKS, VECTORS)
     assert [path.suffix for path in tmp_path.iterdir()] == [".json"]
 
 
@@ -69,16 +64,18 @@ def test_read_manifest_raises_index_not_ready_for_file_that_is_not_utf8(
         JsonFileIndexStore(tmp_path).read_manifest(FIXTURE_INDEX_NAME)
 
 
-def test_write_chunks_keeps_previous_file_when_temporary_file_cannot_be_written(
+def test_write_index_keeps_previous_file_when_temporary_file_cannot_be_written(
     tmp_path: Path,
 ) -> None:
     store = JsonFileIndexStore(tmp_path)
-    store.write_chunks(FIXTURE_INDEX_NAME, CHUNKS, VECTORS)
+    write_index_with_default_manifest(store, FIXTURE_INDEX_NAME, CHUNKS, VECTORS)
     index_path = tmp_path / f"{FIXTURE_INDEX_NAME}.json"
     previous_bytes = index_path.read_bytes()
     (tmp_path / f"{FIXTURE_INDEX_NAME}.json.tmp").mkdir()
     with pytest.raises(IngestError, match="색인 파일을 쓰지 못했다"):
-        store.write_chunks(FIXTURE_INDEX_NAME, CHUNKS[:1], VECTORS[:1])
+        write_index_with_default_manifest(
+            store, FIXTURE_INDEX_NAME, CHUNKS[:1], VECTORS[:1]
+        )
     assert index_path.read_bytes() == previous_bytes
 
 
@@ -98,14 +95,31 @@ def test_store_rejects_index_names_that_could_leave_the_folder(
 ) -> None:
     store = JsonFileIndexStore(tmp_path)
     with pytest.raises(InvalidInputError, match="색인 이름"):
-        store.write_chunks(bad_name, CHUNKS, VECTORS)
+        write_index_with_default_manifest(store, bad_name, CHUNKS, VECTORS)
     with pytest.raises(InvalidInputError, match="색인 이름"):
         store.read_manifest(bad_name)
 
 
 def test_store_creates_missing_index_folder_on_first_write(tmp_path: Path) -> None:
     index_directory = tmp_path / "nested" / "index"
-    JsonFileIndexStore(index_directory).write_chunks(
-        FIXTURE_INDEX_NAME, CHUNKS, VECTORS
+    write_index_with_default_manifest(
+        JsonFileIndexStore(index_directory), FIXTURE_INDEX_NAME, CHUNKS, VECTORS
     )
     assert (index_directory / f"{FIXTURE_INDEX_NAME}.json").is_file()
+
+
+def test_write_index_removes_the_temporary_file_when_the_replace_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = JsonFileIndexStore(tmp_path)
+    write_index_with_default_manifest(store, FIXTURE_INDEX_NAME, CHUNKS, VECTORS)
+
+    def fail_to_replace(source: Path, destination: Path) -> None:
+        raise PermissionError("locked")
+
+    monkeypatch.setattr("kant4.rag.indexing.json_store.os.replace", fail_to_replace)
+    with pytest.raises(IngestError, match="색인 파일을 쓰지 못했다"):
+        write_index_with_default_manifest(
+            store, FIXTURE_INDEX_NAME, CHUNKS[:1], VECTORS[:1]
+        )
+    assert [path.name for path in tmp_path.iterdir()] == [f"{FIXTURE_INDEX_NAME}.json"]

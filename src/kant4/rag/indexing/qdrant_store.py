@@ -7,10 +7,9 @@ from qdrant_client.models import Distance, ScoredPoint, VectorParams
 
 from kant4.rag.indexing.contents import ChunkKeywordRanker, rank_scored_chunks
 from kant4.rag.indexing.errors import (
-    QdrantChunksNotWrittenError,
     QdrantChunkWriteError,
+    QdrantClientCloseError,
     QdrantIndexCollectionMissingError,
-    QdrantIndexDeleteError,
     QdrantKeywordIndexLoadError,
     QdrantManifestReadError,
     QdrantManifestWriteError,
@@ -18,10 +17,12 @@ from kant4.rag.indexing.errors import (
     build_logged_error,
     wrap_qdrant_errors,
 )
+from kant4.rag.indexing.qdrant_collections import QdrantCollectionCatalog
 from kant4.rag.indexing.qdrant_payload import (
     MANIFEST_POINT_ID,
     MANIFEST_VECTOR_SIZE,
     UPSERT_BATCH_SIZE,
+    build_build_collection_name,
     build_chunk_point,
     build_manifest_collection_name,
     build_manifest_point,
@@ -30,40 +31,51 @@ from kant4.rag.indexing.qdrant_payload import (
     read_chunk_from_payload,
     read_manifest_from_payload,
 )
+from kant4.rag.indexing.store import check_manifest_matches_index_name
 from kant4.shared_model.types import Chunk, IndexManifest, RetrievedChunk
 
 SCROLL_PAGE_SIZE = 512
 REJECTED_QUERY_ERRORS = (UnexpectedResponse, ValueError)
 
-DELETE_INDEX_ACTION = "delete_qdrant_index"
+CLOSE_CLIENT_ACTION = "close_qdrant_client"
 WRITE_CHUNKS_ACTION = "write_qdrant_chunks"
 WRITE_MANIFEST_ACTION = "write_qdrant_manifest"
 READ_MANIFEST_ACTION = "read_qdrant_manifest"
 SEARCH_BY_VECTOR_ACTION = "search_qdrant_by_vector"
 LOAD_KEYWORD_INDEX_ACTION = "load_qdrant_keyword_index"
-CHECK_CHUNKS_WRITTEN_ACTION = "check_qdrant_chunks_written"
 
 
 class QdrantIndexStore:
     def __init__(self, client: QdrantClient, request_timeout_seconds: int) -> None:
         self._client = client
         self._request_timeout_seconds = request_timeout_seconds
+        self._catalog = QdrantCollectionCatalog(client, request_timeout_seconds)
         self._keyword_rankers_by_name: dict[str, ChunkKeywordRanker] = {}
         self._keyword_rankers_lock = threading.Lock()
 
-    def write_chunks(
+    def write_index(
         self,
         index_name: str,
         chunks: Sequence[Chunk],
         vectors: Sequence[Sequence[float]],
+        manifest: IndexManifest,
     ) -> None:
         check_index_name(index_name)
+        check_manifest_matches_index_name(index_name, manifest)
         vector_size = find_collection_vector_size(chunks, vectors)
+        build_collection_name = build_build_collection_name(index_name)
+        try:
+            self._write_build_collection(
+                index_name, build_collection_name, vector_size, (chunks, vectors)
+            )
+            self._write_build_manifest(index_name, build_collection_name, manifest)
+        except BaseException:
+            self._catalog.discard_unpublished_collection(
+                index_name, build_collection_name
+            )
+            raise
+        self._catalog.publish_collection(index_name, build_collection_name)
         self._discard_keyword_ranker(index_name)
-        self._delete_index_collections(index_name)
-        with wrap_qdrant_errors(QdrantChunkWriteError, WRITE_CHUNKS_ACTION, index_name):
-            self._create_cosine_collection(index_name, vector_size)
-            self._upsert_chunk_batches(index_name, chunks, vectors)
 
     def search_by_vector(
         self, index_name: str, query_vector: Sequence[float], limit: int
@@ -92,47 +104,44 @@ class QdrantIndexStore:
             return None
         return read_manifest_from_payload(manifest_payload, index_name)
 
-    def write_manifest(self, manifest: IndexManifest) -> None:
-        index_name = manifest.index_name
-        check_index_name(index_name)
+    def close(self) -> None:
+        with wrap_qdrant_errors(QdrantClientCloseError, CLOSE_CLIENT_ACTION, None):
+            self._client.close()
+
+    def _write_build_collection(
+        self,
+        index_name: str,
+        build_collection_name: str,
+        vector_size: int,
+        chunks_with_vectors: tuple[Sequence[Chunk], Sequence[Sequence[float]]],
+    ) -> None:
+        chunks, vectors = chunks_with_vectors
+        with wrap_qdrant_errors(QdrantChunkWriteError, WRITE_CHUNKS_ACTION, index_name):
+            self._catalog.create_cosine_collection(build_collection_name, vector_size)
+            self._upsert_chunk_batches(build_collection_name, chunks, vectors)
+
+    def _write_build_manifest(
+        self, index_name: str, build_collection_name: str, manifest: IndexManifest
+    ) -> None:
         with wrap_qdrant_errors(
             QdrantManifestWriteError, WRITE_MANIFEST_ACTION, index_name
         ):
-            self._require_chunks_written(index_name)
-            self._upsert_manifest_point(manifest)
+            self._upsert_manifest_point(build_collection_name, manifest)
 
     def _discard_keyword_ranker(self, index_name: str) -> None:
         with self._keyword_rankers_lock:
             self._keyword_rankers_by_name.pop(index_name, None)
 
-    def _delete_index_collections(self, index_name: str) -> None:
-        collection_names = (build_manifest_collection_name(index_name), index_name)
-        with wrap_qdrant_errors(
-            QdrantIndexDeleteError, DELETE_INDEX_ACTION, index_name
-        ):
-            for collection_name in collection_names:
-                if self._client.collection_exists(collection_name):
-                    self._client.delete_collection(
-                        collection_name, timeout=self._request_timeout_seconds
-                    )
-
-    def _create_cosine_collection(self, collection_name: str, vector_size: int) -> None:
-        self._client.create_collection(
-            collection_name,
-            vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
-            timeout=self._request_timeout_seconds,
-        )
-
     def _upsert_chunk_batches(
         self,
-        index_name: str,
+        collection_name: str,
         chunks: Sequence[Chunk],
         vectors: Sequence[Sequence[float]],
     ) -> None:
         for start in range(0, len(chunks), UPSERT_BATCH_SIZE):
             stop = start + UPSERT_BATCH_SIZE
             self._client.upsert(
-                index_name,
+                collection_name,
                 points=[
                     build_chunk_point(chunk, vector)
                     for chunk, vector in zip(
@@ -143,7 +152,7 @@ class QdrantIndexStore:
             )
 
     def _require_chunk_collection(self, index_name: str, action: str) -> None:
-        if not self._client.collection_exists(index_name):
+        if self._catalog.resolve_physical_name(index_name) is None:
             raise build_logged_error(
                 QdrantIndexCollectionMissingError,
                 action,
@@ -224,10 +233,11 @@ class QdrantIndexStore:
                 return payloads
 
     def _retrieve_manifest_payload(self, index_name: str) -> dict[str, object] | None:
-        manifest_collection_name = build_manifest_collection_name(index_name)
-        if not self._client.collection_exists(manifest_collection_name):
+        physical_name = self._catalog.resolve_physical_name(index_name)
+        if physical_name is None:
             return None
-        if not self._client.collection_exists(index_name):
+        manifest_collection_name = build_manifest_collection_name(physical_name)
+        if not self._client.collection_exists(manifest_collection_name):
             return None
         records = self._client.retrieve(
             manifest_collection_name,
@@ -238,25 +248,17 @@ class QdrantIndexStore:
         )
         return records[0].payload if records else None
 
-    def _require_chunks_written(self, index_name: str) -> None:
-        if not self._client.collection_exists(index_name):
-            raise build_logged_error(
-                QdrantChunksNotWrittenError,
-                CHECK_CHUNKS_WRITTEN_ACTION,
-                index_name,
-                f"청크를 쓰기 전에는 매니페스트를 쓸 수 없다: {index_name}",
-            )
-
-    def _upsert_manifest_point(self, manifest: IndexManifest) -> None:
-        manifest_collection_name = build_manifest_collection_name(manifest.index_name)
-        if not self._client.collection_exists(manifest_collection_name):
-            self._client.create_collection(
-                manifest_collection_name,
-                vectors_config=VectorParams(
-                    size=MANIFEST_VECTOR_SIZE, distance=Distance.EUCLID
-                ),
-                timeout=self._request_timeout_seconds,
-            )
+    def _upsert_manifest_point(
+        self, build_collection_name: str, manifest: IndexManifest
+    ) -> None:
+        manifest_collection_name = build_manifest_collection_name(build_collection_name)
+        self._client.create_collection(
+            manifest_collection_name,
+            vectors_config=VectorParams(
+                size=MANIFEST_VECTOR_SIZE, distance=Distance.EUCLID
+            ),
+            timeout=self._request_timeout_seconds,
+        )
         self._client.upsert(
             manifest_collection_name,
             points=[build_manifest_point(manifest)],
