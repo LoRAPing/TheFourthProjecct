@@ -10,6 +10,7 @@ from kant4.model_client.transports import (
     FakeChatTransport,
     FakeEmbeddingTransport,
     FakeRerankTransport,
+    HttpEmbeddingTransport,
     RerankTransport,
     build_echo_reply,
     count_whitespace_tokens,
@@ -30,9 +31,26 @@ def raise_unimplemented_transport(kind: TransportKind, role_label: str) -> NoRet
     raise InvalidInputError(f"미구현 전달 방식: {kind.value} (역할: {role_label})")
 
 
+def create_http_embedding_transport(
+    settings: EmbeddingSettings,
+) -> HttpEmbeddingTransport:
+    endpoint = settings.endpoint
+    if endpoint.base_url is None:
+        raise InvalidInputError("EMBEDDING_BASE_URL 값이 필요하다")
+    if endpoint.api_token is None:
+        raise InvalidInputError("EMBEDDING_API_TOKEN 값이 필요하다")
+    return HttpEmbeddingTransport(
+        base_url=endpoint.base_url,
+        api_token=endpoint.api_token,
+        dimension=settings.dimension,
+    )
+
+
 def create_embedding_transport(settings: EmbeddingSettings) -> EmbeddingTransport:
     if settings.endpoint.transport is TransportKind.FAKE:
         return FakeEmbeddingTransport(dimension=settings.dimension)
+    if settings.endpoint.transport is TransportKind.HTTP:
+        return create_http_embedding_transport(settings)
     raise_unimplemented_transport(settings.endpoint.transport, "embedding")
 
 

@@ -65,6 +65,7 @@ RERANK_PREFIX = "RERANK"
 GENERATION_BASE_PREFIX = "GENERATION_BASE"
 GENERATION_TUNED_PREFIX = "GENERATION_TUNED"
 JUDGE_PREFIX = "JUDGE"
+EMBEDDING_API_CREDENTIAL_NAME = "EMBEDDING_API_TOKEN"
 EMBEDDING_DIMENSION_NAME = "EMBEDDING_DIMENSION"
 EMBEDDING_MAX_INPUT_TOKENS_NAME = "EMBEDDING_MAX_INPUT_TOKENS"
 EMBEDDING_QUERY_PREFIX_NAME = "EMBEDDING_QUERY_PREFIX"
@@ -126,11 +127,20 @@ def load_endpoint_settings(
     )
 
 
+def load_embedding_endpoint_settings(
+    reader: EnvironmentReader,
+) -> ModelEndpointSettings:
+    endpoint = load_endpoint_settings(
+        reader, EMBEDDING_PREFIX, DEFAULT_EMBEDDING_MODEL_NAME
+    )
+    if endpoint.transport is TransportKind.HTTP and endpoint.api_token is None:
+        raise SettingsError(EMBEDDING_API_CREDENTIAL_NAME, "값이 필요하다")
+    return endpoint
+
+
 def load_embedding_settings(reader: EnvironmentReader) -> EmbeddingSettings:
     return EmbeddingSettings(
-        endpoint=load_endpoint_settings(
-            reader, EMBEDDING_PREFIX, DEFAULT_EMBEDDING_MODEL_NAME
-        ),
+        endpoint=load_embedding_endpoint_settings(reader),
         dimension=reader.read_int(
             EMBEDDING_DIMENSION_NAME, DEFAULT_EMBEDDING_DIMENSION, MIN_TOKEN_LIMIT
         ),
@@ -139,10 +149,10 @@ def load_embedding_settings(reader: EnvironmentReader) -> EmbeddingSettings:
             DEFAULT_EMBEDDING_MAX_INPUT_TOKENS,
             MIN_TOKEN_LIMIT,
         ),
-        query_prefix=reader.read_exact_text(
+        query_prefix=reader.read_text_allowing_empty(
             EMBEDDING_QUERY_PREFIX_NAME, DEFAULT_EMBEDDING_QUERY_PREFIX
         ),
-        document_prefix=reader.read_exact_text(
+        document_prefix=reader.read_text_allowing_empty(
             EMBEDDING_DOCUMENT_PREFIX_NAME, DEFAULT_EMBEDDING_DOCUMENT_PREFIX
         ),
     )
