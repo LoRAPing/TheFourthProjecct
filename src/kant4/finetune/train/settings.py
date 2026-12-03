@@ -1,3 +1,5 @@
+"""모델, 토큰 길이, LoRA, 배치, optimizer 설정"""
+
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal, TypedDict
@@ -134,7 +136,6 @@ def resolve_tokenizer_source(settings: SftRunSettings) -> TokenizerSource:
 
 class ActualConfig(TypedDict):
     max_total_tokens: int
-    training_max_length: int
     micro_batch_size: int
     gradient_accumulation_steps: int
     target_effective_batch_size: int
@@ -193,13 +194,12 @@ def build_profile_record(profile: TrainProfile) -> ProfileRecord:
 
 
 def build_actual_config(
-    settings: SftRunSettings, profile_choice: ProfileChoice, training_max_length: int
+    settings: SftRunSettings, profile_choice: ProfileChoice
 ) -> ActualConfig:
     profile = profile_choice.profile
     tokenizer_source = resolve_tokenizer_source(settings)
     return ActualConfig(
         max_total_tokens=settings.max_total_tokens,
-        training_max_length=training_max_length,
         micro_batch_size=profile.micro_batch_size,
         gradient_accumulation_steps=profile.gradient_accumulation_steps,
         target_effective_batch_size=profile.micro_batch_size

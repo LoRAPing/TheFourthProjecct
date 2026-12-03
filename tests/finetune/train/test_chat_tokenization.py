@@ -1,18 +1,22 @@
 import pytest
 
 from kant4.finetune.train.chat_tokenization import (
+    DISCLOSURE_QA_SYSTEM_INSTRUCTION,
     IGNORE_LABEL_ID,
     ExcludedReason,
+    PreparedRow,
     TrainingExample,
     build_chat_messages,
+    build_disclosure_qa_user_message,
     build_training_example,
     compute_generation_budget,
+    compute_training_examples_sha256,
+    order_training_rows,
     render_inference_prompt,
     resolve_end_of_turn_id,
     verify_template_alignment,
 )
 from kant4.finetune.train.jsonl_source import QaRecord
-from kant4.finetune.train.prompts import DISCLOSURE_QA_SYSTEM_INSTRUCTION
 from kant4.finetune.train.settings import SftRunSettings
 from tests.finetune.train.fakes import FakeQwenTokenizer
 
@@ -112,7 +116,7 @@ def test_build_training_example_masks_everything_but_answer_and_end_token(
     assert example.attention_mask == [1] * len(example.input_ids)
 
 
-def test_build_training_example_keeps_rows_over_token_limit(
+def test_build_training_example_keeps_limit_and_excludes_one_token_over(
     fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
 ) -> None:
     base_example = build_valid_example(
@@ -131,9 +135,10 @@ def test_build_training_example_keeps_rows_over_token_limit(
 
     assert isinstance(fitting_example, TrainingExample)
     assert len(fitting_example.input_ids) == sft_settings.max_total_tokens == 4096
-    assert isinstance(overflowing_example, TrainingExample)
-    assert len(overflowing_example.input_ids) == 4097
-    assert overflowing_example.attention_mask == [1] * 4097
+    assert fitting_example.attention_mask == [1] * 4096
+    assert overflowing_example == ExcludedReason(
+        code="token_limit", detail="합산 4097 토큰 > 상한 4096", token_count=4097
+    )
 
 
 def test_build_training_example_excludes_empty_answer(
@@ -192,3 +197,83 @@ def test_compute_generation_budget_limits_output_and_reports_skip(
 
     assert budget["max_new_tokens"] == expected_max_new_tokens
     assert (budget["skip_reason"] is not None) is expect_skip
+
+
+def test_system_instruction_asks_for_korean_answer_grounded_in_disclosure() -> None:
+    assert "공시 지문" in DISCLOSURE_QA_SYSTEM_INSTRUCTION
+    assert "한국어" in DISCLOSURE_QA_SYSTEM_INSTRUCTION
+
+
+def test_build_disclosure_qa_user_message_puts_context_before_question() -> None:
+    user_message = build_disclosure_qa_user_message("매출 {단위: 억원} 10", "매출은?")
+
+    assert "매출 {단위: 억원} 10" in user_message
+    assert user_message.index("매출 {단위") < user_message.index("매출은?")
+
+
+def build_prepared_row(row_number: int, token_count: int) -> PreparedRow:
+    return PreparedRow(
+        row_number=row_number,
+        record=QaRecord("지문", "질문", "답", record_id=None, doc_id=None),
+        example=TrainingExample(
+            input_ids=[1] * token_count,
+            attention_mask=[1] * token_count,
+            labels=[1] * token_count,
+            prompt_length=0,
+        ),
+    )
+
+
+def build_rows() -> list[PreparedRow]:
+    return [
+        build_prepared_row(row_number, 10 + row_number) for row_number in range(1, 11)
+    ] + [build_prepared_row(20, 2000)]
+
+
+def test_order_training_rows_is_deterministic_for_same_rows_and_seed() -> None:
+    first_order = order_training_rows(
+        build_rows(), data_seed=3407, max_train_samples=None
+    )
+    reversed_input_order = order_training_rows(
+        list(reversed(build_rows())), data_seed=3407, max_train_samples=None
+    )
+
+    assert [row.row_number for row in first_order] == [
+        row.row_number for row in reversed_input_order
+    ]
+    assert sorted(row.row_number for row in first_order) == [*range(1, 11), 20]
+    assert [row.row_number for row in first_order[1:]] != list(range(1, 11))
+
+
+def test_order_training_rows_puts_longest_first_and_keeps_it_when_truncating() -> None:
+    ordered_rows = order_training_rows(build_rows(), data_seed=1, max_train_samples=8)
+
+    assert len(ordered_rows) == 8
+    assert ordered_rows[0].row_number == 20
+
+
+def test_order_training_rows_accepts_empty_input() -> None:
+    assert order_training_rows([], data_seed=3407, max_train_samples=None) == []
+
+
+def test_compute_training_examples_sha256_changes_with_tokens_labels_and_order() -> (
+    None
+):
+    rows = build_rows()
+    relabeled_row = PreparedRow(
+        row_number=rows[0].row_number,
+        record=rows[0].record,
+        example=TrainingExample(
+            input_ids=rows[0].example.input_ids,
+            attention_mask=rows[0].example.attention_mask,
+            labels=[-100, *rows[0].example.labels[1:]],
+            prompt_length=1,
+        ),
+    )
+
+    base_hash = compute_training_examples_sha256(rows)
+
+    assert base_hash == compute_training_examples_sha256(build_rows())
+    assert len(base_hash) == 64
+    assert compute_training_examples_sha256([relabeled_row, *rows[1:]]) != base_hash
+    assert compute_training_examples_sha256(list(reversed(rows))) != base_hash

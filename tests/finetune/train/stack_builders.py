@@ -3,13 +3,13 @@ from peft import LoraConfig, PeftModel, get_peft_model
 from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
 
+from kant4.finetune.train.chat_tokenization import (
+    DISCLOSURE_QA_SYSTEM_INSTRUCTION,
+    DISCLOSURE_QA_USER_TEMPLATE,
+)
 from kant4.finetune.train.model_setup import (
     QuantizationReport,
     TrainableParameterReport,
-)
-from kant4.finetune.train.prompts import (
-    DISCLOSURE_QA_SYSTEM_INSTRUCTION,
-    DISCLOSURE_QA_USER_TEMPLATE,
 )
 from kant4.finetune.train.session_check import (
     FreeVramReport,

@@ -3,7 +3,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, TypedDict
 
-from .errors import WandbApiKeyReadError, WandbRunFinishError, WandbRunStartError
 from .hub_publishing import redact_secret
 from .jsonl_source import JsonValue
 from .manifests import CheckStatus
@@ -16,6 +15,18 @@ SUCCESS_EXIT_CODE = 0
 FAILURE_EXIT_CODE = 1
 
 logger = logging.getLogger(__name__)
+
+
+class WandbRunStartError(Exception):
+    pass
+
+
+class WandbRunFinishError(Exception):
+    pass
+
+
+class WandbApiKeyReadError(Exception):
+    pass
 
 
 class WandbSummary(Protocol):

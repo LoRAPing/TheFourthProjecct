@@ -4,12 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from kant4.finetune.train.errors import (
+from kant4.finetune.train.experiment_tracking import (
     WandbApiKeyReadError,
     WandbRunFinishError,
     WandbRunStartError,
-)
-from kant4.finetune.train.experiment_tracking import (
     WandbRunTarget,
     build_wandb_record,
     finish_wandb_run,

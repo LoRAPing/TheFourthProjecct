@@ -1,3 +1,6 @@
+"""GPU·BF16·VRAM·저장 공간·재개 경로 확인"""
+# 상세 진단은 줄일 수 있음, GPU·VRAM 부분은 학습 코드도 사용
+
 import importlib.metadata
 import platform
 import re

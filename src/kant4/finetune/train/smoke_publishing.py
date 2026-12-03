@@ -1,3 +1,6 @@
+"""학습 완료 확인, 최종 어뎁터 저장, 로컬 및 HUB재로드 검증"""
+# 로컬 저장·재로드 부분은 유지. 요약 출력은 축소 후보
+
 from dataclasses import dataclass
 from typing import cast
 
@@ -10,7 +13,6 @@ from .answer_generation import (
     choose_generation_row,
     generate_with_saved_adapter,
 )
-from .errors import IncompleteRunExportError
 from .hub_publishing import (
     configure_hub_timeout,
     download_model_snapshot,
@@ -25,7 +27,6 @@ from .manifests import (
     CheckStatus,
     RestoreStatus,
     RunManifest,
-    read_dataset_manifest,
     read_run_manifest,
     update_run_manifest,
 )
@@ -36,13 +37,11 @@ from .model_setup import (
     release_gpu_memory,
     require_session_model,
 )
-from .oom_search import AttemptRecord, build_search_key, read_attempt_records
-from .settings import ActualConfig, SftRunSettings
+from .settings import SftRunSettings
 from .sft_training import summarize_exception
 from .smoke_pipeline import (
     PreparedData,
     RunPaths,
-    build_attempt_log_path,
     convert_passed_to_check_status,
     record_pipeline_check,
 )
@@ -63,6 +62,10 @@ RESTORE_STATUS_LABELS: dict[RestoreStatus, str] = {
     "mismatch": "불일치",
     "not_run": "미실행",
 }
+
+
+class IncompleteRunExportError(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -342,120 +345,3 @@ def verify_hub_reload(
     )
     release_gpu_memory()
     return _record_hub_reload(run_paths, run_manifest, commit_sha, reloaded)
-
-
-def format_profile_config(config: ActualConfig) -> str:
-    return (
-        f"{config['profile_label']}: 마이크로배치 {config['micro_batch_size']} "
-        f"\N{MULTIPLICATION SIGN} 누적 {config['gradient_accumulation_steps']} "
-        f"(유효 {config['target_effective_batch_size']}), "
-        f"rank {config['lora_rank']}, alpha {config['lora_alpha']}, "
-        f"토큰 상한 {config['max_total_tokens']}, "
-        f"학습 최대 길이 {config['training_max_length']}, {config['quantization']}"
-    )
-
-
-def format_attempt_record(attempt: AttemptRecord) -> str:
-    profile = attempt["profile"]
-    return (
-        f"  {attempt['run_id']} {attempt['label']} "
-        f"({profile['micro_batch_size']}, {profile['gradient_accumulation_steps']}, "
-        f"{profile['lora_rank']}, {profile['lora_alpha']}) → {attempt['outcome']}"
-        f" stage={attempt['failure_stage']} peak={attempt['peak_vram_gib']} GiB"
-        f" first_step={attempt['first_step_passed']}"
-    )
-
-
-def _summarize_training_lines(
-    settings: SftRunSettings, run_manifest: RunManifest
-) -> list[str]:
-    dataset_manifest = read_dataset_manifest(run_manifest["dataset_manifest"])
-    search_key = build_search_key(
-        settings,
-        dataset_manifest["file_sha256"],
-        dataset_manifest["over_limit_included"],
-    )
-    attempts = [
-        attempt
-        for attempt in read_attempt_records(build_attempt_log_path(settings))
-        if attempt["search_key"] == search_key
-    ]
-    first_step_check = run_manifest["pipeline_checks"].get("first_optimizer_step")
-    trained_on_l4 = run_manifest["environment"].get("is_l4") is True and (
-        first_step_check is not None and first_step_check["status"] == "passed"
-    )
-    return [
-        f"최초 설정: {format_profile_config(run_manifest['requested_config'])}",
-        "OOM 탐색 이력:",
-        *[format_attempt_record(attempt) for attempt in attempts],
-        (
-            f"실제 통과 설정: {format_profile_config(run_manifest['actual_config'])}"
-            f" (사유: {run_manifest['actual_config']['profile_choice_reason']})"
-        ),
-        (
-            f"데이터: {dataset_manifest['dataset_type']}"
-            f" 전체 {dataset_manifest['total_samples']}"
-            f" / 유효 {dataset_manifest['valid_samples']}"
-            f" / 제외 {dataset_manifest['excluded_samples']}"
-            f", 상한 초과 {len(dataset_manifest['over_limit_rows'])}건"
-            f" {'포함' if dataset_manifest['over_limit_included'] else '제외'}"
-            f", 학습 {run_manifest['train_samples']}건"
-            f", sha256 {dataset_manifest['file_sha256']}"
-        ),
-        (
-            f"학습: status={run_manifest['status']}"
-            f" step={run_manifest['training_steps']}"
-            f" loss={run_manifest['final_loss']}"
-            f" peak={run_manifest['peak_vram_gib']} GiB"
-            f" ({run_manifest['peak_vram_basis']})"
-        ),
-        (
-            f"실제 L4 학습: {'수행' if trained_on_l4 else '미수행'}"
-            f" (GPU {run_manifest['environment'].get('gpu_name')})"
-        ),
-    ]
-
-
-def _summarize_hub_lines(run_manifest: RunManifest) -> list[str]:
-    upload_status = run_manifest["upload_status"]
-    return [
-        (
-            f"Hub 검증: {'수행' if upload_status != 'not_run' else '미수행'}"
-            f" / {run_manifest['huggingface_repo_id']}"
-            f"@{run_manifest['huggingface_branch']}"
-            f" 커밋 {run_manifest['huggingface_commit_sha']} 업로드 {upload_status}"
-        ),
-        describe_reload_outcome(
-            run_manifest["hub_reload_status"],
-            run_manifest["base_weights_restore_status"],
-        ),
-        (
-            f"재로드 가중치: {run_manifest['restored_weight_repo_id']}"
-            f"@{run_manifest['restored_weight_revision']}"
-            f" / 학습 가중치: {run_manifest['weight_repo_id']}"
-            f"@{run_manifest['weight_revision']}"
-        ),
-    ]
-
-
-def summarize_run(settings: SftRunSettings, run_paths: RunPaths) -> str:
-    run_manifest = read_run_manifest(run_paths.run_manifest_path)
-    check_lines = [
-        f"  {check_name}: {pipeline_check['status']}"
-        for check_name, pipeline_check in run_manifest["pipeline_checks"].items()
-    ]
-    return "\n".join(
-        [
-            f"실행 폴더: {run_paths.run_dir}",
-            (
-                f"매니페스트: {run_paths.dataset_manifest_path}, "
-                f"{run_paths.run_manifest_path}"
-            ),
-            f"체크포인트: {run_manifest['checkpoint_path']}",
-            f"최종 어댑터: {run_paths.final_adapter_dir}",
-            *_summarize_training_lines(settings, run_manifest),
-            "검증 항목:",
-            *check_lines,
-            *_summarize_hub_lines(run_manifest),
-        ]
-    )

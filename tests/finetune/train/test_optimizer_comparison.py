@@ -44,7 +44,8 @@ from kant4.finetune.train.sft_training import (
 )
 from kant4.finetune.train.smoke_pipeline import (
     PreparedData,
-    ProfileSearchResult,
+    ProfileAttemptResult,
+    build_run_paths,
     prepare_training_data,
     start_run,
 )
@@ -173,7 +174,6 @@ def fake_comparison(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
-        training_max_length: int,
     ) -> TrainingSession:
         calls.loads.append(profile)
         return build_stub_session(tiny_lora_model_factory())
@@ -238,14 +238,14 @@ def comparison_inputs(
 def run_comparison(
     comparison_inputs: ComparisonInputs,
     settings: SftRunSettings | None = None,
-    search_result: ProfileSearchResult | None = None,
+    attempt_result: ProfileAttemptResult | None = None,
 ) -> OptimizerComparison:
     return run_optimizer_comparison(
         settings or comparison_inputs.settings,
         comparison_inputs.tokenizer,
         comparison_inputs.prepared,
         comparison_inputs.environment,
-        search_result,
+        attempt_result,
     )
 
 
@@ -269,25 +269,25 @@ def test_build_experiment_settings_changes_only_optimizer_steps_and_prefix(
     )
 
 
-def test_choose_comparison_profile_prefers_passed_search_then_settings(
+def test_choose_comparison_profile_prefers_passed_attempt_then_settings(
     comparison_settings: SftRunSettings,
     tiny_prepared: PreparedData,
     session_report_stub: SessionReport,
 ) -> None:
-    searched_choice = build_indexed_profile_choice(3, "OOM 이후 하향")
+    attempted_choice = build_indexed_profile_choice(3, "수동 하향")
     run_paths = start_run(
-        comparison_settings, tiny_prepared, searched_choice, session_report_stub
+        comparison_settings, tiny_prepared, attempted_choice, session_report_stub
     )
-    passed_search = ProfileSearchResult(
-        "passed", run_paths, None, "통과", tiny_prepared
+    passed_attempt = ProfileAttemptResult(
+        "passed", run_paths, None, "통과", attempted_choice
     )
-    failed_search = ProfileSearchResult("oom", run_paths, None, "OOM", tiny_prepared)
+    oom_attempt = ProfileAttemptResult("oom", run_paths, None, "OOM", attempted_choice)
     unconfigured_settings = dataclasses.replace(comparison_settings, profile_index=None)
 
-    assert choose_comparison_profile(comparison_settings, passed_search) == (
-        searched_choice
+    assert choose_comparison_profile(comparison_settings, passed_attempt) == (
+        attempted_choice
     )
-    assert choose_comparison_profile(comparison_settings, failed_search) == (
+    assert choose_comparison_profile(comparison_settings, oom_attempt) == (
         build_indexed_profile_choice(1, None)
     )
     with pytest.raises(ValueError, match="비교할 프로필이 없다"):
@@ -393,7 +393,6 @@ def test_run_optimizer_comparison_records_model_load_oom_and_continues(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
-        training_max_length: int,
     ) -> TrainingSession:
         load_result = load_results.pop(0)
         if isinstance(load_result, RuntimeError):
@@ -494,23 +493,27 @@ def test_run_optimizer_comparison_trains_without_wandb_when_init_fails(
     assert WANDB_KEY not in caplog.text
 
 
-def test_run_optimizer_comparison_releases_search_session_first(
+def test_run_optimizer_comparison_releases_attempt_session_first(
     fake_comparison: FakeComparisonCalls,
     comparison_inputs: ComparisonInputs,
     tiny_lora_model_factory: Callable[[], PeftModel],
 ) -> None:
-    search_session = build_stub_session(tiny_lora_model_factory())
-    search_result = ProfileSearchResult(
-        "oom", None, search_session, "OOM", comparison_inputs.prepared
+    attempt_session = build_stub_session(tiny_lora_model_factory())
+    attempt_result = ProfileAttemptResult(
+        "oom",
+        build_run_paths(Path(comparison_inputs.settings.output_root) / "oom-run"),
+        attempt_session,
+        "OOM",
+        build_indexed_profile_choice(0, None),
     )
     single_settings = dataclasses.replace(
         comparison_inputs.settings, comparison_optimizers=("adamw_torch",)
     )
     fake_comparison.trainer_outcomes = [build_outcome("passed", 3)]
 
-    run_comparison(comparison_inputs, single_settings, search_result)
+    run_comparison(comparison_inputs, single_settings, attempt_result)
 
-    assert search_session.model is None
+    assert attempt_session.model is None
     assert fake_comparison.released_sessions == 2
 
 
@@ -552,7 +555,6 @@ def test_optimizer_comparison_trains_tiny_model_and_counts_non_padding_tokens_on
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
-        training_max_length: int,
     ) -> TrainingSession:
         return build_stub_session(tiny_lora_model_factory())
 
@@ -585,7 +587,6 @@ def test_optimizer_comparison_trains_tiny_model_and_counts_non_padding_tokens_on
         assert run_manifest["actual_config"] == build_actual_config(
             build_experiment_settings(cpu_settings, experiment["optimizer"]),
             build_indexed_profile_choice(0, None),
-            comparison_inputs.prepared.training_max_length,
         )
 
 
@@ -722,7 +723,6 @@ def test_run_optimizer_comparison_records_load_error_and_runs_next_optimizer(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
-        training_max_length: int,
     ) -> TrainingSession:
         load_result = load_results.pop(0)
         if isinstance(load_result, OSError):

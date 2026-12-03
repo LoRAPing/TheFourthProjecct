@@ -9,13 +9,13 @@ from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 from .chat_tokenization import (
     GenerationBudget,
+    PreparedRow,
     compute_generation_budget,
     render_inference_prompt,
     resolve_end_of_turn_id,
 )
 from .jsonl_source import QaRecord
 from .model_setup import WeightIdentity, load_quantized_base_model
-from .sample_selection import PreparedRow
 from .settings import SftRunSettings
 
 
@@ -139,7 +139,7 @@ def load_adapter_for_inference(
 ) -> InferenceModel:
     from unsloth import FastLanguageModel
 
-    base_model = load_quantized_base_model(settings, settings.max_total_tokens)
+    base_model = load_quantized_base_model(settings)
     adapter_model = PeftModel.from_pretrained(
         base_model.model, str(adapter_dir), is_trainable=False
     )

@@ -1,3 +1,5 @@
+"""실행·데이터 JSON 저장, 재개할 때 입력과 설정이 같은지 확인"""
+
 import json
 import os
 import tempfile
@@ -25,18 +27,14 @@ RESUME_DATASET_KEYS = (
     "dataset_version",
     "field_mapping",
 )
+REMOVED_ACTUAL_CONFIG_KEYS = frozenset({"training_max_length"})
 
 
 class ExcludedRow(TypedDict):
     row_number: int
     record_id: str | None
     reason: str
-
-
-class OverLimitRow(TypedDict):
-    row_number: int
-    record_id: str | None
-    token_count: int
+    token_count: int | None
 
 
 class DatasetManifest(TypedDict):
@@ -54,8 +52,6 @@ class DatasetManifest(TypedDict):
     excluded_rows: list[ExcludedRow]
     required_fields: list[str]
     max_total_tokens: int
-    over_limit_rows: list[OverLimitRow]
-    over_limit_included: bool
     created_at: str
 
 
@@ -115,8 +111,6 @@ class DatasetRowSummary:
     total_samples: int
     valid_samples: int
     excluded_rows: list[ExcludedRow]
-    over_limit_rows: list[OverLimitRow]
-    over_limit_included: bool
 
 
 def format_utc_timestamp(moment: datetime) -> str:
@@ -175,8 +169,6 @@ def build_dataset_manifest(
         excluded_rows=excluded_rows,
         required_fields=list(REQUIRED_FIELDS),
         max_total_tokens=settings.max_total_tokens,
-        over_limit_rows=row_summary.over_limit_rows,
-        over_limit_included=row_summary.over_limit_included,
         created_at=format_utc_timestamp(created_at),
     )
 
@@ -240,7 +232,9 @@ def _describe_config_differences(
     return [
         f"actual_config.{config_key}: 기록 {recorded.get(config_key)!r} / "
         f"현재 {current.get(config_key)!r}"
-        for config_key in sorted(recorded.keys() | current.keys())
+        for config_key in sorted(
+            (recorded.keys() | current.keys()) - REMOVED_ACTUAL_CONFIG_KEYS
+        )
         if recorded.get(config_key) != current.get(config_key)
     ]
 
@@ -254,6 +248,25 @@ def _describe_dataset_differences(
         for dataset_key in RESUME_DATASET_KEYS
         if recorded.get(dataset_key) != current.get(dataset_key)
     ]
+
+
+def _describe_included_over_limit_rows(
+    recorded_dataset_manifest: Mapping[str, object],
+) -> str | None:
+    over_limit_rows = recorded_dataset_manifest.get("over_limit_rows")
+    if recorded_dataset_manifest.get("over_limit_included") is not True:
+        return None
+    if not isinstance(over_limit_rows, list) or not over_limit_rows:
+        return None
+    over_limit_row_numbers = [
+        over_limit_row.get("row_number")
+        for over_limit_row in cast(list[Mapping[str, object]], over_limit_rows)
+    ]
+    return (
+        f"저장 당시 상한 {recorded_dataset_manifest.get('max_total_tokens')} 토큰을 "
+        f"넘는 {len(over_limit_row_numbers)}행(행 번호 {over_limit_row_numbers})이 "
+        "학습에 포함됐으나 현재 전처리는 상한 초과 행을 제외한다"
+    )
 
 
 def validate_resume_inputs(
@@ -277,6 +290,9 @@ def validate_resume_inputs(
     differences.extend(
         _describe_config_differences(run_manifest["actual_config"], actual_config)
     )
+    over_limit_note = _describe_included_over_limit_rows(recorded_dataset_manifest)
+    if differences and over_limit_note is not None:
+        differences.append(over_limit_note)
     if differences:
         raise ResumeMismatchError(
             f"재개를 중단한다. {run_dir} 의 기록과 현재 입력이 다르다: "

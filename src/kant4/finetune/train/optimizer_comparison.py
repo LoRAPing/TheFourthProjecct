@@ -8,12 +8,13 @@ from typing import TypedDict, cast
 
 from transformers import PreTrainedTokenizerBase
 
-from .errors import WandbRunFinishError, WandbRunStartError
 from .experiment_tracking import (
     WANDB_FINISH_ACTION,
     WANDB_START_ACTION,
     WandbRun,
+    WandbRunFinishError,
     WandbRunRecord,
+    WandbRunStartError,
     WandbRunTarget,
     build_wandb_record,
     finish_wandb_run,
@@ -65,7 +66,7 @@ from .smoke_pipeline import (
     UNEXPECTED_FAILURE_STAGE,
     AttemptFailure,
     PreparedData,
-    ProfileSearchResult,
+    ProfileAttemptResult,
     RunPaths,
     convert_passed_to_check_status,
     load_attempt_session,
@@ -88,7 +89,7 @@ from .training_metrics import (
 COMPARISON_LABEL = "optimizer-comparison"
 EXPERIMENT_CHECK_NAME = "optimizer_experiment"
 NO_PROFILE_MESSAGE = (
-    "비교할 프로필이 없다. 8번 셀(프로필 탐색)을 통과시키거나 "
+    "비교할 프로필이 없다. 8번 셀(프로필 시도)을 통과시키거나 "
     "설정 셀의 profile_index 또는 CUSTOM_PROFILE_VALUES 를 채운다."
 )
 
@@ -178,14 +179,10 @@ class WandbTracking:
 
 
 def choose_comparison_profile(
-    settings: SftRunSettings, search_result: ProfileSearchResult | None
+    settings: SftRunSettings, attempt_result: ProfileAttemptResult | None
 ) -> ProfileChoice:
-    if (
-        search_result is not None
-        and search_result.status == "passed"
-        and search_result.run_paths is not None
-    ):
-        passed_manifest = read_run_manifest(search_result.run_paths.run_manifest_path)
+    if attempt_result is not None and attempt_result.status == "passed":
+        passed_manifest = read_run_manifest(attempt_result.run_paths.run_manifest_path)
         return rebuild_profile_choice(passed_manifest["actual_config"])
     configured_choice = choose_configured_profile(settings)
     if configured_choice is None:
@@ -193,9 +190,9 @@ def choose_comparison_profile(
     return configured_choice
 
 
-def _release_search_session(search_result: ProfileSearchResult | None) -> None:
-    if search_result is not None and search_result.session is not None:
-        release_training_session(search_result.session)
+def _release_attempt_session(attempt_result: ProfileAttemptResult | None) -> None:
+    if attempt_result is not None and attempt_result.session is not None:
+        release_training_session(attempt_result.session)
 
 
 def build_experiment_settings(
@@ -242,9 +239,7 @@ def _build_empty_comparison(context: ComparisonContext) -> OptimizerComparison:
 def _build_wandb_target(
     context: ComparisonContext, experiment: OptimizerExperiment
 ) -> WandbRunTarget:
-    actual_config = build_actual_config(
-        experiment.settings, context.choice, context.prepared.training_max_length
-    )
+    actual_config = build_actual_config(experiment.settings, context.choice)
     return WandbRunTarget(
         project=context.settings.wandb_project,
         group=context.comparison_id,
@@ -330,7 +325,6 @@ def _run_experiment_trainer(
             ordered_rows=context.prepared.ordered_rows,
             collator=build_recording_collator(context.tokenizer),
             callbacks=[metrics_callback],
-            training_max_length=context.prepared.training_max_length,
         ),
         experiment.settings,
         context.choice.profile,
@@ -490,10 +484,7 @@ def _execute_experiment(
 ) -> OptimizerExperimentResult:
     reset_peak_vram_stats()
     loaded_session = load_attempt_session(
-        experiment.settings,
-        context.choice.profile,
-        context.tokenizer,
-        context.prepared.training_max_length,
+        experiment.settings, context.choice.profile, context.tokenizer
     )
     if isinstance(loaded_session, AttemptFailure):
         return _build_untrained_result(
@@ -537,10 +528,10 @@ def run_optimizer_comparison(
     tokenizer: PreTrainedTokenizerBase,
     prepared: PreparedData,
     environment: SessionReport,
-    search_result: ProfileSearchResult | None,
+    attempt_result: ProfileAttemptResult | None,
 ) -> OptimizerComparison:
-    choice = choose_comparison_profile(settings, search_result)
-    _release_search_session(search_result)
+    choice = choose_comparison_profile(settings, attempt_result)
+    _release_attempt_session(attempt_result)
     context = ComparisonContext(
         settings=settings,
         tokenizer=tokenizer,

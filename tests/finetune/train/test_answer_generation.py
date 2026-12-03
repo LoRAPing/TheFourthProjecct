@@ -18,10 +18,9 @@ from kant4.finetune.train.answer_generation import (
     generate_with_saved_adapter,
     load_adapter_for_inference,
 )
-from kant4.finetune.train.chat_tokenization import TrainingExample
+from kant4.finetune.train.chat_tokenization import PreparedRow, TrainingExample
 from kant4.finetune.train.jsonl_source import QaRecord
 from kant4.finetune.train.model_setup import LoadedBaseModel, WeightIdentity
-from kant4.finetune.train.sample_selection import PreparedRow
 from kant4.finetune.train.settings import SftRunSettings
 from tests.finetune.train.stack_builders import (
     QUANTIZATION_STUB,
@@ -122,10 +121,7 @@ def patch_adapter_loaders_recording_calls(
 ) -> list[object]:
     calls: list[object] = []
 
-    def load_base_model(
-        settings: SftRunSettings, max_seq_length: int
-    ) -> LoadedBaseModel:
-        calls.append(max_seq_length)
+    def load_base_model(settings: SftRunSettings) -> LoadedBaseModel:
         return LoadedBaseModel(
             base_model, tokenizer, TRAINED_IDENTITY, QUANTIZATION_STUB
         )
@@ -176,7 +172,6 @@ def test_load_adapter_for_inference_applies_adapter_to_same_base_path(
     inference_model = load_adapter_for_inference(sft_settings, "final_adapter")
 
     assert calls == [
-        sft_settings.max_total_tokens,
         (base_model, "final_adapter", False),
         adapter_model,
         "final_adapter",

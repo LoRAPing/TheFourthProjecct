@@ -12,7 +12,6 @@ from kant4.finetune.train.manifests import (
     DatasetManifest,
     DatasetRowSummary,
     ExcludedRow,
-    OverLimitRow,
     ResumeMismatchError,
     RunManifest,
     build_dataset_manifest,
@@ -29,6 +28,10 @@ from kant4.finetune.train.settings import (
     SftRunSettings,
     build_actual_config,
     build_indexed_profile_choice,
+)
+from tests.finetune.train.conftest import (
+    SoftBlockManifestValues,
+    rewrite_as_soft_block_manifests,
 )
 
 CREATED_AT = datetime(2026, 12, 2, 12, 0, tzinfo=timezone(timedelta(hours=9)))
@@ -94,7 +97,7 @@ def run_directory(
     tmp_path: Path, sft_settings: SftRunSettings
 ) -> tuple[Path, ActualConfig]:
     actual_config = build_actual_config(
-        sft_settings, build_indexed_profile_choice(0, None), 4096
+        sft_settings, build_indexed_profile_choice(0, None)
     )
     dataset_manifest = build_dataset_manifest(
         sft_settings,
@@ -102,9 +105,9 @@ def run_directory(
         DatasetRowSummary(
             total_samples=5,
             valid_samples=4,
-            excluded_rows=[ExcludedRow(row_number=3, record_id=None, reason="x")],
-            over_limit_rows=[],
-            over_limit_included=True,
+            excluded_rows=[
+                ExcludedRow(row_number=3, record_id=None, reason="x", token_count=None)
+            ],
         ),
         CREATED_AT,
         EXAMPLES_SHA256,
@@ -166,10 +169,10 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
         ExcludedRow(
             row_number=4,
             record_id="q-4",
-            reason="token_limit_after_oom: 합산 5000 토큰 > 상한 4096",
+            reason="token_limit: 합산 5000 토큰 > 상한 4096",
+            token_count=5000,
         )
     ]
-    over_limit_rows = [OverLimitRow(row_number=4, record_id="q-4", token_count=5000)]
 
     mapped_settings = dataclasses.replace(
         sft_settings, field_mapping={"answer": "reference_answer"}
@@ -177,7 +180,7 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
     dataset_manifest = build_dataset_manifest(
         mapped_settings,
         FILE_SHA256,
-        DatasetRowSummary(9, 8, excluded_rows, over_limit_rows, False),
+        DatasetRowSummary(9, 8, excluded_rows),
         CREATED_AT,
         EXAMPLES_SHA256,
     )
@@ -194,13 +197,13 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
     assert dataset_manifest["created_at"] == "2026-12-02T03:00:00+00:00"
     assert dataset_manifest["field_mapping"] == {"answer": "reference_answer"}
     assert dataset_manifest["training_examples_sha256"] == EXAMPLES_SHA256
-    assert dataset_manifest["over_limit_rows"] == over_limit_rows
-    assert dataset_manifest["over_limit_included"] is False
+    assert dataset_manifest["excluded_rows"] == excluded_rows
+    assert "over_limit_rows" not in dataset_manifest
     with pytest.raises(ValueError, match="전체 10"):
         build_dataset_manifest(
             sft_settings,
             FILE_SHA256,
-            DatasetRowSummary(10, 8, excluded_rows, over_limit_rows, False),
+            DatasetRowSummary(10, 8, excluded_rows),
             CREATED_AT,
             EXAMPLES_SHA256,
         )
@@ -338,4 +341,65 @@ def test_check_resume_rejects_changed_selection_reports_blocked_and_preserved(
         "reduced_selection_blocked": True,
         "manifests_unchanged": True,
     }
+    assert read_manifest_bytes(run_dir) == manifest_bytes_before
+
+
+def test_validate_resume_inputs_accepts_soft_block_manifest_with_same_examples(
+    run_directory: tuple[Path, ActualConfig],
+) -> None:
+    run_dir, actual_config = run_directory
+    current_dataset_manifest = read_recorded_dataset_manifest(run_dir)
+    rewrite_as_soft_block_manifests(
+        run_dir,
+        SoftBlockManifestValues(
+            over_limit_rows=[
+                {"row_number": 3, "record_id": "q-3", "token_count": 5000}
+            ],
+            over_limit_included=False,
+            max_total_tokens=4096,
+            training_max_length=4096,
+        ),
+    )
+    manifest_bytes_before = read_manifest_bytes(run_dir)
+
+    validate_resume_inputs(
+        run_dir, current_dataset_manifest, SELECTED_ROW_NUMBERS, actual_config
+    )
+
+    assert "over_limit_rows" in read_recorded_dataset_manifest(run_dir)
+    assert read_manifest_bytes(run_dir) == manifest_bytes_before
+
+
+def test_validate_resume_inputs_explains_soft_block_rows_when_examples_differ(
+    run_directory: tuple[Path, ActualConfig],
+) -> None:
+    run_dir, actual_config = run_directory
+    current_dataset_manifest: DatasetManifest = {
+        **read_recorded_dataset_manifest(run_dir),
+        "training_examples_sha256": "f" * 64,
+    }
+    rewrite_as_soft_block_manifests(
+        run_dir,
+        SoftBlockManifestValues(
+            over_limit_rows=[
+                {"row_number": 7, "record_id": "q-7", "token_count": 5000}
+            ],
+            over_limit_included=True,
+            max_total_tokens=4096,
+            training_max_length=5000,
+        ),
+    )
+    manifest_bytes_before = read_manifest_bytes(run_dir)
+
+    with pytest.raises(ResumeMismatchError) as raised:
+        validate_resume_inputs(
+            run_dir, current_dataset_manifest, [2, 5, 9], actual_config
+        )
+
+    assert "training_examples_sha256" in str(raised.value)
+    assert "selected_row_numbers" in str(raised.value)
+    assert "상한 4096 토큰을 넘는 1행(행 번호 [7])이 학습에 포함됐으나" in str(
+        raised.value
+    )
+    assert "training_max_length" not in str(raised.value)
     assert read_manifest_bytes(run_dir) == manifest_bytes_before

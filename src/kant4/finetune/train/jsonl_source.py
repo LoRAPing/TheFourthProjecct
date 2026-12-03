@@ -1,3 +1,5 @@
+"""jsonl 파싱, 필드 검증, 원본 행 번호와 파일 해시"""
+
 import hashlib
 import json
 from collections.abc import Mapping

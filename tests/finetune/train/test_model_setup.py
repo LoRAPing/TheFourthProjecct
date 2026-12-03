@@ -180,13 +180,13 @@ def test_describe_quantization_reads_mapping_and_config_objects() -> None:
 def test_load_quantized_base_model_loads_exact_name_in_4bit(
     fake_unsloth: type[FakeFastLanguageModel], sft_settings: SftRunSettings
 ) -> None:
-    loaded_base_model = load_quantized_base_model(sft_settings, 4500)
+    loaded_base_model = load_quantized_base_model(sft_settings)
 
     load_arguments = fake_unsloth.calls[0][1]
     assert load_arguments["model_name"] == "unsloth/Qwen3-14B"
     assert load_arguments["load_in_4bit"] is True
     assert load_arguments["use_exact_model_name"] is True
-    assert load_arguments["max_seq_length"] == 4500
+    assert load_arguments["max_seq_length"] == 4096
     assert load_arguments["dtype"] == torch.bfloat16
     assert loaded_base_model.weight_identity == WeightIdentity(
         "unsloth/Qwen3-14B", COMMIT_SHA
@@ -249,13 +249,8 @@ def patch_training_session_loaders(
     loaded_base_model: LoadedBaseModel,
     lora_model: PeftModel,
     approved_tokenizer: PreTrainedTokenizerBase,
-) -> list[int]:
-    max_seq_lengths: list[int] = []
-
-    def load_base_model(
-        settings: SftRunSettings, max_seq_length: int
-    ) -> LoadedBaseModel:
-        max_seq_lengths.append(max_seq_length)
+) -> None:
+    def load_base_model(settings: SftRunSettings) -> LoadedBaseModel:
         return loaded_base_model
 
     def attach_stub_adapter(
@@ -279,7 +274,6 @@ def patch_training_session_loaders(
     monkeypatch.setattr(
         model_setup, "verify_loader_tokenizer_matches", match_only_approved_tokenizer
     )
-    return max_seq_lengths
 
 
 def test_load_training_session_stops_on_loader_tokenizer_mismatch(
@@ -297,21 +291,20 @@ def test_load_training_session_stops_on_loader_tokenizer_mismatch(
         quantization_report=QUANTIZATION_STUB,
     )
 
-    max_seq_lengths = patch_training_session_loaders(
+    patch_training_session_loaders(
         monkeypatch, loaded_base_model, lora_model, tiny_chat_tokenizer
     )
 
     session = load_training_session(
-        sft_settings, TrainProfile(8, 2, 64, 64), tiny_chat_tokenizer, 4500
+        sft_settings, TrainProfile(8, 2, 64, 64), tiny_chat_tokenizer
     )
 
     assert session.model is lora_model
     assert session.weight_identity == loaded_base_model.weight_identity
     assert session.trainable_report == TRAINABLE_STUB
-    assert max_seq_lengths == [4500]
     with pytest.raises(ValueError, match="승인된 토크나이저와 다르다"):
         load_training_session(
-            sft_settings, TrainProfile(8, 2, 64, 64), build_tiny_chat_tokenizer(), 4500
+            sft_settings, TrainProfile(8, 2, 64, 64), build_tiny_chat_tokenizer()
         )
 
 

@@ -14,7 +14,6 @@ from kant4.finetune.train.answer_generation import (
     GenerationResult,
     ReloadedGeneration,
 )
-from kant4.finetune.train.errors import IncompleteRunExportError
 from kant4.finetune.train.jsonl_source import QaRecord
 from kant4.finetune.train.manifests import read_run_manifest, update_run_manifest
 from kant4.finetune.train.model_setup import (
@@ -23,12 +22,10 @@ from kant4.finetune.train.model_setup import (
     WeightIdentity,
     summarize_trainable_parameters,
 )
-from kant4.finetune.train.oom_search import AttemptRecord, build_search_key
 from kant4.finetune.train.session_check import SessionReport
 from kant4.finetune.train.settings import (
     SftRunSettings,
     build_indexed_profile_choice,
-    build_profile_record,
 )
 from kant4.finetune.train.smoke_pipeline import (
     PreparedData,
@@ -37,16 +34,14 @@ from kant4.finetune.train.smoke_pipeline import (
     start_run,
 )
 from kant4.finetune.train.smoke_publishing import (
+    IncompleteRunExportError,
     describe_reload_outcome,
-    format_attempt_record,
-    format_profile_config,
     is_hub_target_configured,
     judge_generation_status,
     publish_to_hub,
     read_trained_weight_identity,
     require_completed_run,
     save_final_adapter,
-    summarize_run,
     verify_hub_reload,
     verify_local_reload,
 )
@@ -356,60 +351,19 @@ def test_verify_hub_reload_requires_uploaded_commit(
         verify_hub_reload(hub_settings, run_paths, prepared)
 
 
-def test_summarize_run_lists_profiles_checks_and_hub_state(
-    hub_settings: SftRunSettings, started_run: tuple[PreparedData, RunPaths]
-) -> None:
-    _, run_paths = started_run
-
-    summary = summarize_run(hub_settings, run_paths)
-
-    assert f"실행 폴더: {run_paths.run_dir}" in summary
-    assert (
-        "최초 설정: initial: 마이크로배치 8 \N{MULTIPLICATION SIGN} 누적 2 (유효 16), "
-        "rank 64, alpha 64" in summary
-    )
-    assert "실제 L4 학습: 미수행" in summary
-    assert "상한 초과 1건 포함" in summary
-    assert "template_alignment: passed" in summary
-    assert "Hub 검증: 미수행" in summary
-    assert "어댑터 재로드·생성 미실행 / 동일 기반 가중치 복원 미실행" in summary
-
-
-def test_format_helpers_render_profile_and_attempt(
-    smoke_settings: SftRunSettings, started_run: tuple[PreparedData, RunPaths]
+def test_read_trained_weight_identity_reads_run_manifest(
+    started_run: tuple[PreparedData, RunPaths],
 ) -> None:
     _, run_paths = started_run
     run_manifest = read_run_manifest(run_paths.run_manifest_path)
-    attempt = AttemptRecord(
-        run_id="run-1",
-        search_key=build_search_key(smoke_settings, "c" * 64, True),
-        profile_index=0,
-        profile=build_profile_record(build_indexed_profile_choice(0, None).profile),
-        label="initial",
-        reason=None,
-        outcome="oom",
-        failure_stage="training",
-        peak_vram_gib=21.5,
-        peak_vram_basis=None,
-        first_step_passed=False,
-        recorded_at="2026-12-02T03:00:00+00:00",
-    )
 
-    assert "토큰 상한 1024, 학습 최대 길이 1739, nf4" in format_profile_config(
-        run_manifest["actual_config"]
-    )
-    assert "(8, 2, 64, 64) → oom stage=training peak=21.5 GiB" in format_attempt_record(
-        attempt
-    )
     assert read_trained_weight_identity(run_manifest) == TRAINED_IDENTITY
 
 
 def patch_tiny_inference_loader_recording_models(
     monkeypatch: pytest.MonkeyPatch, tokenizer: PreTrainedTokenizerFast
 ) -> list[PeftModel]:
-    def load_tiny_base_model(
-        settings: SftRunSettings, max_seq_length: int
-    ) -> LoadedBaseModel:
+    def load_tiny_base_model(settings: SftRunSettings) -> LoadedBaseModel:
         return LoadedBaseModel(
             model=build_tiny_base_model(tokenizer),
             loader_tokenizer=tokenizer,

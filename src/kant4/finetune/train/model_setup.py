@@ -1,3 +1,5 @@
+"""unsloth 4bit 모델 로드, LoRA 부착, 모델 식별과 GPU메모리 해제"""
+
 import gc
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -137,9 +139,7 @@ def describe_quantization(model: ConfiguredModule) -> QuantizationReport:
     )
 
 
-def load_quantized_base_model(
-    settings: SftRunSettings, max_seq_length: int
-) -> LoadedBaseModel:
+def load_quantized_base_model(settings: SftRunSettings) -> LoadedBaseModel:
     from unsloth import FastLanguageModel
 
     configure_hub_timeout(settings.hub_timeout_seconds)
@@ -148,7 +148,7 @@ def load_quantized_base_model(
     loaded_model, loader_tokenizer = FastLanguageModel.from_pretrained(
         model_name=settings.model_id,
         revision=settings.model_revision,
-        max_seq_length=max_seq_length,
+        max_seq_length=settings.max_total_tokens,
         dtype=torch.bfloat16 if settings.bf16 else None,
         load_in_4bit=True,
         use_exact_model_name=settings.use_exact_model_name,
@@ -215,9 +215,8 @@ def load_training_session(
     settings: SftRunSettings,
     profile: TrainProfile,
     approved_tokenizer: PreTrainedTokenizerBase,
-    training_max_length: int,
 ) -> TrainingSession:
-    base_model = load_quantized_base_model(settings, training_max_length)
+    base_model = load_quantized_base_model(settings)
     if not verify_loader_tokenizer_matches(
         approved_tokenizer, base_model.loader_tokenizer
     ):
