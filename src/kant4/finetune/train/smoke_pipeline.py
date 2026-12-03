@@ -68,7 +68,6 @@ from .model_setup import (
 from .oom_search import (
     AttemptOutcome,
     build_run_id,
-    choose_attempt_profile,
     is_out_of_memory_error,
 )
 from .session_check import (
@@ -80,12 +79,11 @@ from .session_check import (
 )
 from .settings import (
     ActualConfig,
-    ProfileChoice,
     SftRunSettings,
     TrainProfile,
     build_actual_config,
-    build_indexed_profile_choice,
     build_profile_record,
+    build_train_profile,
 )
 from .sft_training import (
     CHECKPOINT_DIRNAME,
@@ -120,9 +118,10 @@ RESUME_PEAK_VRAM_BASIS_REUSED_MODEL = (
     "torch.cuda.max_memory_reserved since resume start, "
     "model reused from the same session"
 )
-NEXT_PROFILE_GUIDANCE = (
-    "다시 시도하지 않고 끝낸다. 1번 설정 셀의 profile_index 를 다음 번호로 바꾸고 "
-    "1~8번 셀을 다시 실행해 새 실행을 시작한다."
+OOM_SETTINGS_GUIDANCE = (
+    "다시 시도하지 않고 끝낸다. 1번 설정 셀에서 micro_batch_size 를 줄이고 "
+    "gradient_accumulation_steps 를 늘리거나(유효 배치 유지), "
+    "lora_rank·lora_alpha 를 낮춘 뒤 1~8번 셀을 다시 실행해 새 실행을 시작한다."
 )
 RESTART_GUIDANCE = "런타임을 다시 시작한 뒤 1~8번 셀을 실행한다."
 
@@ -154,7 +153,7 @@ class ProfileAttemptResult:
     run_paths: RunPaths
     session: TrainingSession | None
     message: str
-    choice: ProfileChoice
+    profile: TrainProfile
 
 
 @dataclass(frozen=True)
@@ -183,7 +182,7 @@ class TrainingRunContext:
     settings: SftRunSettings
     tokenizer: PreTrainedTokenizerBase
     prepared: PreparedData
-    choice: ProfileChoice
+    profile: TrainProfile
     run_paths: RunPaths
 
 
@@ -199,10 +198,11 @@ def build_run_paths(run_dir: str | Path) -> RunPaths:
     )
 
 
-def build_custom_profile(
-    profile_values: tuple[int, int, int, int] | None,
-) -> TrainProfile | None:
-    return None if profile_values is None else TrainProfile(*profile_values)
+def build_profile_run_label(profile: TrainProfile) -> str:
+    return (
+        f"b{profile.micro_batch_size}x{profile.gradient_accumulation_steps}"
+        f"-r{profile.lora_rank}"
+    )
 
 
 def convert_passed_to_check_status(passed: bool) -> CheckStatus:
@@ -370,7 +370,7 @@ def build_data_checks(
 def build_initial_run_manifest(
     settings: SftRunSettings,
     prepared: PreparedData,
-    choice: ProfileChoice,
+    profile: TrainProfile,
     run_paths: RunPaths,
     environment: SessionReport,
 ) -> RunManifest:
@@ -386,10 +386,8 @@ def build_initial_run_manifest(
         framework=FRAMEWORK_NAME,
         training_method=TRAINING_METHOD,
         quantization={},
-        requested_config=build_actual_config(
-            settings, build_indexed_profile_choice(0, None)
-        ),
-        actual_config=build_actual_config(settings, choice),
+        requested_config=build_actual_config(settings, build_train_profile(settings)),
+        actual_config=build_actual_config(settings, profile),
         environment=cast(JsonObject, environment),
         training_steps=None,
         peak_vram_gib=None,
@@ -415,19 +413,22 @@ def build_initial_run_manifest(
 def start_run(
     settings: SftRunSettings,
     prepared: PreparedData,
-    choice: ProfileChoice,
+    profile: TrainProfile,
     environment: SessionReport,
 ) -> RunPaths:
     Path(settings.output_root).mkdir(parents=True, exist_ok=True)
     run_id = build_run_id(
-        settings.run_name_prefix, settings.dataset_type, choice.label, datetime.now(UTC)
+        settings.run_name_prefix,
+        settings.dataset_type,
+        build_profile_run_label(profile),
+        datetime.now(UTC),
     )
     run_paths = build_run_paths(Path(settings.output_root) / run_id)
     run_paths.run_dir.mkdir(exist_ok=False)
     write_json_atomically(run_paths.dataset_manifest_path, prepared.dataset_manifest)
     write_json_atomically(
         run_paths.run_manifest_path,
-        build_initial_run_manifest(settings, prepared, choice, run_paths, environment),
+        build_initial_run_manifest(settings, prepared, profile, run_paths, environment),
     )
     # print(
     #     f"새 실행: {run_paths.run_dir} "
@@ -513,7 +514,7 @@ def _train_first_steps(
             callbacks=callbacks,
         ),
         settings,
-        run_context.choice.profile,
+        run_context.profile,
         run_paths.checkpoint_dir,
     )
     update_run_manifest(run_paths.run_manifest_path, {"status": "running"})
@@ -639,7 +640,8 @@ def _finish_failed_attempt(
         },
     )
     message = (
-        f"[{run_context.choice.label}] {failure.outcome} ({failure.failure_stage}) "
+        f"[{build_profile_run_label(run_context.profile)}] "
+        f"{failure.outcome} ({failure.failure_stage}) "
         f"{failure.error_summary} "
         f"/ peak reserved {peak_vram['peak_reserved_gib']} GiB ({peak_vram['basis']})"
     )
@@ -649,7 +651,7 @@ def _finish_failed_attempt(
         run_paths=run_paths,
         session=None,
         message=message,
-        choice=run_context.choice,
+        profile=run_context.profile,
     )
 
 
@@ -659,7 +661,7 @@ def _finish_passed_attempt(
     peak_vram: PeakVramReading,
 ) -> str:
     settings = run_context.settings
-    choice = run_context.choice
+    profile = run_context.profile
     run_paths = run_context.run_paths
     outcome = first_steps.outcome
     reached_total_steps = outcome["global_step"] >= settings.total_steps
@@ -677,18 +679,19 @@ def _finish_passed_attempt(
         run_paths.run_manifest_path,
         "first_optimizer_step",
         "passed",
-        cast(JsonValue, {**outcome, "profile": build_profile_record(choice.profile)}),
+        cast(JsonValue, {**outcome, "profile": build_profile_record(profile)}),
     )
     _record_batch_check(
         run_paths,
         run_context.prepared,
-        choice.profile,
+        profile,
         first_steps.captured_batch,
         settings.max_total_tokens,
     )
     _record_checkpoint_check(run_paths, "checkpoint_saved", outcome["global_step"])
     message = (
-        f"[{choice.label}] 통과: global_step {outcome['global_step']}, "
+        f"[{build_profile_run_label(profile)}] "
+        f"통과: global_step {outcome['global_step']}, "
         f"loss {outcome['final_loss']}"
         f" / peak reserved {peak_vram['peak_reserved_gib']} GiB ({peak_vram['basis']})"
     )
@@ -697,11 +700,10 @@ def _finish_passed_attempt(
 
 
 def _execute_profile_attempt(run_context: TrainingRunContext) -> ProfileAttemptResult:
-    choice = run_context.choice
     run_paths = run_context.run_paths
     reset_peak_vram_stats()
     loaded_session = load_attempt_session(
-        run_context.settings, choice.profile, run_context.tokenizer
+        run_context.settings, run_context.profile, run_context.tokenizer
     )
     if isinstance(loaded_session, AttemptFailure):
         peak_vram = read_peak_vram(ATTEMPT_PEAK_VRAM_BASIS)
@@ -727,7 +729,7 @@ def _execute_profile_attempt(run_context: TrainingRunContext) -> ProfileAttemptR
         run_paths=run_paths,
         session=loaded_session,
         message=message,
-        choice=choice,
+        profile=run_context.profile,
     )
 
 
@@ -755,9 +757,9 @@ def _record_vram_release_after_oom(run_paths: RunPaths) -> FreeVramReport:
 
 def build_oom_guidance(free_vram: FreeVramReport) -> str:
     if has_enough_free_vram(free_vram):
-        return NEXT_PROFILE_GUIDANCE
+        return OOM_SETTINGS_GUIDANCE
     return (
-        f"{NEXT_PROFILE_GUIDANCE} 정리 후 가용 VRAM {free_vram['free_vram_gib']}"
+        f"{OOM_SETTINGS_GUIDANCE} 정리 후 가용 VRAM {free_vram['free_vram_gib']}"
         f" / {free_vram['total_vram_gib']} GiB 가 90% 미만이다. {RESTART_GUIDANCE}"
     )
 
@@ -768,15 +770,15 @@ def run_profile_attempt(
     prepared: PreparedData,
     environment: SessionReport,
 ) -> ProfileAttemptResult:
-    choice = choose_attempt_profile(settings)
-    run_paths = start_run(settings, prepared, choice, environment)
+    profile = build_train_profile(settings)
+    run_paths = start_run(settings, prepared, profile, environment)
     try:
         attempt_result = _execute_profile_attempt(
             TrainingRunContext(
                 settings=settings,
                 tokenizer=tokenizer,
                 prepared=prepared,
-                choice=choice,
+                profile=profile,
                 run_paths=run_paths,
             )
         )
@@ -818,17 +820,12 @@ def _find_resumable_checkpoint(run_paths: RunPaths) -> tuple[str, list[str]]:
     return selection.checkpoint_path, selection.skipped_incomplete_checkpoints
 
 
-def rebuild_profile_choice(actual_config: ActualConfig) -> ProfileChoice:
-    return ProfileChoice(
-        profile_index=actual_config["profile_index"],
-        profile=TrainProfile(
-            micro_batch_size=actual_config["micro_batch_size"],
-            gradient_accumulation_steps=actual_config["gradient_accumulation_steps"],
-            lora_rank=actual_config["lora_rank"],
-            lora_alpha=actual_config["lora_alpha"],
-        ),
-        label=actual_config["profile_label"],
-        reason=actual_config["profile_choice_reason"],
+def rebuild_train_profile(actual_config: ActualConfig) -> TrainProfile:
+    return TrainProfile(
+        micro_batch_size=actual_config["micro_batch_size"],
+        gradient_accumulation_steps=actual_config["gradient_accumulation_steps"],
+        lora_rank=actual_config["lora_rank"],
+        lora_alpha=actual_config["lora_alpha"],
     )
 
 
@@ -846,7 +843,7 @@ def _continue_training(
             callbacks=[TrainingProgressCallback(run_paths.run_manifest_path)],
         ),
         run_context.settings,
-        run_context.choice.profile,
+        run_context.profile,
         run_paths.checkpoint_dir,
     )
     update_run_manifest(
@@ -922,7 +919,7 @@ def _load_matching_resume_session(
 ) -> TrainingSession:
     if session is None:
         session = load_training_session(
-            run_context.settings, run_context.choice.profile, run_context.tokenizer
+            run_context.settings, run_context.profile, run_context.tokenizer
         )
     recorded_identity = WeightIdentity(
         recorded_manifest["weight_repo_id"], recorded_manifest["weight_revision"]
@@ -950,12 +947,12 @@ def resume_run(
     run_paths, session = _resolve_resume_target(settings, attempt_result)
     checkpoint_path, skipped_checkpoints = _find_resumable_checkpoint(run_paths)
     recorded_manifest = read_run_manifest(run_paths.run_manifest_path)
-    choice = rebuild_profile_choice(recorded_manifest["actual_config"])
+    profile = rebuild_train_profile(recorded_manifest["actual_config"])
     validate_resume_inputs(
         run_paths.run_dir,
         prepared.dataset_manifest,
         prepared.selected_row_numbers,
-        build_actual_config(settings, choice),
+        build_actual_config(settings, profile),
     )
     reset_peak_vram_stats()
     peak_basis = (
@@ -967,7 +964,7 @@ def resume_run(
         settings=settings,
         tokenizer=tokenizer,
         prepared=prepared,
-        choice=choice,
+        profile=profile,
         run_paths=run_paths,
     )
     session = _load_matching_resume_session(run_context, recorded_manifest, session)

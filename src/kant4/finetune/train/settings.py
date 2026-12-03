@@ -24,8 +24,6 @@ DEFAULT_LORA_TARGET_MODULES = (
 
 TRAIN_SAMPLING_STRATEGY = "sequential"
 QUANTIZATION_TYPE = "nf4"
-INITIAL_PROFILE_LABEL = "initial"
-CUSTOM_PROFILE_LABEL = "custom"
 
 
 @dataclass(frozen=True)
@@ -36,29 +34,11 @@ class TrainProfile:
     lora_alpha: int
 
 
-OOM_FALLBACK_PROFILES: tuple[TrainProfile, ...] = (
-    TrainProfile(8, 2, 64, 64),
-    TrainProfile(4, 4, 64, 64),
-    TrainProfile(2, 8, 64, 64),
-    TrainProfile(1, 16, 64, 64),
-    TrainProfile(1, 16, 32, 32),
-    TrainProfile(1, 16, 16, 16),
-)
-
-
 class ProfileRecord(TypedDict):
     micro_batch_size: int
     gradient_accumulation_steps: int
     lora_rank: int
     lora_alpha: int
-
-
-@dataclass(frozen=True)
-class ProfileChoice:
-    profile_index: int | None
-    profile: TrainProfile
-    label: str
-    reason: str | None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -94,9 +74,10 @@ class SftRunSettings:
     enable_thinking: bool = False
     max_new_tokens: int = 512
     min_new_tokens: int = 64
-    profile_index: int | None = None
-    custom_profile: TrainProfile | None = None
-    profile_choice_reason: str | None = None
+    micro_batch_size: int = 8
+    gradient_accumulation_steps: int = 2
+    lora_rank: int = 64
+    lora_alpha: int = 64
     hub_repo_id: str | None = None
     hub_branch: str | None = None
     hub_token_secret_name: str = "HF_TOKEN"
@@ -159,28 +140,14 @@ class ActualConfig(TypedDict):
     tokenizer_id: str
     tokenizer_revision: str | None
     use_exact_model_name: bool
-    profile_index: int | None
-    profile_label: str
-    profile_choice_reason: str | None
 
 
-def build_profile_label(profile_index: int) -> str:
-    return INITIAL_PROFILE_LABEL if profile_index == 0 else f"fallback-{profile_index}"
-
-
-def build_indexed_profile_choice(
-    profile_index: int, reason: str | None
-) -> ProfileChoice:
-    if not 0 <= profile_index < len(OOM_FALLBACK_PROFILES):
-        raise ValueError(
-            f"profile_index 는 0~{len(OOM_FALLBACK_PROFILES) - 1} 이어야 한다: "
-            f"{profile_index}"
-        )
-    return ProfileChoice(
-        profile_index=profile_index,
-        profile=OOM_FALLBACK_PROFILES[profile_index],
-        label=build_profile_label(profile_index),
-        reason=reason,
+def build_train_profile(settings: SftRunSettings) -> TrainProfile:
+    return TrainProfile(
+        micro_batch_size=settings.micro_batch_size,
+        gradient_accumulation_steps=settings.gradient_accumulation_steps,
+        lora_rank=settings.lora_rank,
+        lora_alpha=settings.lora_alpha,
     )
 
 
@@ -194,9 +161,8 @@ def build_profile_record(profile: TrainProfile) -> ProfileRecord:
 
 
 def build_actual_config(
-    settings: SftRunSettings, profile_choice: ProfileChoice
+    settings: SftRunSettings, profile: TrainProfile
 ) -> ActualConfig:
-    profile = profile_choice.profile
     tokenizer_source = resolve_tokenizer_source(settings)
     return ActualConfig(
         max_total_tokens=settings.max_total_tokens,
@@ -224,7 +190,4 @@ def build_actual_config(
         tokenizer_id=tokenizer_source.tokenizer_id,
         tokenizer_revision=tokenizer_source.tokenizer_revision,
         use_exact_model_name=settings.use_exact_model_name,
-        profile_index=profile_choice.profile_index,
-        profile_label=profile_choice.label,
-        profile_choice_reason=profile_choice.reason,
     )

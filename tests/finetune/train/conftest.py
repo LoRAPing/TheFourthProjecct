@@ -100,6 +100,16 @@ def rewrite_as_soft_block_manifests(
     run_manifest_path.write_text(json.dumps(run_values), encoding="utf-8")
 
 
+def add_legacy_profile_keys(run_dir: Path) -> None:
+    run_manifest_path = run_dir / RUN_MANIFEST_FILENAME
+    run_values = json.loads(run_manifest_path.read_text(encoding="utf-8"))
+    for config_name in ("requested_config", "actual_config"):
+        run_values[config_name]["profile_index"] = 0
+        run_values[config_name]["profile_label"] = "initial"
+        run_values[config_name]["profile_choice_reason"] = None
+    run_manifest_path.write_text(json.dumps(run_values), encoding="utf-8")
+
+
 @pytest.fixture
 def fake_tokenizer() -> FakeQwenTokenizer:
     return FakeQwenTokenizer()

@@ -41,7 +41,7 @@ from .model_setup import (
     release_training_session,
     require_session_model,
 )
-from .oom_search import AttemptOutcome, build_run_id, choose_configured_profile
+from .oom_search import AttemptOutcome, build_run_id
 from .session_check import (
     FreeVramReport,
     PeakVramReading,
@@ -50,12 +50,13 @@ from .session_check import (
     reset_peak_vram_stats,
 )
 from .settings import (
-    ProfileChoice,
     ProfileRecord,
     ReportTarget,
     SftRunSettings,
+    TrainProfile,
     build_actual_config,
     build_profile_record,
+    build_train_profile,
 )
 from .sft_training import (
     SftTrainerOptions,
@@ -74,7 +75,7 @@ from .smoke_pipeline import (
     RunPaths,
     convert_passed_to_check_status,
     load_attempt_session,
-    rebuild_profile_choice,
+    rebuild_train_profile,
     record_loaded_model,
     record_pipeline_check,
     start_run,
@@ -92,10 +93,6 @@ from .training_metrics import (
 
 COMPARISON_LABEL = "optimizer-comparison"
 EXPERIMENT_CHECK_NAME = "optimizer_experiment"
-NO_PROFILE_MESSAGE = (
-    "비교할 프로필이 없다. 8번 셀(프로필 시도)을 통과시키거나 "
-    "설정 셀의 profile_index 또는 CUSTOM_PROFILE_VALUES 를 채운다."
-)
 
 logger = logging.getLogger(__name__)
 
@@ -127,8 +124,6 @@ class OptimizerExperimentResult(TypedDict):
 class OptimizerComparison(TypedDict):
     comparison_id: str
     created_at: str
-    profile_label: str
-    profile_index: int | None
     profile: ProfileRecord
     dataset_file_sha256: str
     train_samples: int
@@ -163,7 +158,7 @@ class ComparisonContext:
     tokenizer: PreTrainedTokenizerBase
     prepared: PreparedData
     environment: SessionReport
-    choice: ProfileChoice
+    profile: TrainProfile
     comparison_id: str
     wandb_api_key: str | None = field(default=None, repr=False)
 
@@ -184,14 +179,11 @@ class WandbTracking:
 
 def choose_comparison_profile(
     settings: SftRunSettings, attempt_result: ProfileAttemptResult | None
-) -> ProfileChoice:
+) -> TrainProfile:
     if attempt_result is not None and attempt_result.status == "passed":
         passed_manifest = read_run_manifest(attempt_result.run_paths.run_manifest_path)
-        return rebuild_profile_choice(passed_manifest["actual_config"])
-    configured_choice = choose_configured_profile(settings)
-    if configured_choice is None:
-        raise ValueError(NO_PROFILE_MESSAGE)
-    return configured_choice
+        return rebuild_train_profile(passed_manifest["actual_config"])
+    return build_train_profile(settings)
 
 
 def _release_attempt_session(attempt_result: ProfileAttemptResult | None) -> None:
@@ -220,9 +212,7 @@ def _build_empty_comparison(context: ComparisonContext) -> OptimizerComparison:
     return OptimizerComparison(
         comparison_id=context.comparison_id,
         created_at=format_utc_timestamp(datetime.now(UTC)),
-        profile_label=context.choice.label,
-        profile_index=context.choice.profile_index,
-        profile=build_profile_record(context.choice.profile),
+        profile=build_profile_record(context.profile),
         dataset_file_sha256=context.prepared.file_sha256,
         train_samples=len(context.prepared.ordered_rows),
         comparison_steps=settings.comparison_steps,
@@ -243,7 +233,7 @@ def _build_empty_comparison(context: ComparisonContext) -> OptimizerComparison:
 def _build_wandb_target(
     context: ComparisonContext, experiment: OptimizerExperiment
 ) -> WandbRunTarget:
-    actual_config = build_actual_config(experiment.settings, context.choice)
+    actual_config = build_actual_config(experiment.settings, context.profile)
     return WandbRunTarget(
         project=context.settings.wandb_project,
         group=context.comparison_id,
@@ -331,7 +321,7 @@ def _run_experiment_trainer(
             callbacks=[metrics_callback],
         ),
         experiment.settings,
-        context.choice.profile,
+        context.profile,
         experiment.run_paths.checkpoint_dir,
         trainer_options,
     )
@@ -488,7 +478,7 @@ def _execute_experiment(
 ) -> OptimizerExperimentResult:
     reset_peak_vram_stats()
     loaded_session = load_attempt_session(
-        experiment.settings, context.choice.profile, context.tokenizer
+        experiment.settings, context.profile, context.tokenizer
     )
     if isinstance(loaded_session, AttemptFailure):
         return _build_untrained_result(
@@ -509,7 +499,7 @@ def _run_optimizer_experiment(
     experiment_settings = build_experiment_settings(context.settings, optimizer)
     free_vram_before_load = release_gpu_memory()
     run_paths = start_run(
-        experiment_settings, context.prepared, context.choice, context.environment
+        experiment_settings, context.prepared, context.profile, context.environment
     )
     experiment = OptimizerExperiment(
         optimizer=optimizer,
@@ -534,14 +524,14 @@ def run_optimizer_comparison(
     environment: SessionReport,
     attempt_result: ProfileAttemptResult | None,
 ) -> OptimizerComparison:
-    choice = choose_comparison_profile(settings, attempt_result)
+    profile = choose_comparison_profile(settings, attempt_result)
     _release_attempt_session(attempt_result)
     context = ComparisonContext(
         settings=settings,
         tokenizer=tokenizer,
         prepared=prepared,
         environment=environment,
-        choice=choice,
+        profile=profile,
         comparison_id=build_run_id(
             settings.run_name_prefix,
             settings.dataset_type,

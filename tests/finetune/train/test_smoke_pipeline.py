@@ -32,12 +32,11 @@ from kant4.finetune.train.model_setup import TrainingSession, WeightIdentity
 from kant4.finetune.train.oom_search import AttemptOutcome
 from kant4.finetune.train.session_check import FreeVramReport, SessionReport
 from kant4.finetune.train.settings import (
-    OOM_FALLBACK_PROFILES,
     SftRunSettings,
     TrainProfile,
     build_actual_config,
-    build_indexed_profile_choice,
     build_profile_record,
+    build_train_profile,
 )
 from kant4.finetune.train.sft_training import (
     REQUIRED_CHECKPOINT_FILES,
@@ -46,16 +45,16 @@ from kant4.finetune.train.sft_training import (
 from kant4.finetune.train.smoke_pipeline import (
     PreparedData,
     ProfileAttemptResult,
-    build_custom_profile,
     build_data_checks,
     build_initial_run_manifest,
     build_oom_guidance,
+    build_profile_run_label,
     build_run_paths,
     compute_first_segment_target_step,
     convert_passed_to_check_status,
     has_enough_free_vram,
     prepare_training_data,
-    rebuild_profile_choice,
+    rebuild_train_profile,
     record_pipeline_check,
     resume_run,
     run_profile_attempt,
@@ -66,11 +65,18 @@ from kant4.finetune.train.smoke_pipeline import (
 from tests.finetune.train.conftest import (
     SMOKE_CONTEXT_REPEATS,
     SoftBlockManifestValues,
+    add_legacy_profile_keys,
     build_smoke_record,
     rewrite_as_soft_block_manifests,
 )
 from tests.finetune.train.fakes import FakeQwenTokenizer
 from tests.finetune.train.stack_builders import QUANTIZATION_STUB, TRAINABLE_STUB
+
+OLD_LADDER_PROFILES = (
+    TrainProfile(8, 2, 64, 64),
+    TrainProfile(4, 4, 64, 64),
+    TrainProfile(2, 8, 64, 64),
+)
 
 
 @dataclass(frozen=True)
@@ -276,9 +282,9 @@ def test_build_run_paths_follows_run_layout(tmp_path: Path) -> None:
     assert run_paths.hub_download_dir.name == "hub_download"
 
 
-def test_build_custom_profile_and_check_status_helpers() -> None:
-    assert build_custom_profile(None) is None
-    assert build_custom_profile((8, 2, 32, 32)) == TrainProfile(8, 2, 32, 32)
+def test_build_profile_run_label_and_check_status_helpers() -> None:
+    assert build_profile_run_label(TrainProfile(8, 2, 64, 64)) == "b8x2-r64"
+    assert build_profile_run_label(TrainProfile(1, 16, 16, 16)) == "b1x16-r16"
     assert convert_passed_to_check_status(True) == "passed"
     assert convert_passed_to_check_status(False) == "failed"
 
@@ -414,9 +420,7 @@ def write_soft_block_oom_attempts(settings: SftRunSettings, file_sha256: str) ->
                         "over_limit_included": True,
                     },
                     "profile_index": profile_index,
-                    "profile": build_profile_record(
-                        OOM_FALLBACK_PROFILES[profile_index]
-                    ),
+                    "profile": build_profile_record(old_profile),
                     "label": f"fallback-{profile_index}",
                     "reason": None,
                     "outcome": "oom",
@@ -426,7 +430,7 @@ def write_soft_block_oom_attempts(settings: SftRunSettings, file_sha256: str) ->
                     "first_step_passed": False,
                     "recorded_at": "2026-12-02T03:00:00+00:00",
                 }
-                for profile_index in range(len(OOM_FALLBACK_PROFILES))
+                for profile_index, old_profile in enumerate(OLD_LADDER_PROFILES)
             ]
         ),
         encoding="utf-8",
@@ -458,8 +462,8 @@ def test_old_oom_attempts_change_neither_data_nor_profile_nor_the_file(
         prepared_with_old_log.dataset_manifest["training_examples_sha256"]
         == search_inputs.prepared.dataset_manifest["training_examples_sha256"]
     )
-    assert fake_training.loads == [OOM_FALLBACK_PROFILES[0]]
-    assert attempt_result.choice.profile_index == 0
+    assert fake_training.loads == [TrainProfile(8, 2, 64, 64)]
+    assert attempt_result.profile == TrainProfile(8, 2, 64, 64)
     assert attempt_log_path.read_bytes() == attempt_log_bytes
 
 
@@ -511,7 +515,7 @@ def test_build_initial_run_manifest_starts_pending_without_hub_results(
     run_manifest = build_initial_run_manifest(
         hub_settings,
         prepared,
-        build_indexed_profile_choice(3, "하향"),
+        TrainProfile(1, 16, 64, 64),
         run_paths,
         session_report_stub,
     )
@@ -519,8 +523,9 @@ def test_build_initial_run_manifest_starts_pending_without_hub_results(
     assert run_manifest["experiment_id"] == "run-7"
     assert run_manifest["dataset_manifest"] == str(run_paths.dataset_manifest_path)
     assert (run_manifest["status"], run_manifest["training_steps"]) == ("pending", None)
-    assert run_manifest["requested_config"]["profile_label"] == "initial"
-    assert run_manifest["actual_config"]["profile_label"] == "fallback-3"
+    assert run_manifest["requested_config"]["micro_batch_size"] == 8
+    assert run_manifest["actual_config"]["micro_batch_size"] == 1
+    assert "profile_label" not in run_manifest["actual_config"]
     assert (
         run_manifest["huggingface_repo_id"],
         run_manifest["huggingface_branch"],
@@ -543,9 +548,9 @@ def test_start_run_writes_both_manifests_and_refuses_existing_run_dir(
     session_report_stub: SessionReport,
 ) -> None:
     monkeypatch.setattr(smoke_pipeline, "build_run_id", build_fixed_run_id)
-    choice = build_indexed_profile_choice(1, "OOM 이후 하향")
+    profile = TrainProfile(4, 4, 64, 64)
 
-    run_paths = start_run(smoke_settings, prepared, choice, session_report_stub)
+    run_paths = start_run(smoke_settings, prepared, profile, session_report_stub)
     run_manifest = read_run_manifest(run_paths.run_manifest_path)
 
     assert (
@@ -554,14 +559,14 @@ def test_start_run_writes_both_manifests_and_refuses_existing_run_dir(
     )
     assert run_manifest["status"] == "pending"
     assert run_manifest["selected_row_numbers"] == prepared.selected_row_numbers
-    assert run_manifest["requested_config"]["profile_label"] == "initial"
-    assert run_manifest["actual_config"]["profile_label"] == "fallback-1"
+    assert run_manifest["requested_config"]["micro_batch_size"] == 8
+    assert run_manifest["actual_config"]["micro_batch_size"] == 4
     assert (
         run_manifest["pipeline_checks"]["long_sample_in_first_batch"]["status"]
         == "passed"
     )
     with pytest.raises(FileExistsError):
-        start_run(smoke_settings, prepared, choice, session_report_stub)
+        start_run(smoke_settings, prepared, profile, session_report_stub)
 
 
 def build_fixed_run_id(*arguments: object) -> str:
@@ -580,7 +585,7 @@ def test_record_pipeline_check_adds_entry_without_dropping_others(
     run_paths = start_run(
         smoke_settings,
         prepared,
-        build_indexed_profile_choice(0, None),
+        build_train_profile(smoke_settings),
         session_report_stub,
     )
 
@@ -607,12 +612,14 @@ def test_has_enough_free_vram_requires_ninety_percent(
     assert has_enough_free_vram(free_vram) is expected
 
 
-def test_rebuild_profile_choice_reads_profile_from_actual_config(
+def test_rebuild_train_profile_reads_profile_from_actual_config(
     smoke_settings: SftRunSettings,
 ) -> None:
-    choice = build_indexed_profile_choice(4, "rank 하향")
+    profile = TrainProfile(1, 16, 32, 32)
 
-    assert rebuild_profile_choice(build_actual_config(smoke_settings, choice)) == choice
+    assert rebuild_train_profile(build_actual_config(smoke_settings, profile)) == (
+        profile
+    )
 
 
 def test_run_profile_attempt_passes_with_default_profile_and_keeps_session(
@@ -625,7 +632,9 @@ def test_run_profile_attempt_passes_with_default_profile_and_keeps_session(
     passed_manifest = read_run_manifest(result.run_paths.run_manifest_path)
     assert result.status == "passed"
     assert result.session is not None
-    assert result.choice.label == "initial"
+    assert result.profile == TrainProfile(8, 2, 64, 64)
+    assert "[b8x2-r64] 통과" in result.message
+    assert result.run_paths.run_dir.name.startswith("qlora-sft-raw_test-b8x2-r64-")
     assert fake_training.loads == [TrainProfile(8, 2, 64, 64)]
     assert fake_training.releases == 0
     assert passed_manifest["status"] == "interrupted"
@@ -664,7 +673,6 @@ def test_run_profile_attempt_records_training_oom_once_and_stops(
         "failed",
         "training",
     )
-    assert oom_manifest["actual_config"]["profile_index"] == 0
     assert oom_manifest["actual_config"]["micro_batch_size"] == 8
     assert "peak_vram_gib" in oom_manifest
     peak_vram_basis = oom_manifest["peak_vram_basis"]
@@ -678,7 +686,8 @@ def test_run_profile_attempt_records_training_oom_once_and_stops(
     }
     assert isinstance(first_step_detail, dict)
     assert first_step_detail["error_summary"] == "OutOfMemoryError: CUDA out of memory"
-    assert "profile_index 를 다음 번호로" in result.message
+    assert "micro_batch_size 를 줄이고" in result.message
+    assert "lora_rank·lora_alpha 를 낮춘" in result.message
     assert "런타임을 다시 시작" not in result.message
     assert len(list(Path(search_inputs.settings.output_root).iterdir())) == 1
 
@@ -739,14 +748,32 @@ def test_run_profile_attempt_asks_for_restart_when_vram_stays_used(
 def test_run_profile_attempt_uses_configured_profile_once_on_oom(
     fake_training: FakeTrainingCalls, search_inputs: SearchInputs
 ) -> None:
-    fixed_settings = dataclasses.replace(search_inputs.settings, profile_index=2)
+    configured_settings = dataclasses.replace(
+        search_inputs.settings,
+        micro_batch_size=2,
+        gradient_accumulation_steps=8,
+        lora_rank=32,
+        lora_alpha=16,
+    )
     fake_training.trainer_outcomes = [build_outcome("oom", 0, "OutOfMemoryError: x")]
 
-    result = run_attempt(search_inputs, fixed_settings)
+    result = run_attempt(search_inputs, configured_settings)
 
+    actual_config = read_run_manifest(result.run_paths.run_manifest_path)[
+        "actual_config"
+    ]
     assert (result.status, result.session) == ("oom", None)
-    assert result.choice.profile_index == 2
-    assert fake_training.loads == [TrainProfile(2, 8, 64, 64)]
+    assert result.profile == TrainProfile(2, 8, 32, 16)
+    assert result.message.startswith("[b2x8-r32] oom")
+    assert fake_training.loads == [TrainProfile(2, 8, 32, 16)]
+    assert fake_training.resume_checkpoints == [None]
+    assert (
+        actual_config["micro_batch_size"],
+        actual_config["gradient_accumulation_steps"],
+        actual_config["target_effective_batch_size"],
+        actual_config["lora_rank"],
+        actual_config["lora_alpha"],
+    ) == (2, 8, 16, 32, 16)
 
 
 @pytest.mark.parametrize(
@@ -761,7 +788,7 @@ def test_build_oom_guidance_adds_restart_only_when_vram_stays_used(
 ) -> None:
     guidance = build_oom_guidance(free_vram)
 
-    assert "profile_index 를 다음 번호로" in guidance
+    assert "gradient_accumulation_steps 를 늘리거나" in guidance
     assert ("런타임을 다시 시작" in guidance) is expect_restart
 
 
@@ -1117,8 +1144,10 @@ def test_resume_run_uses_saved_profile_even_if_settings_profile_changes(
         search_inputs,
         settings=dataclasses.replace(
             search_inputs.settings,
-            profile_index=3,
-            custom_profile=TrainProfile(1, 16, 16, 16),
+            micro_batch_size=1,
+            gradient_accumulation_steps=16,
+            lora_rank=16,
+            lora_alpha=16,
         ),
     )
     fake_training.trainer_outcomes = [build_outcome("passed", 3)]
@@ -1128,8 +1157,36 @@ def test_resume_run_uses_saved_profile_even_if_settings_profile_changes(
     completed_manifest = read_run_manifest(run_paths.run_manifest_path)
     assert resume_result.reached_total_steps is True
     assert fake_training.loads == [TrainProfile(8, 2, 64, 64)] * 2
-    assert completed_manifest["actual_config"]["profile_index"] == 0
     assert completed_manifest["actual_config"]["micro_batch_size"] == 8
+    assert completed_manifest["actual_config"]["lora_rank"] == 64
+
+
+def test_resume_run_accepts_legacy_profile_keys_without_rewriting_them(
+    fake_training: FakeTrainingCalls, search_inputs: SearchInputs
+) -> None:
+    run_paths = run_passed_attempt_with_checkpoint(fake_training, search_inputs)
+    add_legacy_profile_keys(run_paths.run_dir)
+    run_manifest_bytes = run_paths.run_manifest_path.read_bytes()
+
+    validate_resume_inputs(
+        run_paths.run_dir,
+        search_inputs.prepared.dataset_manifest,
+        search_inputs.prepared.selected_row_numbers,
+        build_actual_config(
+            search_inputs.settings,
+            rebuild_train_profile(
+                read_run_manifest(run_paths.run_manifest_path)["actual_config"]
+            ),
+        ),
+    )
+    assert run_paths.run_manifest_path.read_bytes() == run_manifest_bytes
+    fake_training.trainer_outcomes = [build_outcome("passed", 3)]
+    resume_result = resume_from_run_dir(search_inputs, run_paths)
+
+    completed_manifest = read_run_manifest(run_paths.run_manifest_path)
+    assert resume_result.reached_total_steps is True
+    assert fake_training.loads == [TrainProfile(8, 2, 64, 64)] * 2
+    assert "profile_label" in completed_manifest["actual_config"]
 
 
 def read_too_long_row_token_count(prepared: PreparedData) -> int:
@@ -1169,7 +1226,7 @@ def test_resume_run_accepts_soft_block_manifests_with_same_examples(
         search_inputs.prepared.selected_row_numbers,
         build_actual_config(
             settings,
-            rebuild_profile_choice(
+            rebuild_train_profile(
                 read_run_manifest(run_paths.run_manifest_path)["actual_config"]
             ),
         ),

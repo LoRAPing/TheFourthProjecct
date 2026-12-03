@@ -4,42 +4,35 @@ import pytest
 
 from kant4.finetune.train.settings import (
     DEFAULT_LORA_TARGET_MODULES,
-    OOM_FALLBACK_PROFILES,
     DatasetType,
-    ProfileChoice,
     ReportTarget,
     SftRunSettings,
     TokenizerSource,
     TrainProfile,
     build_actual_config,
-    build_indexed_profile_choice,
-    build_profile_label,
     build_profile_record,
+    build_train_profile,
     resolve_tokenizer_source,
 )
 
 
-def test_oom_fallback_profiles_follow_requested_order_with_effective_batch_16() -> None:
-    assert [
-        (
-            profile.micro_batch_size,
-            profile.gradient_accumulation_steps,
-            profile.lora_rank,
-            profile.lora_alpha,
-        )
-        for profile in OOM_FALLBACK_PROFILES
-    ] == [
-        (8, 2, 64, 64),
-        (4, 4, 64, 64),
-        (2, 8, 64, 64),
-        (1, 16, 64, 64),
-        (1, 16, 32, 32),
-        (1, 16, 16, 16),
-    ]
-    assert {
-        profile.micro_batch_size * profile.gradient_accumulation_steps
-        for profile in OOM_FALLBACK_PROFILES
-    } == {16}
+def test_build_train_profile_uses_default_values_with_effective_batch_16() -> None:
+    settings = SftRunSettings(dataset_path="x.jsonl", dataset_type="raw_test")
+
+    assert build_train_profile(settings) == TrainProfile(8, 2, 64, 64)
+
+
+def test_build_train_profile_reads_configured_values() -> None:
+    settings = SftRunSettings(
+        dataset_path="x.jsonl",
+        dataset_type="raw_test",
+        micro_batch_size=2,
+        gradient_accumulation_steps=8,
+        lora_rank=32,
+        lora_alpha=16,
+    )
+
+    assert build_train_profile(settings) == TrainProfile(2, 8, 32, 16)
 
 
 def test_sft_run_settings_rejects_unknown_dataset_type() -> None:
@@ -64,27 +57,6 @@ def test_sft_run_settings_rejects_unknown_report_target() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    ("profile_index", "expected_label"),
-    [(0, "initial"), (1, "fallback-1"), (5, "fallback-5")],
-)
-def test_build_profile_label_names_initial_and_fallbacks(
-    profile_index: int, expected_label: str
-) -> None:
-    assert build_profile_label(profile_index) == expected_label
-
-
-def test_build_indexed_profile_choice_picks_profile_and_rejects_out_of_range() -> None:
-    choice = build_indexed_profile_choice(4, "rank 하향")
-
-    assert choice == ProfileChoice(
-        4, TrainProfile(1, 16, 32, 32), "fallback-4", "rank 하향"
-    )
-    for invalid_index in (-1, len(OOM_FALLBACK_PROFILES)):
-        with pytest.raises(ValueError, match="profile_index"):
-            build_indexed_profile_choice(invalid_index, None)
-
-
 def test_build_profile_record_round_trips_to_train_profile() -> None:
     profile = TrainProfile(2, 8, 64, 64)
 
@@ -94,9 +66,7 @@ def test_build_profile_record_round_trips_to_train_profile() -> None:
 def test_build_actual_config_records_profile_and_fixed_settings(
     sft_settings: SftRunSettings,
 ) -> None:
-    actual_config = build_actual_config(
-        sft_settings, build_indexed_profile_choice(1, "OOM")
-    )
+    actual_config = build_actual_config(sft_settings, TrainProfile(4, 4, 64, 64))
 
     assert actual_config["micro_batch_size"] == 4
     assert actual_config["gradient_accumulation_steps"] == 4
@@ -110,8 +80,9 @@ def test_build_actual_config_records_profile_and_fixed_settings(
     assert actual_config["quantization"] == "nf4"
     assert actual_config["train_sampling_strategy"] == "sequential"
     assert actual_config["tokenizer_id"] == "unsloth/Qwen3-14B"
-    assert actual_config["profile_label"] == "fallback-1"
-    assert actual_config["profile_choice_reason"] == "OOM"
+    assert "profile_index" not in actual_config
+    assert "profile_label" not in actual_config
+    assert "profile_choice_reason" not in actual_config
 
 
 @pytest.mark.parametrize(
@@ -143,7 +114,7 @@ def test_build_actual_config_uses_resolved_tokenizer_source() -> None:
         dataset_path="x.jsonl", dataset_type="raw_test", model_revision="c" * 40
     )
 
-    actual_config = build_actual_config(settings, build_indexed_profile_choice(0, None))
+    actual_config = build_actual_config(settings, build_train_profile(settings))
 
     assert (actual_config["tokenizer_id"], actual_config["tokenizer_revision"]) == (
         "unsloth/Qwen3-14B",

@@ -27,10 +27,11 @@ from kant4.finetune.train.settings import (
     ActualConfig,
     SftRunSettings,
     build_actual_config,
-    build_indexed_profile_choice,
+    build_train_profile,
 )
 from tests.finetune.train.conftest import (
     SoftBlockManifestValues,
+    add_legacy_profile_keys,
     rewrite_as_soft_block_manifests,
 )
 
@@ -96,9 +97,7 @@ def build_run_manifest(
 def run_directory(
     tmp_path: Path, sft_settings: SftRunSettings
 ) -> tuple[Path, ActualConfig]:
-    actual_config = build_actual_config(
-        sft_settings, build_indexed_profile_choice(0, None)
-    )
+    actual_config = build_actual_config(sft_settings, build_train_profile(sft_settings))
     dataset_manifest = build_dataset_manifest(
         sft_settings,
         FILE_SHA256,
@@ -341,6 +340,27 @@ def test_check_resume_rejects_changed_selection_reports_blocked_and_preserved(
         "reduced_selection_blocked": True,
         "manifests_unchanged": True,
     }
+    assert read_manifest_bytes(run_dir) == manifest_bytes_before
+
+
+def test_validate_resume_inputs_ignores_legacy_profile_keys_without_rewriting(
+    run_directory: tuple[Path, ActualConfig],
+) -> None:
+    run_dir, actual_config = run_directory
+    add_legacy_profile_keys(run_dir)
+    manifest_bytes_before = read_manifest_bytes(run_dir)
+
+    validate_resume_inputs(
+        run_dir,
+        read_recorded_dataset_manifest(run_dir),
+        SELECTED_ROW_NUMBERS,
+        actual_config,
+    )
+
+    assert (
+        "profile_label"
+        in read_run_manifest(run_dir / "run_manifest.json")["actual_config"]
+    )
     assert read_manifest_bytes(run_dir) == manifest_bytes_before
 
 

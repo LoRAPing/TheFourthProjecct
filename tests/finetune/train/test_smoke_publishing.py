@@ -25,7 +25,7 @@ from kant4.finetune.train.model_setup import (
 from kant4.finetune.train.session_check import SessionReport
 from kant4.finetune.train.settings import (
     SftRunSettings,
-    build_indexed_profile_choice,
+    build_train_profile,
 )
 from kant4.finetune.train.smoke_pipeline import (
     PreparedData,
@@ -100,7 +100,7 @@ def started_run(
     run_paths = start_run(
         hub_settings,
         prepared,
-        build_indexed_profile_choice(0, "최초 시도"),
+        build_train_profile(hub_settings),
         session_report_stub,
     )
     update_run_manifest(
@@ -397,7 +397,7 @@ def test_save_and_local_reload_use_saved_adapter_and_tokenizer_on_cpu(
     run_paths = start_run(
         smoke_settings,
         prepared,
-        build_indexed_profile_choice(0, None),
+        build_train_profile(smoke_settings),
         session_report_stub,
     )
     mark_run_completed(smoke_settings, run_paths)
@@ -457,7 +457,7 @@ def test_save_final_adapter_refuses_failed_resume_without_writing(
     run_paths = start_run(
         smoke_settings,
         prepared,
-        build_indexed_profile_choice(0, None),
+        build_train_profile(smoke_settings),
         session_report_stub,
     )
     update_run_manifest(

@@ -34,7 +34,7 @@ from kant4.finetune.train.settings import (
     SftRunSettings,
     TrainProfile,
     build_actual_config,
-    build_indexed_profile_choice,
+    build_train_profile,
 )
 from kant4.finetune.train.sft_training import (
     SftTrainerOptions,
@@ -151,7 +151,8 @@ def read_fake_peak_vram(basis_description: str) -> PeakVramReading:
 def comparison_settings(smoke_settings: SftRunSettings) -> SftRunSettings:
     return dataclasses.replace(
         smoke_settings,
-        profile_index=1,
+        micro_batch_size=4,
+        gradient_accumulation_steps=4,
         comparison_optimizers=("adamw_torch", "adamw_8bit"),
         comparison_steps=3,
     )
@@ -274,24 +275,24 @@ def test_choose_comparison_profile_prefers_passed_attempt_then_settings(
     tiny_prepared: PreparedData,
     session_report_stub: SessionReport,
 ) -> None:
-    attempted_choice = build_indexed_profile_choice(3, "수동 하향")
+    attempted_profile = TrainProfile(1, 16, 64, 64)
     run_paths = start_run(
-        comparison_settings, tiny_prepared, attempted_choice, session_report_stub
+        comparison_settings, tiny_prepared, attempted_profile, session_report_stub
     )
     passed_attempt = ProfileAttemptResult(
-        "passed", run_paths, None, "통과", attempted_choice
+        "passed", run_paths, None, "통과", attempted_profile
     )
-    oom_attempt = ProfileAttemptResult("oom", run_paths, None, "OOM", attempted_choice)
-    unconfigured_settings = dataclasses.replace(comparison_settings, profile_index=None)
+    oom_attempt = ProfileAttemptResult("oom", run_paths, None, "OOM", attempted_profile)
 
     assert choose_comparison_profile(comparison_settings, passed_attempt) == (
-        attempted_choice
+        attempted_profile
     )
     assert choose_comparison_profile(comparison_settings, oom_attempt) == (
-        build_indexed_profile_choice(1, None)
+        TrainProfile(4, 4, 64, 64)
     )
-    with pytest.raises(ValueError, match="비교할 프로필이 없다"):
-        choose_comparison_profile(unconfigured_settings, None)
+    assert choose_comparison_profile(comparison_settings, None) == (
+        TrainProfile(4, 4, 64, 64)
+    )
 
 
 def test_run_optimizer_comparison_records_each_optimizer_and_keeps_profile_on_oom(
@@ -504,7 +505,7 @@ def test_run_optimizer_comparison_releases_attempt_session_first(
         build_run_paths(Path(comparison_inputs.settings.output_root) / "oom-run"),
         attempt_session,
         "OOM",
-        build_indexed_profile_choice(0, None),
+        build_train_profile(comparison_inputs.settings),
     )
     single_settings = dataclasses.replace(
         comparison_inputs.settings, comparison_optimizers=("adamw_torch",)
@@ -562,7 +563,8 @@ def test_optimizer_comparison_trains_tiny_model_and_counts_non_padding_tokens_on
     monkeypatch.setattr(smoke_pipeline, "load_training_session", load_tiny_session)
     cpu_settings = dataclasses.replace(
         comparison_inputs.settings,
-        profile_index=0,
+        micro_batch_size=8,
+        gradient_accumulation_steps=2,
         comparison_optimizers=("adamw_torch", "sgd"),
         comparison_steps=2,
     )
@@ -586,7 +588,7 @@ def test_optimizer_comparison_trains_tiny_model_and_counts_non_padding_tokens_on
         )
         assert run_manifest["actual_config"] == build_actual_config(
             build_experiment_settings(cpu_settings, experiment["optimizer"]),
-            build_indexed_profile_choice(0, None),
+            build_train_profile(cpu_settings),
         )
 
 

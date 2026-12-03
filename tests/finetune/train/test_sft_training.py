@@ -21,7 +21,11 @@ from kant4.finetune.train.chat_tokenization import PreparedRow, TrainingExample
 from kant4.finetune.train.jsonl_source import QaRecord
 from kant4.finetune.train.manifests import read_run_manifest
 from kant4.finetune.train.session_check import SessionReport
-from kant4.finetune.train.settings import SftRunSettings, build_indexed_profile_choice
+from kant4.finetune.train.settings import (
+    SftRunSettings,
+    TrainProfile,
+    build_train_profile,
+)
 from kant4.finetune.train.sft_training import (
     REQUIRED_CHECKPOINT_FILES,
     SftTrainerOptions,
@@ -132,7 +136,7 @@ def test_training_progress_callback_records_loss_and_checkpoint(
     run_paths = start_run(
         smoke_settings,
         prepared,
-        build_indexed_profile_choice(0, None),
+        build_train_profile(smoke_settings),
         session_report_stub,
     )
     (run_paths.checkpoint_dir / "checkpoint-2").mkdir(parents=True)
@@ -163,7 +167,7 @@ def test_build_sft_config_sets_trl_fields(
     monkeypatch: pytest.MonkeyPatch, sft_settings: SftRunSettings, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(training_args, "is_torch_bf16_gpu_available", lambda: True)
-    profile = build_indexed_profile_choice(1, None).profile
+    profile = TrainProfile(4, 4, 64, 64)
 
     sft_config = build_sft_config(sft_settings, profile, tmp_path / "checkpoints")
 
@@ -203,7 +207,7 @@ def test_build_sft_config_sets_trl_fields(
 def test_build_sft_config_applies_comparison_trainer_options(
     sft_settings: SftRunSettings, tmp_path: Path
 ) -> None:
-    profile = build_indexed_profile_choice(1, None).profile
+    profile = TrainProfile(4, 4, 64, 64)
     comparison_options = SftTrainerOptions(
         report_to="wandb",
         run_name="qlora-sft-adamw_torch-run",
@@ -370,7 +374,7 @@ def test_run_trainer_detects_nan_loss_from_real_trainer_on_cpu(
             callbacks=[],
         ),
         nan_settings,
-        build_indexed_profile_choice(3, None).profile,
+        TrainProfile(1, 16, 64, 64),
         tmp_path / "checkpoints",
     )
 

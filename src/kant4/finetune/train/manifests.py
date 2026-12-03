@@ -28,7 +28,9 @@ RESUME_DATASET_KEYS = (
     "dataset_version",
     "field_mapping",
 )
-REMOVED_ACTUAL_CONFIG_KEYS = frozenset({"training_max_length"})
+REMOVED_ACTUAL_CONFIG_KEYS = frozenset(
+    {"training_max_length", "profile_index", "profile_label", "profile_choice_reason"}
+)
 
 
 class ExcludedRow(TypedDict):
