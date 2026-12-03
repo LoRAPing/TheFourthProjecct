@@ -121,19 +121,37 @@ def name_token_counter(chunking: ChunkingSettings) -> str:
     return chunking.tokenizer_file.name
 
 
+def pick_effective_max_chunk_tokens(
+    chunking: ChunkingSettings, embedder: Embedder
+) -> int:
+    return min(chunking.max_tokens, embedder.max_input_tokens)
+
+
+def pick_effective_target_chunk_tokens(
+    chunking: ChunkingSettings, embedder: Embedder
+) -> int:
+    return min(
+        chunking.target_tokens, pick_effective_max_chunk_tokens(chunking, embedder)
+    )
+
+
 def create_document_chunker(settings: Settings, embedder: Embedder) -> DocumentChunker:
     chunking = settings.chunking
     return DocumentChunker(
         select_token_counter(chunking, embedder),
-        chunking.max_tokens,
-        chunking.target_tokens,
+        pick_effective_max_chunk_tokens(chunking, embedder),
+        pick_effective_target_chunk_tokens(chunking, embedder),
     )
 
 
-def build_chunking_params(chunking: ChunkingSettings) -> dict[str, JsonValue]:
+def build_chunking_params(
+    chunking: ChunkingSettings, embedder: Embedder
+) -> dict[str, JsonValue]:
     return {
-        CHUNK_TARGET_TOKENS_PARAM: chunking.target_tokens,
-        CHUNK_MAX_TOKENS_PARAM: chunking.max_tokens,
+        CHUNK_TARGET_TOKENS_PARAM: pick_effective_target_chunk_tokens(
+            chunking, embedder
+        ),
+        CHUNK_MAX_TOKENS_PARAM: pick_effective_max_chunk_tokens(chunking, embedder),
         COUNTER_NAME_PARAM: name_token_counter(chunking),
     }
 
@@ -144,7 +162,7 @@ def create_indexer(settings: Settings) -> Indexer:
         embedder,
         create_index_store(settings),
         chunker=create_document_chunker(settings, embedder),
-        index_params=build_chunking_params(settings.chunking),
+        index_params=build_chunking_params(settings.chunking, embedder),
     )
 
 

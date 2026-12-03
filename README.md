@@ -197,7 +197,7 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 | `INDEX_WAIT_SECONDS` | `0` | api 시작 때 색인이 준비되길 기다리는 시간 |
 | `SESSION_STORE` | `none` | `postgres`로 바꾸면 `DATABASE_URL` 필요. `none`이면 `/session`은 항상 404 |
 | `CACHE_ENABLED` / `SESSION_CACHE_ENABLED` | `false` | 답변 캐시 / 세션 조회 캐시. 기본 꺼짐 · 현재 사용하지 않음. 켜면 `REDIS_URL` 필요 |
-| `CHUNK_TARGET_TOKENS` / `CHUNK_MAX_TOKENS` | `400` / `512` | 청크를 합칠 때 노리는 크기와 넘으면 안 되는 한도(토큰). 목표는 한도 이하 |
+| `CHUNK_TARGET_TOKENS` / `CHUNK_MAX_TOKENS` | `400` / `512` | 청크를 합칠 때 노리는 크기와 넘으면 안 되는 한도(토큰). 목표는 한도 이하이며, 실제 한도는 임베더 `EMBEDDING_MAX_INPUT_TOKENS` 를 넘지 않도록 `min` 으로 줄어든다 |
 | `TOKENIZER_FILE` | 없음 | Qwen3 `tokenizer.json` 경로. 없으면 임베더의 토큰 세기(목업은 단어 수)로 청크 크기를 잰다 |
 | `RETRIEVAL_MODE` / `RETRIEVAL_K` | `hybrid` / `5` | 기본 검색 방식과 가져올 청크 수 |
 | `RETRIEVAL_SCORE_THRESHOLD` | 없음 | 현재 미반영: 값을 읽기만 하고 검색에는 쓰이지 않습니다 |
@@ -207,7 +207,7 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 ## 알려진 한계
 
 - **재색인 후 api 재시작.** 재색인은 새 컬렉션에 청크와 manifest를 모두 쓴 뒤 마지막에 별칭을 한 번만 바꾸는 방식이라(JSON 저장소는 파일 교체, 메모리 저장소는 대입) 어느 단계에서 실패해도 기존 색인(청크와 manifest)이 그대로 남습니다. 하지만 떠 있는 api는 다른 프로세스의 재색인을 알지 못합니다(벡터 검색은 바로 새 색인을 보지만, 키워드 검색 캐시와 매니페스트는 api 시작 때 읽은 값이라 둘이 어긋날 수 있습니다). 재색인이 끝나면 `docker compose restart api`를 합니다.
-- **청크 크기 기준.** 청크 크기는 `TOKENIZER_FILE` 이 있을 때만 Qwen3 토큰 기준이고, 없으면 임베더 근사입니다. 크기 설정을 바꾸면 재색인합니다.
+- **청크 크기 기준.** 청크 크기는 `TOKENIZER_FILE` 이 있을 때만 Qwen3 토큰 기준이고, 없으면 임베더 근사입니다. 청크 한도는 임베더 입력 한도로 제한되고(`min(CHUNK_MAX_TOKENS, EMBEDDING_MAX_INPUT_TOKENS)`), manifest 에는 실제로 쓴 값이 남습니다. 단 `TOKENIZER_FILE` 이 있으면 청크는 Qwen3 토큰, 임베더 한도는 임베더 토큰이라 단위가 같지 않고 `min` 은 안전 상한일 뿐입니다. 크기 설정을 바꾸면 재색인합니다.
 - **`RETRIEVAL_SCORE_THRESHOLD` 미반영.** 검색 방식마다 점수 척도가 달라 방식별로 정해야 합니다. 실제 임베딩 · 골든 데이터셋이 생긴 뒤에 정합니다.
 - **문맥 토큰 예산은 근사입니다.** 청크 본문의 공백 기준 토큰만 세고, 시스템 프롬프트 · 질문 · 헤더는 세지 않으며 생성 · 임베딩 모델의 토크나이저와 다를 수 있습니다. 실제 모델을 붙일 때 `ModelInput.token_count`로 최종 프롬프트를 검증하고 `Generator`에도 토큰 세기가 필요합니다.
 - **인증 없음.** `/userquery` · `/session/{session_id}`에 인증이 없고 세션 질문 · 답변은 원문으로 저장됩니다(3장 보안 주의).

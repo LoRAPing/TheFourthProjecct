@@ -343,3 +343,40 @@ def test_split_document_keeps_order_around_row_longer_than_limit() -> None:
     chunk_words = collect_words([chunk.text for chunk in chunks])
     assert chunk_words == " ".join(row_lines).split()
     assert all(count_whitespace_tokens(chunk.text) <= TABLE_LIMIT for chunk in chunks)
+
+
+def test_split_document_keeps_a_lone_hash_line_at_the_start_as_body() -> None:
+    chunks = build_chunker(HUGE_LIMIT).split_document(
+        build_document("##\n본문 내용입니다")
+    )
+    assert [chunk.text for chunk in chunks] == ["##\n본문 내용입니다"]
+    assert chunks[0].title is None
+
+
+def test_split_document_keeps_a_middle_lone_hash_line_under_the_previous_title() -> (
+    None
+):
+    text = "## 제목\n앞 본문\n##\n뒤 본문"
+    chunks = build_chunker(HUGE_LIMIT).split_document(build_document(text))
+    assert [chunk.text for chunk in chunks] == [text]
+    assert chunks[0].title == "제목"
+
+
+def test_split_document_continues_past_a_lone_hash_line_to_later_sections() -> None:
+    text = "##\n첫 본문\n\n## 둘째 제목\n둘째 본문"
+    chunks = build_chunker(4, 3).split_document(build_document(text))
+    assert collect_content_lines([chunk.text for chunk in chunks]) == [
+        "##",
+        "첫 본문",
+        "## 둘째 제목",
+        "둘째 본문",
+    ]
+    assert chunks[-1].title == "둘째 제목"
+
+
+def test_split_document_treats_a_hash_line_with_a_space_as_an_empty_heading() -> None:
+    chunks = build_chunker(HUGE_LIMIT).split_document(
+        build_document("## \n본문 내용입니다")
+    )
+    assert len(chunks) == 1
+    assert chunks[0].title is None

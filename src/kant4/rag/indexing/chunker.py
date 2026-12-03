@@ -111,7 +111,7 @@ def build_chunks(document: SourceDocument, chunk_texts: list[str]) -> list[Chunk
     section_title: str | None = None
     for sequence_number, chunk_text in enumerate(chunk_texts):
         heading_titles = extract_heading_titles(chunk_text)
-        starts_with_heading = is_heading_line(chunk_text)
+        starts_with_heading = is_heading_line(chunk_text.split("\n", 1)[0])
         chunk_title = heading_titles[0] if starts_with_heading else section_title
         section_title = heading_titles[-1] if heading_titles else section_title
         chunks.append(

@@ -9,10 +9,16 @@ from kant4.model_client.token_counting import (
     TokenizerLoadError,
     clear_loaded_token_counters,
 )
-from kant4.rag.assembly import create_document_chunker, create_retriever
+from kant4.rag.assembly import (
+    create_document_chunker,
+    create_indexer,
+    create_retriever,
+    pick_effective_max_chunk_tokens,
+    pick_effective_target_chunk_tokens,
+)
 from kant4.shared_model.errors import IndexNotReadyError
-from kant4.shared_model.types import IndexManifest, SourceDocument
-from kant4.util import ChunkingSettings, Settings
+from kant4.shared_model.types import IndexBuildRequest, IndexManifest, SourceDocument
+from kant4.util import ChunkingSettings, EmbeddingSettings, Settings
 from tests.model_client.token_counting.tokenizer_files import (
     CHARACTER_PRE_TOKENIZER,
     WHITESPACE_PRE_TOKENIZER,
@@ -21,6 +27,10 @@ from tests.model_client.token_counting.tokenizer_files import (
 from tests.rag.builders import build_manifest_for_settings, build_test_settings
 
 LARGE_CHUNK_TOKENS = 600
+LARGE_TARGET_TOKENS = 500
+LONG_LINE_WORD_COUNT = 100
+LONG_LINE_EMBEDDER_LIMIT = 256
+LONG_LINE_MIN_CHUNK_COUNT = 2
 SMALL_EMBEDDER_LIMIT = 32
 SMALL_TARGET_TOKENS = 10
 SMALL_MAX_TOKENS = 20
@@ -133,3 +143,87 @@ def test_create_retriever_rejects_an_index_whose_chunk_limit_exceeds_the_reranke
     )
     with pytest.raises(IndexNotReadyError, match="재순위 입력 한도"):
         create_retriever(settings, manifest)
+
+
+def build_settings_with_limits(
+    tmp_path: Path, embedder_limit: int, chunk_target: int, chunk_max: int
+) -> Settings:
+    base_settings = build_test_settings(tmp_path)
+    return base_settings.model_copy(
+        update={
+            "embedding": EmbeddingSettings(max_input_tokens=embedder_limit),
+            "chunking": ChunkingSettings(
+                target_tokens=chunk_target, max_tokens=chunk_max
+            ),
+        }
+    )
+
+
+def write_long_line_document(directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    long_line = " ".join(["word"] * LONG_LINE_WORD_COUNT)
+    (directory / "long.md").write_text("\n".join([long_line] * 3), encoding="utf-8")
+    return directory
+
+
+def test_chunker_limit_shrinks_to_the_embedder_limit(tmp_path: Path) -> None:
+    settings = build_settings_with_limits(
+        tmp_path, SMALL_EMBEDDER_LIMIT, LARGE_TARGET_TOKENS, LARGE_CHUNK_TOKENS
+    )
+    chunker = create_document_chunker(settings, create_embedder(settings))
+    assert chunker.max_chunk_tokens == SMALL_EMBEDDER_LIMIT
+
+
+def test_chunker_uses_the_configured_limit_when_the_embedder_limit_is_larger(
+    tmp_path: Path,
+) -> None:
+    settings = build_settings_with_limits(
+        tmp_path, LARGE_CHUNK_TOKENS * 2, SMALL_TARGET_TOKENS, SMALL_MAX_TOKENS
+    )
+    manifest = build_manifest_for_settings(settings)
+    assert manifest.max_chunk_tokens == SMALL_MAX_TOKENS
+    assert manifest.params["chunk_target_tokens"] == SMALL_TARGET_TOKENS
+    assert manifest.params["chunk_max_tokens"] == SMALL_MAX_TOKENS
+
+
+def test_effective_target_never_exceeds_the_effective_limit(tmp_path: Path) -> None:
+    settings = build_settings_with_limits(
+        tmp_path, SMALL_EMBEDDER_LIMIT, LARGE_CHUNK_TOKENS, LARGE_CHUNK_TOKENS
+    )
+    embedder = create_embedder(settings)
+    assert (
+        pick_effective_target_chunk_tokens(settings.chunking, embedder)
+        == SMALL_EMBEDDER_LIMIT
+    )
+
+
+def test_manifest_records_the_effective_limits_and_a_large_document_is_indexed(
+    tmp_path: Path,
+) -> None:
+    settings = build_settings_with_limits(
+        tmp_path, LONG_LINE_EMBEDDER_LIMIT, LARGE_TARGET_TOKENS, LARGE_CHUNK_TOKENS
+    )
+    documents_directory = write_long_line_document(tmp_path / "long-documents")
+    manifest = create_indexer(settings).build_index(
+        IndexBuildRequest(
+            documents_dir=documents_directory, index_name=settings.index.name
+        )
+    )
+    assert manifest.max_chunk_tokens == LONG_LINE_EMBEDDER_LIMIT
+    assert manifest.params["chunk_max_tokens"] == LONG_LINE_EMBEDDER_LIMIT
+    assert manifest.params["chunk_target_tokens"] == LONG_LINE_EMBEDDER_LIMIT
+    assert manifest.chunk_count >= LONG_LINE_MIN_CHUNK_COUNT
+
+
+def test_reranker_check_uses_the_effective_chunk_limit(tmp_path: Path) -> None:
+    settings = build_settings_with_limits(
+        tmp_path, SMALL_EMBEDDER_LIMIT, LARGE_TARGET_TOKENS, LARGE_CHUNK_TOKENS
+    )
+    effective_limit = pick_effective_max_chunk_tokens(
+        settings.chunking, create_embedder(settings)
+    )
+    manifest = build_manifest_for_settings(settings)
+    assert manifest.max_chunk_tokens == effective_limit
+    assert (
+        create_retriever(settings, manifest).index.max_chunk_tokens == effective_limit
+    )
