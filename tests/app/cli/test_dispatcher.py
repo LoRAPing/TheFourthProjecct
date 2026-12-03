@@ -27,12 +27,14 @@ def install_recording_runner(
     return received_arguments
 
 
-def test_build_cli_usage_names_both_commands() -> None:
+def test_build_cli_usage_names_every_command() -> None:
     usage = build_cli_usage()
-    assert usage == "usage: python -m kant4.app.cli {index,ask} ..."
+    assert usage == (
+        "usage: python -m kant4.app.cli {index,ask,make-target-dataset} ..."
+    )
 
 
-@pytest.mark.parametrize("command_name", ["index", "ask"])
+@pytest.mark.parametrize("command_name", ["index", "ask", "make-target-dataset"])
 def test_run_cli_command_hands_the_rest_of_the_arguments_to_the_command(
     monkeypatch: pytest.MonkeyPatch, command_name: str
 ) -> None:
@@ -49,6 +51,7 @@ def test_run_cli_command_exits_2_with_usage_for_missing_or_unknown_command(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert build_cli_usage() in captured.err
+    assert "명령은 index, ask, make-target-dataset 중 하나여야 한다" in captured.err
 
 
 @pytest.mark.parametrize("help_flag", ["-h", "--help"])

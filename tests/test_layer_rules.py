@@ -11,7 +11,7 @@ EXCLUDED_DEMO_FOLDER_NAME = "node_modules"
 RAG_SLOT_PATH_LENGTH = 2
 
 ALLOWED_FOLDER_IMPORTS: dict[str, frozenset[str]] = {
-    "app": frozenset({"rag", "observability", "shared_model", "util"}),
+    "app": frozenset({"rag", "observability", "finetune", "shared_model", "util"}),
     "rag": frozenset({"model_client", "observability", "shared_model", "util"}),
     "model_client": frozenset({"observability", "shared_model", "util"}),
     "observability": frozenset({"shared_model", "util"}),
@@ -286,12 +286,6 @@ FORBIDDEN_IMPORT_CASES = [
         "from kant4.model_client.embedding import EmbeddingClient",
         "kant4.app.api.routes → kant4.model_client.embedding",
         id="app-to-model_client",
-    ),
-    pytest.param(
-        "app/cli/main.py",
-        "from kant4.finetune.evaluate import run_evaluation",
-        "kant4.app.cli.main → kant4.finetune.evaluate",
-        id="app-to-finetune",
     ),
     pytest.param(
         "rag/answering/service.py",
@@ -721,6 +715,11 @@ ALLOWED_IMPORT_CASES = [
         "from kant4.observability import create_trace_recorder\n"
         "from kant4.model_client import embedding\n",
         id="model_client",
+    ),
+    pytest.param(
+        "app/cli/main.py",
+        "from kant4.finetune.evaluate import run_evaluation\n",
+        id="app-to-finetune",
     ),
     pytest.param(
         "finetune/evaluate/runner.py",
