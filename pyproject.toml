@@ -15,6 +15,7 @@ dependencies = [
     "pydantic>=2.11",
     "qdrant-client>=1.20.0",
     "redis>=8.2.0",
+    "tokenizers>=0.22.2,<0.23",
     "uvicorn>=0.34",
 ]
 
@@ -60,6 +61,10 @@ disallow_any_explicit = true
 files = ["src", "tests"]
 plugins = ["pydantic.mypy"]
 
+[[tool.mypy.overrides]]
+module = "tokenizers"
+ignore_missing_imports = true
+
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
@@ -77,6 +82,12 @@ reportUnknownMemberType = "none"
 [[tool.pyright.executionEnvironments]]
 root = "src/kant4/rag/session"
 reportUnknownMemberType = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "src/kant4/model_client/token_counting"
+reportUnknownMemberType = "none"
+reportUnknownVariableType = "none"
+reportUnknownArgumentType = "none"
 
 [[tool.pyright.executionEnvironments]]
 root = "."
