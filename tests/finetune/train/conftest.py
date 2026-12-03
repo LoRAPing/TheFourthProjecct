@@ -5,6 +5,7 @@ import json
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -16,6 +17,7 @@ from kant4.finetune.train.manifests import (
     DATASET_MANIFEST_FILENAME,
     RUN_MANIFEST_FILENAME,
 )
+from kant4.finetune.train.oom_search import build_run_dir
 from kant4.finetune.train.settings import SftRunSettings
 from tests.finetune.train.fakes import FakeQwenTokenizer
 
@@ -98,6 +100,18 @@ def rewrite_as_soft_block_manifests(
         )
     dataset_manifest_path.write_text(json.dumps(dataset_values), encoding="utf-8")
     run_manifest_path.write_text(json.dumps(run_values), encoding="utf-8")
+
+
+def build_run_dir_at_fixed_time(
+    output_root: str | Path, prefix: str, dataset_type: str, label: str, now: datetime
+) -> Path:
+    return build_run_dir(
+        output_root,
+        prefix,
+        dataset_type,
+        label,
+        datetime(2026, 12, 3, 6, 15, tzinfo=UTC),
+    )
 
 
 def add_legacy_profile_keys(run_dir: Path) -> None:

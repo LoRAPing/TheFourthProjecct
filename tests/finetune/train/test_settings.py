@@ -40,6 +40,18 @@ def test_sft_run_settings_rejects_unknown_dataset_type() -> None:
         SftRunSettings(dataset_path="x.jsonl", dataset_type=cast(DatasetType, "test"))
 
 
+@pytest.mark.parametrize("run_name_prefix", ["", "LJS/a", "LJS\\a", ".", ".."])
+def test_sft_run_settings_rejects_run_name_prefix_unusable_as_folder(
+    run_name_prefix: str,
+) -> None:
+    with pytest.raises(ValueError, match="run_name_prefix"):
+        SftRunSettings(
+            dataset_path="x.jsonl",
+            dataset_type="raw_test",
+            run_name_prefix=run_name_prefix,
+        )
+
+
 def test_sft_run_settings_defaults_compare_two_optimizers_without_wandb() -> None:
     settings = SftRunSettings(dataset_path="x.jsonl", dataset_type="raw_test")
 

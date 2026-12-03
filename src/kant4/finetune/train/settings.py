@@ -22,6 +22,9 @@ DEFAULT_LORA_TARGET_MODULES = (
     "down_proj",
 )
 
+INVALID_RUN_NAME_PREFIXES = ("", ".", "..")
+PATH_SEPARATORS = ("/", "\\")
+
 TRAIN_SAMPLING_STRATEGY = "sequential"
 QUANTIZATION_TYPE = "nf4"
 
@@ -90,6 +93,13 @@ class SftRunSettings:
     wandb_timeout_seconds: float = 90.0
 
     def __post_init__(self) -> None:
+        if self.run_name_prefix in INVALID_RUN_NAME_PREFIXES or any(
+            separator in self.run_name_prefix for separator in PATH_SEPARATORS
+        ):
+            raise ValueError(
+                "run_name_prefix 는 결과 폴더 이름이라 비우거나 '/'·'\\' 를 넣거나 "
+                f"'.'·'..' 로 둘 수 없다: {self.run_name_prefix!r}"
+            )
         if self.dataset_type not in DATASET_TYPES:
             raise ValueError(
                 f"dataset_type 은 {DATASET_TYPES} 중 하나여야 한다: "

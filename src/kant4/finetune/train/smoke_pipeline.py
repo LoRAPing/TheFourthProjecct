@@ -67,6 +67,7 @@ from .model_setup import (
 )
 from .oom_search import (
     AttemptOutcome,
+    build_run_dir,
     build_run_id,
     is_out_of_memory_error,
 )
@@ -129,6 +130,7 @@ RESTART_GUIDANCE = "런타임을 다시 시작한 뒤 1~8번 셀을 실행한다
 @dataclass(frozen=True)
 class RunPaths:
     run_dir: Path
+    run_id: str
     dataset_manifest_path: Path
     run_manifest_path: Path
     checkpoint_dir: Path
@@ -186,10 +188,11 @@ class TrainingRunContext:
     run_paths: RunPaths
 
 
-def build_run_paths(run_dir: str | Path) -> RunPaths:
+def build_run_paths(run_dir: str | Path, output_root: str | Path) -> RunPaths:
     run_root = Path(run_dir)
     return RunPaths(
         run_dir=run_root,
+        run_id=build_run_id(output_root, run_root),
         dataset_manifest_path=run_root / DATASET_MANIFEST_FILENAME,
         run_manifest_path=run_root / RUN_MANIFEST_FILENAME,
         checkpoint_dir=run_root / CHECKPOINT_DIRNAME,
@@ -375,7 +378,7 @@ def build_initial_run_manifest(
     environment: SessionReport,
 ) -> RunManifest:
     return RunManifest(
-        experiment_id=run_paths.run_dir.name,
+        experiment_id=run_paths.run_id,
         dataset_manifest=str(run_paths.dataset_manifest_path),
         train_samples=len(prepared.ordered_rows),
         selected_row_numbers=prepared.selected_row_numbers,
@@ -415,15 +418,17 @@ def start_run(
     prepared: PreparedData,
     profile: TrainProfile,
     environment: SessionReport,
+    run_label: str | None = None,
 ) -> RunPaths:
-    Path(settings.output_root).mkdir(parents=True, exist_ok=True)
-    run_id = build_run_id(
+    run_dir = build_run_dir(
+        settings.output_root,
         settings.run_name_prefix,
         settings.dataset_type,
-        build_profile_run_label(profile),
+        run_label or build_profile_run_label(profile),
         datetime.now(UTC),
     )
-    run_paths = build_run_paths(Path(settings.output_root) / run_id)
+    run_paths = build_run_paths(run_dir, settings.output_root)
+    run_paths.run_dir.parent.mkdir(parents=True, exist_ok=True)
     run_paths.run_dir.mkdir(exist_ok=False)
     write_json_atomically(run_paths.dataset_manifest_path, prepared.dataset_manifest)
     write_json_atomically(
@@ -801,7 +806,7 @@ def _resolve_resume_target(
     settings: SftRunSettings, attempt_result: ProfileAttemptResult | None
 ) -> tuple[RunPaths, TrainingSession | None]:
     if settings.resume_run_dir:
-        return build_run_paths(settings.resume_run_dir), None
+        return build_run_paths(settings.resume_run_dir, settings.output_root), None
     if attempt_result is None or attempt_result.status != "passed":
         raise ValueError(
             "재개할 실행이 없다. 8번 셀(프로필 시도)이 통과했는지 확인하거나 "

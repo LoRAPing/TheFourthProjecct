@@ -66,6 +66,7 @@ from tests.finetune.train.conftest import (
     SMOKE_CONTEXT_REPEATS,
     SoftBlockManifestValues,
     add_legacy_profile_keys,
+    build_run_dir_at_fixed_time,
     build_smoke_record,
     rewrite_as_soft_block_manifests,
 )
@@ -271,7 +272,9 @@ def fake_training(
 
 
 def test_build_run_paths_follows_run_layout(tmp_path: Path) -> None:
-    run_paths = build_run_paths(tmp_path / "run-1")
+    run_paths = build_run_paths(tmp_path / "run-1", tmp_path)
+
+    assert run_paths.run_id == "run-1"
 
     assert (
         run_paths.dataset_manifest_path == tmp_path / "run-1" / "dataset_manifest.json"
@@ -510,7 +513,7 @@ def test_build_initial_run_manifest_starts_pending_without_hub_results(
     hub_settings = dataclasses.replace(
         smoke_settings, hub_repo_id="", hub_branch="smoke"
     )
-    run_paths = build_run_paths(tmp_path / "run-7")
+    run_paths = build_run_paths(tmp_path / "run-7", tmp_path)
 
     run_manifest = build_initial_run_manifest(
         hub_settings,
@@ -541,17 +544,26 @@ def test_build_initial_run_manifest_starts_pending_without_hub_results(
     assert run_manifest["environment"] == session_report_stub
 
 
-def test_start_run_writes_both_manifests_and_refuses_existing_run_dir(
+def test_start_run_writes_manifests_under_name_and_date_and_refuses_existing_dir(
     monkeypatch: pytest.MonkeyPatch,
     smoke_settings: SftRunSettings,
     prepared: PreparedData,
     session_report_stub: SessionReport,
 ) -> None:
-    monkeypatch.setattr(smoke_pipeline, "build_run_id", build_fixed_run_id)
+    monkeypatch.setattr(smoke_pipeline, "build_run_dir", build_run_dir_at_fixed_time)
     profile = TrainProfile(4, 4, 64, 64)
 
     run_paths = start_run(smoke_settings, prepared, profile, session_report_stub)
     run_manifest = read_run_manifest(run_paths.run_manifest_path)
+
+    assert run_paths.run_dir == (
+        Path(smoke_settings.output_root)
+        / "qlora-sft"
+        / "20261203"
+        / "151500-raw_test-b4x4-r64"
+    )
+    assert run_paths.run_id == "qlora-sft-20261203-151500-raw_test-b4x4-r64"
+    assert run_manifest["experiment_id"] == run_paths.run_id
 
     assert (
         read_dataset_manifest(run_paths.dataset_manifest_path)
@@ -569,12 +581,8 @@ def test_start_run_writes_both_manifests_and_refuses_existing_run_dir(
         start_run(smoke_settings, prepared, profile, session_report_stub)
 
 
-def build_fixed_run_id(*arguments: object) -> str:
-    return "fixed-run"
-
-
-def build_broken_run_id(*arguments: object) -> str:
-    return "broken-run"
+def build_broken_run_dir(output_root: str | Path, *arguments: object) -> Path:
+    return Path(output_root) / "broken-run"
 
 
 def test_record_pipeline_check_adds_entry_without_dropping_others(
@@ -634,7 +642,8 @@ def test_run_profile_attempt_passes_with_default_profile_and_keeps_session(
     assert result.session is not None
     assert result.profile == TrainProfile(8, 2, 64, 64)
     assert "[b8x2-r64] 통과" in result.message
-    assert result.run_paths.run_dir.name.startswith("qlora-sft-raw_test-b8x2-r64-")
+    assert result.run_paths.run_id.startswith("qlora-sft-")
+    assert result.run_paths.run_dir.name.endswith("-raw_test-b8x2-r64")
     assert fake_training.loads == [TrainProfile(8, 2, 64, 64)]
     assert fake_training.releases == 0
     assert passed_manifest["status"] == "interrupted"
@@ -689,7 +698,10 @@ def test_run_profile_attempt_records_training_oom_once_and_stops(
     assert "micro_batch_size 를 줄이고" in result.message
     assert "lora_rank·lora_alpha 를 낮춘" in result.message
     assert "런타임을 다시 시작" not in result.message
-    assert len(list(Path(search_inputs.settings.output_root).iterdir())) == 1
+    assert (
+        len(list(Path(search_inputs.settings.output_root).rglob("run_manifest.json")))
+        == 1
+    )
 
 
 def test_run_profile_attempt_records_model_load_oom_once(
@@ -803,14 +815,15 @@ def test_run_profile_attempt_marks_manifest_failed_on_unexpected_error(
         raise ValueError("unexpected")
 
     monkeypatch.setattr(smoke_pipeline, "run_trainer", raise_unexpected_error)
-    monkeypatch.setattr(smoke_pipeline, "build_run_id", build_broken_run_id)
+    monkeypatch.setattr(smoke_pipeline, "build_run_dir", build_broken_run_dir)
 
     with pytest.raises(ValueError, match="unexpected"):
         run_attempt(search_inputs)
 
     run_manifest = read_run_manifest(
         build_run_paths(
-            search_inputs.settings.output_root + "/broken-run"
+            search_inputs.settings.output_root + "/broken-run",
+            search_inputs.settings.output_root,
         ).run_manifest_path
     )
     assert (run_manifest["status"], run_manifest["failure_stage"]) == (
@@ -859,7 +872,9 @@ def assert_reordered_resume_blocked_without_manifest_change(
     session_report_stub: SessionReport,
     completed_run_dir: Path,
 ) -> None:
-    completed_manifest_path = build_run_paths(completed_run_dir).run_manifest_path
+    completed_manifest_path = build_run_paths(
+        completed_run_dir, smoke_settings.output_root
+    ).run_manifest_path
     reordered_settings = dataclasses.replace(
         smoke_settings,
         data_seed=smoke_settings.data_seed + 1,

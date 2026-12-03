@@ -41,7 +41,7 @@ from .model_setup import (
     release_training_session,
     require_session_model,
 )
-from .oom_search import AttemptOutcome, build_run_id
+from .oom_search import AttemptOutcome, build_run_dir, build_run_id
 from .session_check import (
     FreeVramReport,
     PeakVramReading,
@@ -73,6 +73,7 @@ from .smoke_pipeline import (
     PreparedData,
     ProfileAttemptResult,
     RunPaths,
+    build_profile_run_label,
     convert_passed_to_check_status,
     load_attempt_session,
     rebuild_train_profile,
@@ -196,15 +197,14 @@ def build_experiment_settings(
 ) -> SftRunSettings:
     return dataclasses.replace(
         settings,
-        run_name_prefix=f"{settings.run_name_prefix}-{optimizer}",
         optimizer=optimizer,
         total_steps=settings.comparison_steps,
         stop_after_checkpoint_step=None,
     )
 
 
-def _build_comparison_path(settings: SftRunSettings, comparison_id: str) -> Path:
-    return Path(settings.output_root) / f"{comparison_id}.json"
+def _build_comparison_path(comparison_run_dir: Path) -> Path:
+    return comparison_run_dir.with_name(f"{comparison_run_dir.name}.json")
 
 
 def _build_empty_comparison(context: ComparisonContext) -> OptimizerComparison:
@@ -237,7 +237,7 @@ def _build_wandb_target(
     return WandbRunTarget(
         project=context.settings.wandb_project,
         group=context.comparison_id,
-        name=experiment.run_paths.run_dir.name,
+        name=experiment.run_paths.run_id,
         config={
             **cast(dict[str, JsonValue], actual_config),
             "dataset_file_sha256": context.prepared.file_sha256,
@@ -298,7 +298,7 @@ def _build_trainer_options(
 ) -> SftTrainerOptions:
     return SftTrainerOptions(
         report_to="none" if tracking.run is None else "wandb",
-        run_name=experiment.run_paths.run_dir.name,
+        run_name=experiment.run_paths.run_id,
         save_checkpoints=False,
         count_non_padding_tokens=True,
     )
@@ -347,7 +347,7 @@ def _build_trained_result(
 ) -> OptimizerExperimentResult:
     return OptimizerExperimentResult(
         optimizer=experiment.optimizer,
-        run_id=experiment.run_paths.run_dir.name,
+        run_id=experiment.run_paths.run_id,
         run_dir=str(experiment.run_paths.run_dir),
         outcome=outcome["outcome"],
         oom=outcome["outcome"] == "oom",
@@ -372,7 +372,7 @@ def _build_untrained_result(
 ) -> OptimizerExperimentResult:
     return OptimizerExperimentResult(
         optimizer=experiment.optimizer,
-        run_id=experiment.run_paths.run_dir.name,
+        run_id=experiment.run_paths.run_id,
         run_dir=str(experiment.run_paths.run_dir),
         outcome=failure.outcome,
         oom=failure.outcome == "oom",
@@ -499,7 +499,11 @@ def _run_optimizer_experiment(
     experiment_settings = build_experiment_settings(context.settings, optimizer)
     free_vram_before_load = release_gpu_memory()
     run_paths = start_run(
-        experiment_settings, context.prepared, context.profile, context.environment
+        experiment_settings,
+        context.prepared,
+        context.profile,
+        context.environment,
+        run_label=f"{optimizer}-{build_profile_run_label(context.profile)}",
     )
     experiment = OptimizerExperiment(
         optimizer=optimizer,
@@ -526,18 +530,20 @@ def run_optimizer_comparison(
 ) -> OptimizerComparison:
     profile = choose_comparison_profile(settings, attempt_result)
     _release_attempt_session(attempt_result)
+    comparison_run_dir = build_run_dir(
+        settings.output_root,
+        settings.run_name_prefix,
+        settings.dataset_type,
+        COMPARISON_LABEL,
+        datetime.now(UTC),
+    )
     context = ComparisonContext(
         settings=settings,
         tokenizer=tokenizer,
         prepared=prepared,
         environment=environment,
         profile=profile,
-        comparison_id=build_run_id(
-            settings.run_name_prefix,
-            settings.dataset_type,
-            COMPARISON_LABEL,
-            datetime.now(UTC),
-        ),
+        comparison_id=build_run_id(settings.output_root, comparison_run_dir),
         wandb_api_key=(
             read_wandb_api_key_or_none(settings.wandb_api_key_secret_name)
             if settings.report_to == "wandb"
@@ -545,7 +551,7 @@ def run_optimizer_comparison(
         ),
     )
     comparison = _build_empty_comparison(context)
-    comparison_path = _build_comparison_path(settings, context.comparison_id)
+    comparison_path = _build_comparison_path(comparison_run_dir)
     for optimizer in settings.comparison_optimizers:
         result = _run_optimizer_experiment(context, optimizer)
         comparison["experiments"].append(result)

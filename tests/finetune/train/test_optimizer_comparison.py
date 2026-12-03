@@ -50,6 +50,7 @@ from kant4.finetune.train.smoke_pipeline import (
     start_run,
 )
 from kant4.finetune.train.training_metrics import StepMetricsCallback
+from tests.finetune.train.conftest import build_run_dir_at_fixed_time
 from tests.finetune.train.fakes import FakeWandbModule
 from tests.finetune.train.stack_builders import QUANTIZATION_STUB, TRAINABLE_STUB
 
@@ -256,14 +257,13 @@ def read_output_texts(output_root: str) -> str:
     )
 
 
-def test_build_experiment_settings_changes_only_optimizer_steps_and_prefix(
+def test_build_experiment_settings_changes_only_optimizer_and_steps(
     comparison_settings: SftRunSettings,
 ) -> None:
     experiment_settings = build_experiment_settings(comparison_settings, "adamw_8bit")
 
     assert experiment_settings == dataclasses.replace(
         comparison_settings,
-        run_name_prefix="qlora-sft-adamw_8bit",
         optimizer="adamw_8bit",
         total_steps=3,
         stop_after_checkpoint_step=None,
@@ -342,9 +342,14 @@ def test_run_optimizer_comparison_records_each_optimizer_and_keeps_profile_on_oo
 
 
 def test_run_optimizer_comparison_writes_manifests_and_comparison_json(
+    monkeypatch: pytest.MonkeyPatch,
     fake_comparison: FakeComparisonCalls,
     comparison_inputs: ComparisonInputs,
 ) -> None:
+    monkeypatch.setattr(smoke_pipeline, "build_run_dir", build_run_dir_at_fixed_time)
+    monkeypatch.setattr(
+        optimizer_comparison, "build_run_dir", build_run_dir_at_fixed_time
+    )
     fake_comparison.trainer_outcomes = [
         build_outcome("passed", 3),
         build_outcome("oom", 1),
@@ -353,10 +358,18 @@ def test_run_optimizer_comparison_writes_manifests_and_comparison_json(
     comparison = run_comparison(comparison_inputs)
 
     passed_result, oom_result = comparison["experiments"]
-    comparison_path = Path(comparison_inputs.settings.output_root) / (
-        f"{comparison['comparison_id']}.json"
+    date_dir = Path(comparison_inputs.settings.output_root) / "qlora-sft" / "20261203"
+    comparison_path = date_dir / "151500-raw_test-optimizer-comparison.json"
+    assert comparison["comparison_id"] == (
+        "qlora-sft-20261203-151500-raw_test-optimizer-comparison"
     )
     assert json.loads(comparison_path.read_text(encoding="utf-8")) == comparison
+    assert passed_result["run_dir"] == str(
+        date_dir / "151500-raw_test-adamw_torch-b4x4-r64"
+    )
+    assert passed_result["run_id"] == (
+        "qlora-sft-20261203-151500-raw_test-adamw_torch-b4x4-r64"
+    )
     passed_manifest = read_run_manifest(
         Path(passed_result["run_dir"]) / "run_manifest.json"
     )
@@ -502,7 +515,10 @@ def test_run_optimizer_comparison_releases_attempt_session_first(
     attempt_session = build_stub_session(tiny_lora_model_factory())
     attempt_result = ProfileAttemptResult(
         "oom",
-        build_run_paths(Path(comparison_inputs.settings.output_root) / "oom-run"),
+        build_run_paths(
+            Path(comparison_inputs.settings.output_root) / "oom-run",
+            comparison_inputs.settings.output_root,
+        ),
         attempt_session,
         "OOM",
         build_train_profile(comparison_inputs.settings),

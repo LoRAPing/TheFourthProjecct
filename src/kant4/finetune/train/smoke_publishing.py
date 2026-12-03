@@ -194,7 +194,7 @@ def _upload_with_failure_record(
             repo_id,
             branch,
             run_paths.final_adapter_dir,
-            f"{run_paths.run_dir.name} 최종 어댑터·토크나이저",
+            f"{run_paths.run_id} 최종 어댑터·토크나이저",
         )
     except Exception as error:
         update_run_manifest(run_paths.run_manifest_path, {"upload_status": "failed"})
