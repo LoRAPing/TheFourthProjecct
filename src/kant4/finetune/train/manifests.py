@@ -1,4 +1,5 @@
-"""실행·데이터 JSON 저장, 재개할 때 입력과 설정이 같은지 확인"""
+"""dataset_manifest.json과 run_manifest.json을 읽고 씀.
+재개 시 파일·학습 예제 해시, 선택 행 순서, 설정이 기록과 같은지도 비교."""
 
 import json
 import os

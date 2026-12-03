@@ -1,3 +1,6 @@
+"""학습 콜백에서 스텝별 loss·grad norm·시간을 모으고,
+패딩을 제외한 토큰 수로 처리량을 계산"""
+
 import math
 import time
 from collections.abc import Callable, Mapping

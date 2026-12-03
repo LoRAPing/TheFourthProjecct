@@ -1,5 +1,5 @@
-"""학습 완료 확인, 최종 어뎁터 저장, 로컬 및 HUB재로드 검증"""
-# 로컬 저장·재로드 부분은 유지. 요약 출력은 축소 후보
+"""목표 스텝을 완료했는지 확인하고 최종 어댑터와 토크나이저를 저장.
+로컬·Hub 재로드 결과를 실행 매니페스트에 남김"""
 
 from dataclasses import dataclass
 from typing import cast

@@ -1,5 +1,5 @@
-"""첫 배치의 패딩과 라벨이 전처리 결과와 같은지 대조"""
-# 설계상 검증에 필요. 콜레이더와 함께 sft_training.py에 둘수도 있음
+"""	Trainer에 제공되는 첫 배치의 토큰, 라벨 위치·값, 패딩 마스크가 전처리 결과와
+같은지 대조"""
 
 from collections.abc import Sequence
 from typing import TypedDict

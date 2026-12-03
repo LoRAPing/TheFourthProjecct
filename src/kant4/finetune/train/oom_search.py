@@ -1,5 +1,4 @@
-"""실패한 프로필 기록, 다음 프로필 선택, 런타임 재시작 후 탐색 이어가기"""
-# 자동 OOM 하향을 유지하면 필요
+"""실행에 사용할 프로필 하나를 선택하고, OOM 예외를 판별하고, 실행 ID 제작"""
 
 from datetime import UTC, datetime
 from typing import Literal

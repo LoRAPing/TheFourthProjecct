@@ -1,4 +1,4 @@
-"""모델, 토큰 길이, LoRA, 배치, optimizer 설정"""
+"""모델 ID, 학습률, 토큰 상한, LoRA 설정, 배치 프로필과 기본값을 정의"""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field

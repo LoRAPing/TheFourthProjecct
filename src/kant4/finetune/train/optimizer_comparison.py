@@ -1,3 +1,7 @@
+"""같은 데이터·seed·프로필에서 optimizer만 바꿔 각 실험을 실행하고,
+매니페스트와 비교 표를 만듬"""
+
+
 import dataclasses
 import logging
 from dataclasses import dataclass, field

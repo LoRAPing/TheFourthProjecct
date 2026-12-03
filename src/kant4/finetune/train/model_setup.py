@@ -1,4 +1,5 @@
-"""unsloth 4bit 모델 로드, LoRA 부착, 모델 식별과 GPU메모리 해제"""
+"""Unsloth로 기반 모델을 4bit로 로드하고 LoRA를 붙임. 모델·토크나이저 식별, 
+학습 가능 파라미터 확인, GPU 메모리 해제"""
 
 import gc
 from collections.abc import Iterator, Mapping

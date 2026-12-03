@@ -1,3 +1,6 @@
+"""Hugging Face Hub에서 대상 저장소가 비공개인지 확인하고,
+브랜치에 어댑터를 업로드하거나 지정한 커밋 SHA에서 내려받음"""
+
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass

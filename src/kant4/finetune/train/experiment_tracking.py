@@ -1,3 +1,6 @@
+"""	Colab Secret에서 W&B 키를 읽고 실험을 시작·종료.
+연동 실패 처리와 W&B 관련 예외도 여기에 있음."""
+
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass

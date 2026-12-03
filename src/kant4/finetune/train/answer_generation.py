@@ -1,3 +1,5 @@
+"""저장된 어댑터를 기반 모델에 다시 붙이고, 선택한 문항으로 실제 답변을 생성"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
