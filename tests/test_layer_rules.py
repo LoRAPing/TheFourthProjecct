@@ -52,6 +52,7 @@ EXTERNAL_PACKAGE_OWNER_PREFIXES: dict[str, tuple[tuple[str, ...], ...]] = {
     "psycopg_pool": (("rag", "session"),),
     "redis": (("rag", "session"), ("rag", "cache")),
     "tokenizers": (("model_client", "token_counting"),),
+    "httpx": (("model_client", "transports"),),
 }
 
 
@@ -640,6 +641,18 @@ FORBIDDEN_EXTERNAL_CASES = [
         "import tokenizers",
         "kant4.model_client.factory → tokenizers",
         id="tokenizers-in-model-client-outside-token-counting",
+    ),
+    pytest.param(
+        "rag/indexing/embed.py",
+        "import httpx",
+        "kant4.rag.indexing.embed → httpx",
+        id="httpx-in-rag-indexing",
+    ),
+    pytest.param(
+        "model_client/embedding/client.py",
+        "from httpx import Client",
+        "kant4.model_client.embedding.client → httpx",
+        id="httpx-in-model-client-embedding",
     ),
     pytest.param(
         "rag/indexing_extra/store.py",

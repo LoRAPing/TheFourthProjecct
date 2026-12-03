@@ -37,6 +37,23 @@ def test_read_exact_text_keeps_trailing_whitespace() -> None:
     assert build_reader(PREFIX="query: ").read_exact_text("PREFIX", "") == "query: "
 
 
+def test_read_text_allowing_empty_returns_empty_string_for_empty_or_blank_value() -> (
+    None
+):
+    reader = build_reader(EMPTY="", BLANK="   ")
+    assert reader.read_text_allowing_empty("EMPTY", "기본") == ""
+    assert reader.read_text_allowing_empty("BLANK", "기본") == ""
+
+
+def test_read_text_allowing_empty_returns_default_only_for_missing_value() -> None:
+    assert build_reader().read_text_allowing_empty("MISSING", "기본") == "기본"
+
+
+def test_read_text_allowing_empty_keeps_trailing_whitespace() -> None:
+    reader = build_reader(PREFIX="query: ")
+    assert reader.read_text_allowing_empty("PREFIX", "") == "query: "
+
+
 def test_read_optional_text_returns_none_for_blank_value() -> None:
     reader = build_reader(BLANK="")
     assert reader.read_optional_text("BLANK") is None

@@ -64,6 +64,12 @@ class EnvironmentReader:
             return default
         return value
 
+    def read_text_allowing_empty(self, name: str, default: str) -> str:
+        value = self._environ.get(name)
+        if value is None:
+            return default
+        return value if value.strip() else ""
+
     def read_text(self, name: str, default: str) -> str:
         return self.read_exact_text(name, default).strip()
 

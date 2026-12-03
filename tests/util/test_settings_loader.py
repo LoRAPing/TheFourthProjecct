@@ -90,7 +90,11 @@ def test_load_settings_defaults_use_fake_transport_for_every_role() -> None:
 
 def test_load_settings_treats_blank_values_as_unset() -> None:
     blank_environment = dict.fromkeys(read_env_example_entries(), "")
-    assert load_settings(blank_environment) == Settings()
+    loaded = load_settings(blank_environment)
+    expected_embedding = Settings().embedding.model_copy(
+        update={"query_prefix": "", "document_prefix": ""}
+    )
+    assert loaded == Settings(embedding=expected_embedding)
 
 
 def test_load_settings_reads_embedding_variables() -> None:
@@ -117,6 +121,29 @@ def test_load_settings_reads_embedding_variables() -> None:
     assert embedding.dimension == SAMPLE_DIMENSION
     assert embedding.max_input_tokens == SAMPLE_MAX_INPUT_TOKENS
     assert (embedding.query_prefix, embedding.document_prefix) == ("q: ", "d: ")
+
+
+def test_load_settings_treats_empty_embedding_prefixes_as_no_prefix() -> None:
+    settings = load_settings(
+        {"EMBEDDING_QUERY_PREFIX": "", "EMBEDDING_DOCUMENT_PREFIX": ""}
+    )
+    assert settings.embedding.query_prefix == ""
+    assert settings.embedding.document_prefix == ""
+
+
+def test_load_settings_uses_default_embedding_prefixes_when_unset() -> None:
+    embedding = load_settings({}).embedding
+    assert embedding.query_prefix == "query: "
+    assert embedding.document_prefix == "passage: "
+
+
+def test_load_settings_still_uses_default_for_empty_model_name() -> None:
+    assert load_settings({"EMBEDDING_MODEL_NAME": ""}).embedding.endpoint.model_name
+
+
+def test_load_settings_requires_embedding_token_for_http_transport() -> None:
+    with pytest.raises(SettingsError, match="EMBEDDING_API_TOKEN"):
+        load_settings({"EMBEDDING_TRANSPORT": "http", "EMBEDDING_BASE_URL": SAMPLE_URL})
 
 
 def test_load_settings_reads_rerank_variables() -> None:
