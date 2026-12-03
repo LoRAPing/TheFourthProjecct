@@ -23,8 +23,11 @@ from kant4.model_client.transports import (
 )
 from kant4.model_client.transports.http_embedding import (
     MAX_ATTEMPTS,
+    MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST,
     MAX_RETRY_DELAY_SECONDS,
     MAX_TEXTS_PER_HTTP_REQUEST,
+    estimate_token_count_by_utf8_byte_length,
+    split_texts_into_batches,
 )
 from kant4.shared_model.errors import (
     InvalidInputError,
@@ -46,6 +49,13 @@ HTTP_FORBIDDEN = 403
 HTTP_TOO_MANY_REQUESTS = 429
 HTTP_SERVER_ERROR = 503
 BATCHES_BEFORE_FAILURE = 2
+HALF_LIMIT_BYTES = MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST // 2
+LARGE_TEXT_BYTES = 100_000
+LARGE_TEXT_COUNT = 5
+SMALL_TEXT_COUNT = 5000
+SMALL_TEXT_BYTES = 1
+HANGUL_SYLLABLE_BYTES = 3
+HANGUL_SYLLABLES_PER_TEXT = 50_000
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -449,3 +459,140 @@ def test_send_embedding_request_treats_past_retry_after_date_as_no_wait() -> Non
         CallCounter(lambda request: responses.pop(0)), sleeper
     ).send_embedding_request(build_request("a"))
     assert sleeper.delays == [0.0]
+
+
+def respond_with_numeric_text_vectors(request: httpx.Request) -> httpx.Response:
+    items = [
+        {"index": index, "embedding": [float(text), 0.0, 1.0]}
+        for index, text in enumerate(read_input_texts(request))
+    ]
+    return httpx.Response(HTTP_OK, json={"data": items})
+
+
+def respond_with_one_vector_per_text(request: httpx.Request) -> httpx.Response:
+    return build_success_response(len(read_input_texts(request)))
+
+
+def read_estimated_tokens_per_request(counter: CallCounter) -> list[int]:
+    return [
+        sum(
+            estimate_token_count_by_utf8_byte_length(text)
+            for text in read_input_texts(sent)
+        )
+        for sent in counter.requests
+    ]
+
+
+def test_estimate_token_count_by_utf8_byte_length_counts_hangul_bytes() -> None:
+    assert estimate_token_count_by_utf8_byte_length("") == 0
+    assert estimate_token_count_by_utf8_byte_length("abc") == len("abc")
+    assert (
+        estimate_token_count_by_utf8_byte_length("가나다")
+        == len("가나다") * HANGUL_SYLLABLE_BYTES
+    )
+
+
+def test_send_embedding_request_splits_by_estimated_token_total_in_order() -> None:
+    counter = CallCounter(respond_with_numeric_text_vectors)
+    texts = tuple(
+        str(number).zfill(LARGE_TEXT_BYTES) for number in range(LARGE_TEXT_COUNT)
+    )
+    reply = build_transport(counter).send_embedding_request(build_request(*texts))
+    assert [len(read_input_texts(sent)) for sent in counter.requests] == [2, 2, 1]
+    assert all(
+        estimated_tokens <= MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST
+        for estimated_tokens in read_estimated_tokens_per_request(counter)
+    )
+    assert [vector[0] for vector in reply.vectors] == [
+        float(number) for number in range(LARGE_TEXT_COUNT)
+    ]
+
+
+def test_send_embedding_request_sends_once_when_estimated_total_is_under_limit() -> (
+    None
+):
+    counter = CallCounter(respond_with_one_vector_per_text)
+    texts = ("a" * LARGE_TEXT_BYTES, "b" * LARGE_TEXT_BYTES)
+    reply = build_transport(counter).send_embedding_request(build_request(*texts))
+    assert len(counter.requests) == 1
+    assert len(reply.vectors) == len(texts)
+
+
+def test_send_embedding_request_sends_once_when_estimated_total_equals_limit() -> None:
+    counter = CallCounter(respond_with_one_vector_per_text)
+    texts = ("a" * HALF_LIMIT_BYTES, "b" * HALF_LIMIT_BYTES)
+    build_transport(counter).send_embedding_request(build_request(*texts))
+    assert read_estimated_tokens_per_request(counter) == [
+        MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST
+    ]
+
+
+def test_send_embedding_request_splits_when_estimated_total_is_one_over_limit() -> None:
+    counter = CallCounter(respond_with_one_vector_per_text)
+    texts = ("a" * HALF_LIMIT_BYTES, "b" * (HALF_LIMIT_BYTES + 1))
+    build_transport(counter).send_embedding_request(build_request(*texts))
+    assert read_estimated_tokens_per_request(counter) == [
+        HALF_LIMIT_BYTES,
+        HALF_LIMIT_BYTES + 1,
+    ]
+
+
+def test_send_embedding_request_applies_text_count_and_token_limits_together() -> None:
+    counter = CallCounter(respond_with_one_vector_per_text)
+    large_text_bytes = MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST - 1000
+    texts = ("a" * large_text_bytes, *("b" * SMALL_TEXT_BYTES,) * SMALL_TEXT_COUNT)
+    reply = build_transport(counter).send_embedding_request(build_request(*texts))
+    assert [len(read_input_texts(sent)) for sent in counter.requests] == [
+        1001,
+        MAX_TEXTS_PER_HTTP_REQUEST,
+        SMALL_TEXT_COUNT - 1000 - MAX_TEXTS_PER_HTTP_REQUEST,
+    ]
+    assert read_estimated_tokens_per_request(counter)[0] == (
+        MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST
+    )
+    assert len(reply.vectors) == len(texts)
+
+
+def test_send_embedding_request_estimates_hangul_text_by_byte_length() -> None:
+    counter = CallCounter(respond_with_one_vector_per_text)
+    hangul_text = "가" * HANGUL_SYLLABLES_PER_TEXT
+    assert len(hangul_text) * 2 < MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST
+    build_transport(counter).send_embedding_request(
+        build_request(hangul_text, hangul_text)
+    )
+    assert read_estimated_tokens_per_request(counter) == [
+        HANGUL_SYLLABLES_PER_TEXT * HANGUL_SYLLABLE_BYTES,
+        HANGUL_SYLLABLES_PER_TEXT * HANGUL_SYLLABLE_BYTES,
+    ]
+
+
+def test_split_texts_into_batches_uses_given_token_estimator() -> None:
+    batches = split_texts_into_batches(
+        ["a", "b", "c"],
+        max_texts_per_batch=MAX_TEXTS_PER_HTTP_REQUEST,
+        max_estimated_tokens_per_batch=MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST,
+        estimate_token_count=lambda text: HALF_LIMIT_BYTES,
+    )
+    assert batches == [["a", "b"], ["c"]]
+
+
+def test_split_texts_into_batches_keeps_oversized_text_alone_without_empty_batch() -> (
+    None
+):
+    batches = split_texts_into_batches(
+        ["a", "bbbbbb", "c", "d"],
+        max_texts_per_batch=2,
+        max_estimated_tokens_per_batch=3,
+        estimate_token_count=estimate_token_count_by_utf8_byte_length,
+    )
+    assert batches == [["a"], ["bbbbbb"], ["c", "d"]]
+
+
+def test_split_texts_into_batches_returns_no_batch_for_empty_input() -> None:
+    batches = split_texts_into_batches(
+        [],
+        max_texts_per_batch=2,
+        max_estimated_tokens_per_batch=3,
+        estimate_token_count=estimate_token_count_by_utf8_byte_length,
+    )
+    assert batches == []

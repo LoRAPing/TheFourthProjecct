@@ -16,6 +16,7 @@ from kant4.shared_model.errors import InvalidInputError
 
 SEND_ACTION = "send_embedding_request"
 MAX_TEXTS_PER_HTTP_REQUEST = 2048
+MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST = 250_000
 MAX_ATTEMPTS = 3
 RETRY_BASE_DELAY_SECONDS = 1.0
 RETRY_DELAY_FACTOR = 2.0
@@ -27,12 +28,35 @@ def build_embeddings_url(base_url: str) -> str:
     return f"{base_url.rstrip('/')}/embeddings"
 
 
+def estimate_token_count_by_utf8_byte_length(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
 def split_texts_into_batches(
-    texts: Sequence[str], batch_size: int
-) -> list[Sequence[str]]:
-    return [
-        texts[start : start + batch_size] for start in range(0, len(texts), batch_size)
-    ]
+    texts: Sequence[str],
+    max_texts_per_batch: int,
+    max_estimated_tokens_per_batch: int,
+    estimate_token_count: Callable[[str], int],
+) -> list[list[str]]:
+    batches: list[list[str]] = []
+    current_batch_texts: list[str] = []
+    current_batch_estimated_tokens = 0
+    for text in texts:
+        text_estimated_tokens = estimate_token_count(text)
+        exceeds_text_limit = len(current_batch_texts) >= max_texts_per_batch
+        exceeds_token_limit = (
+            current_batch_estimated_tokens + text_estimated_tokens
+            > max_estimated_tokens_per_batch
+        )
+        if current_batch_texts and (exceeds_text_limit or exceeds_token_limit):
+            batches.append(current_batch_texts)
+            current_batch_texts = []
+            current_batch_estimated_tokens = 0
+        current_batch_texts.append(text)
+        current_batch_estimated_tokens += text_estimated_tokens
+    if current_batch_texts:
+        batches.append(current_batch_texts)
+    return batches
 
 
 def calculate_retry_delay_seconds(
@@ -71,7 +95,10 @@ class HttpEmbeddingTransport:
     def send_embedding_request(self, request: EmbeddingRequest) -> EmbeddingReply:
         vectors: list[list[float]] = []
         for batch_texts in split_texts_into_batches(
-            request.texts, MAX_TEXTS_PER_HTTP_REQUEST
+            request.texts,
+            MAX_TEXTS_PER_HTTP_REQUEST,
+            MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST,
+            estimate_token_count_by_utf8_byte_length,
         ):
             vectors.extend(self._send_batch_with_retry(request, batch_texts))
         return EmbeddingReply(vectors=vectors)
