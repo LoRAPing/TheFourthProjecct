@@ -20,6 +20,8 @@ MIN_RETRIEVAL_COUNT = 1
 MAX_RETRIEVAL_COUNT = 50
 DEFAULT_CONTEXT_MAX_INPUT_TOKENS = 8192
 DEFAULT_CONTEXT_RESERVED_OUTPUT_TOKENS = 1024
+DEFAULT_CHUNK_TARGET_TOKENS = 400
+DEFAULT_CHUNK_MAX_TOKENS = 512
 DEFAULT_INDEX_DIRECTORY = ".index"
 DEFAULT_INDEX_NAME = "default"
 DEFAULT_DOCUMENTS_DIRECTORY = "data/raw"
@@ -148,6 +150,18 @@ class ContextSettings(SettingsModel):
         return self
 
 
+class ChunkingSettings(SettingsModel):
+    target_tokens: int = Field(default=DEFAULT_CHUNK_TARGET_TOKENS, ge=1)
+    max_tokens: int = Field(default=DEFAULT_CHUNK_MAX_TOKENS, ge=1)
+    tokenizer_file: Path | None = None
+
+    @model_validator(mode="after")
+    def check_target_within_max(self) -> Self:
+        if self.target_tokens > self.max_tokens:
+            raise ValueError("청크 목표 토큰은 청크 한도보다 클 수 없다")
+        return self
+
+
 class IndexSettings(SettingsModel):
     directory: Path = Path(DEFAULT_INDEX_DIRECTORY)
     name: str = Field(default=DEFAULT_INDEX_NAME, min_length=1)
@@ -204,6 +218,7 @@ class Settings(SettingsModel):
     )
     retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
+    chunking: ChunkingSettings = Field(default_factory=ChunkingSettings)
     index: IndexSettings = Field(default_factory=IndexSettings)
     session: SessionSettings = Field(default_factory=SessionSettings)
     cache: CacheSettings = Field(default_factory=CacheSettings)

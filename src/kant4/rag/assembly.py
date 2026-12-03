@@ -2,6 +2,8 @@ import json
 import logging
 from collections.abc import Callable
 
+from pydantic import JsonValue
+
 from kant4.model_client.factory import (
     build_model_ref,
     create_embedder,
@@ -10,6 +12,7 @@ from kant4.model_client.factory import (
     select_generation_settings,
 )
 from kant4.model_client.generation import TransportBackedGenerator
+from kant4.model_client.token_counting import load_token_counter
 from kant4.model_client.transports import (
     ChatReply,
     ChatRequest,
@@ -26,6 +29,7 @@ from kant4.rag.answering import (
 from kant4.rag.cache import AnswerCacheScope, close_answer_caches, create_answer_cache
 from kant4.rag.context import ContextAssembler, TokenBudget
 from kant4.rag.indexing import (
+    DocumentChunker,
     IndexStore,
     JsonFileIndexStore,
     RagIndexer,
@@ -48,6 +52,7 @@ from kant4.shared_model.errors import (
 )
 from kant4.shared_model.interfaces import (
     AnswerService,
+    Embedder,
     Generator,
     Indexer,
     Retriever,
@@ -61,6 +66,7 @@ from kant4.shared_model.types import (
     RetrievalMode,
 )
 from kant4.util import (
+    ChunkingSettings,
     ContextSettings,
     IndexSettings,
     IndexStoreKind,
@@ -76,6 +82,10 @@ CLOSE_RESOURCE_STEPS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("close_answer_caches", close_answer_caches),
 )
 
+EMBEDDER_FALLBACK_COUNTER_NAME = "embedder_fallback"
+CHUNK_TARGET_TOKENS_PARAM = "chunk_target_tokens"
+CHUNK_MAX_TOKENS_PARAM = "chunk_max_tokens"
+COUNTER_NAME_PARAM = "token_counter"
 FAKE_ANSWER_TEXT = "[가짜 답변] 첫 번째 자료를 근거로 답합니다."
 FAKE_ABSTAIN_TEXT = "[가짜 답변] 근거로 삼을 자료가 없습니다."
 FAKE_REASON_TEXT = "가짜 생성 규칙이 첫 번째 출처를 인용했다"
@@ -97,8 +107,63 @@ def create_index_store(settings: Settings) -> IndexStore:
     return JsonFileIndexStore(settings.index.directory)
 
 
+def select_token_counter(
+    chunking: ChunkingSettings, embedder: Embedder
+) -> Callable[[str], int]:
+    if chunking.tokenizer_file is None:
+        return embedder.count_tokens
+    return load_token_counter(chunking.tokenizer_file)
+
+
+def name_token_counter(chunking: ChunkingSettings) -> str:
+    if chunking.tokenizer_file is None:
+        return EMBEDDER_FALLBACK_COUNTER_NAME
+    return chunking.tokenizer_file.name
+
+
+def pick_effective_max_chunk_tokens(
+    chunking: ChunkingSettings, embedder: Embedder
+) -> int:
+    return min(chunking.max_tokens, embedder.max_input_tokens)
+
+
+def pick_effective_target_chunk_tokens(
+    chunking: ChunkingSettings, embedder: Embedder
+) -> int:
+    return min(
+        chunking.target_tokens, pick_effective_max_chunk_tokens(chunking, embedder)
+    )
+
+
+def create_document_chunker(settings: Settings, embedder: Embedder) -> DocumentChunker:
+    chunking = settings.chunking
+    return DocumentChunker(
+        select_token_counter(chunking, embedder),
+        pick_effective_max_chunk_tokens(chunking, embedder),
+        pick_effective_target_chunk_tokens(chunking, embedder),
+    )
+
+
+def build_chunking_params(
+    chunking: ChunkingSettings, embedder: Embedder
+) -> dict[str, JsonValue]:
+    return {
+        CHUNK_TARGET_TOKENS_PARAM: pick_effective_target_chunk_tokens(
+            chunking, embedder
+        ),
+        CHUNK_MAX_TOKENS_PARAM: pick_effective_max_chunk_tokens(chunking, embedder),
+        COUNTER_NAME_PARAM: name_token_counter(chunking),
+    }
+
+
 def create_indexer(settings: Settings) -> Indexer:
-    return RagIndexer(create_embedder(settings), create_index_store(settings))
+    embedder = create_embedder(settings)
+    return RagIndexer(
+        embedder,
+        create_index_store(settings),
+        chunker=create_document_chunker(settings, embedder),
+        index_params=build_chunking_params(settings.chunking, embedder),
+    )
 
 
 def create_retriever(settings: Settings, manifest: IndexManifest) -> Retriever:

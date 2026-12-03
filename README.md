@@ -96,6 +96,73 @@ Redis 캐시(답변 캐시 · 세션 조회 캐시) 코드는 남아 있지만 *
 
 **보안 주의.** `GET /session/{session_id}`에는 인증이 없어서 `session_id`를 아는 사람은 누구나 그 세션의 질문 · 답변을 볼 수 있고, 질문 · 답변은 PostgreSQL에 원문 그대로 저장됩니다(멀티턴에서 이력을 프롬프트에 다시 넣으려면 원문이 필요합니다). 키 · 토큰 · 이메일 가리기는 로그와 Langfuse로 올라가는 텍스트에서만 합니다(세션에 저장되는 질문 · 답변은 원문 그대로). 로컬 시연 전용이며, 외부에 공개하려면 접근 제어와 저장 범위 정책이 필요합니다.
 
+## 프론트 실행
+
+화면(`src/kant4/demo`, React + nginx)은 백엔드와 별도 compose로 띄웁니다. 방법은 두 가지입니다.
+
+### 방법 A. docker compose로 백엔드와 프론트 함께 (권장)
+
+3장의 compose를 먼저 띄워 `kant4_default` 네트워크와 `api`가 있어야 합니다. 합성 문서 색인과 api 재시작까지 하는 전체 순서는 아래와 같습니다.
+
+```powershell
+docker compose up -d --build --wait
+docker compose --profile tools run --rm -v "${PWD}/tests/fixtures/documents:/data/raw:ro" cli index --rebuild
+docker compose restart api
+docker compose -f src/kant4/demo/docker-compose.yml up -d --build
+```
+
+- 화면은 `http://localhost:3000`입니다. 왼쪽 아래에 "서버 정상"이 보이면 연결된 것입니다. 3000 포트를 쓰고 있으면 `WEB_PORT`로 바꿉니다(예: `$env:WEB_PORT = "3001"`).
+- 화면 로그는 `src/kant4/demo/logs/`에 날짜별 파일로 쌓입니다(git 제외).
+- **끝낼 때는 프론트를 먼저 내립니다.** 프론트가 백엔드의 `kant4_default` 네트워크에 붙어 있어서, 순서를 바꾸면 네트워크를 지우지 못합니다.
+
+```powershell
+docker compose -f src/kant4/demo/docker-compose.yml down
+docker compose down
+```
+
+### 방법 B. Docker 없이: 서버를 직접 실행하고 프론트는 개발 서버로
+
+코드를 고치면서 화면을 볼 때 편합니다. 서버는 JSON 파일 색인으로 돌고, 개발 서버(`vite`)가 `/health` · `/userquery` · `/session/`을 `127.0.0.1:8000`으로 넘깁니다. Node.js 24가 필요합니다.
+
+```powershell
+$env:DOCUMENTS_DIR = "tests/fixtures/documents"
+uv run python -m kant4.app.cli index --rebuild
+uv run uvicorn kant4.app.api:create_api_app --factory --port 8000
+```
+
+다른 터미널에서:
+
+```powershell
+cd src/kant4/demo
+npm ci
+npm run dev
+```
+
+`npm run dev`가 알려 주는 주소(보통 `http://localhost:5173`)로 접속합니다.
+
+- 이 방식에서는 `SESSION_STORE=none`이 기본이라 `/session`이 항상 404이고, 대화 이력은 브라우저에만 남습니다.
+- 답을 기다리는 화면을 보고 싶으면 `/userquery`를 늦춥니다: `$env:QUERY_DELAY_MS = 3000; npm run dev`. 목업 서버는 바로 답해서 기다리는 모습을 볼 수 없기 때문입니다.
+- 서버를 (재)시작하기 전에 색인을 만들어야 `index_ready`가 `true`가 됩니다.
+
+### 목업에서 정상적인 모습
+
+- 답변은 항상 `[가짜 답변] 첫 번째 자료를 근거로 답합니다.`입니다. 모델이 가짜라서 그렇습니다.
+- 출처는 쪽수 없이 문서명(`…md`)만 표시됩니다. FinDart 문서에는 쪽수가 없습니다.
+- fake 임베딩이라 질문과 다른 회사의 문서가 출처로 나올 수 있습니다. 검색 품질은 실제 임베딩을 붙인 뒤에 의미가 있습니다.
+- 합성 문서 3개를 색인하면 `documents=2 chunks=2`로 나옵니다. 두 문서의 본문이 같고 제목 줄만 달라서 같은 본문의 청크를 병합하기 때문입니다.
+
+### 문제가 생기면
+
+| 증상 | 원인과 해결 |
+|---|---|
+| 화면 왼쪽 아래에 "연결 안 됨", `/health`가 502 | 백엔드를 먼저 띄웠는지 확인합니다. 프론트는 `kant4_default` 네트워크로 `api`를 찾습니다. 방법 B에서는 `uvicorn`이 8000 포트에서 떠 있어야 합니다 |
+| "서버 준비 중", `/health`의 `index_ready=false` | 색인 후 api를 재시작하지 않았을 때입니다(방법 A는 `docker compose restart api`, 방법 B는 `uvicorn` 재시작) |
+| 포트가 이미 사용 중 | 프론트는 `WEB_PORT`, 백엔드는 `API_PORT`로 바꿉니다. 방법 B의 개발 서버 프록시는 8000 고정입니다 |
+| 프론트를 내렸는데 `docker compose down`이 네트워크를 못 지움 | 프론트(`-f src/kant4/demo/docker-compose.yml down`)를 먼저 내립니다 |
+| 질문에 `502 retrieval_failed` | Qdrant가 꺼져 있을 때입니다. `docker compose ps`로 확인합니다 |
+
+- 자세한 내용(화면 로그 형식, API 타입 다시 만들기)은 `src/kant4/demo/README.md`에 있습니다.
+
 ## 4. 실험 방법
 
 아래는 모두 compose를 띄운 상태에서 하는 확인입니다. 요청은 PowerShell이 아니라 **컨테이너 안에서** 보내면 한글 인코딩 문제가 없습니다.
@@ -130,6 +197,8 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 | `INDEX_WAIT_SECONDS` | `0` | api 시작 때 색인이 준비되길 기다리는 시간 |
 | `SESSION_STORE` | `none` | `postgres`로 바꾸면 `DATABASE_URL` 필요. `none`이면 `/session`은 항상 404 |
 | `CACHE_ENABLED` / `SESSION_CACHE_ENABLED` | `false` | 답변 캐시 / 세션 조회 캐시. 기본 꺼짐 · 현재 사용하지 않음. 켜면 `REDIS_URL` 필요 |
+| `CHUNK_TARGET_TOKENS` / `CHUNK_MAX_TOKENS` | `400` / `512` | 청크를 합칠 때 노리는 크기와 넘으면 안 되는 한도(토큰). 목표는 한도 이하이며, 실제 한도는 임베더 `EMBEDDING_MAX_INPUT_TOKENS` 를 넘지 않도록 `min` 으로 줄어든다 |
+| `TOKENIZER_FILE` | 없음 | Qwen3 `tokenizer.json` 경로. 없으면 임베더의 토큰 세기(목업은 단어 수)로 청크 크기를 잰다 |
 | `RETRIEVAL_MODE` / `RETRIEVAL_K` | `hybrid` / `5` | 기본 검색 방식과 가져올 청크 수 |
 | `RETRIEVAL_SCORE_THRESHOLD` | 없음 | 현재 미반영: 값을 읽기만 하고 검색에는 쓰이지 않습니다 |
 | `*_TRANSPORT` (`EMBEDDING` · `RERANK` · `GENERATION_BASE` · `GENERATION_TUNED` · `JUDGE`) | `fake` | 모델 호출 방식. `http` · `local`은 아직 미구현 |
@@ -138,6 +207,7 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 ## 알려진 한계
 
 - **재색인 후 api 재시작.** 재색인은 새 컬렉션에 청크와 manifest를 모두 쓴 뒤 마지막에 별칭을 한 번만 바꾸는 방식이라(JSON 저장소는 파일 교체, 메모리 저장소는 대입) 어느 단계에서 실패해도 기존 색인(청크와 manifest)이 그대로 남습니다. 하지만 떠 있는 api는 다른 프로세스의 재색인을 알지 못합니다(벡터 검색은 바로 새 색인을 보지만, 키워드 검색 캐시와 매니페스트는 api 시작 때 읽은 값이라 둘이 어긋날 수 있습니다). 재색인이 끝나면 `docker compose restart api`를 합니다.
+- **청크 크기 기준.** 청크 크기는 `TOKENIZER_FILE` 이 있을 때만 Qwen3 토큰 기준이고, 없으면 임베더 근사입니다. 청크 한도는 임베더 입력 한도로 제한되고(`min(CHUNK_MAX_TOKENS, EMBEDDING_MAX_INPUT_TOKENS)`), manifest 에는 실제로 쓴 값이 남습니다. 단 `TOKENIZER_FILE` 이 있으면 청크는 Qwen3 토큰, 임베더 한도는 임베더 토큰이라 단위가 같지 않고 `min` 은 안전 상한일 뿐입니다. 크기 설정을 바꾸면 재색인합니다.
 - **`RETRIEVAL_SCORE_THRESHOLD` 미반영.** 검색 방식마다 점수 척도가 달라 방식별로 정해야 합니다. 실제 임베딩 · 골든 데이터셋이 생긴 뒤에 정합니다.
 - **문맥 토큰 예산은 근사입니다.** 청크 본문의 공백 기준 토큰만 세고, 시스템 프롬프트 · 질문 · 헤더는 세지 않으며 생성 · 임베딩 모델의 토크나이저와 다를 수 있습니다. 실제 모델을 붙일 때 `ModelInput.token_count`로 최종 프롬프트를 검증하고 `Generator`에도 토큰 세기가 필요합니다.
 - **인증 없음.** `/userquery` · `/session/{session_id}`에 인증이 없고 세션 질문 · 답변은 원문으로 저장됩니다(3장 보안 주의).
@@ -147,6 +217,7 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 ```
 src/kant4/
   app/            api(FastAPI) · cli(index · ask)
+  demo/           React 프론트엔드(Node 프로젝트, 자체 compose)
   rag/            indexing · retrieval · context · prompting · answering · session · cache · assembly.py
   model_client/   embedding · rerank · generation · judge · transports(fake)
   observability/  Langfuse 기록기 · no-op

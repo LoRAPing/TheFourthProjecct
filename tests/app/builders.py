@@ -57,6 +57,8 @@ def build_app_environment(tmp_path: Path) -> dict[str, str]:
         "INDEX_NAME": FIXTURE_INDEX_NAME,
         "DOCUMENTS_DIR": str(FIXTURE_DOCUMENTS_DIR),
         "EMBEDDING_MAX_INPUT_TOKENS": str(SMALL_CHUNK_TOKEN_LIMIT),
+        "CHUNK_TARGET_TOKENS": str(SMALL_CHUNK_TOKEN_LIMIT),
+        "CHUNK_MAX_TOKENS": str(SMALL_CHUNK_TOKEN_LIMIT),
     }
 
 

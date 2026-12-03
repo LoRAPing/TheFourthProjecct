@@ -1,0 +1,58 @@
+name: Assign PR author and reviewers
+
+on:
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: pr-assignment-${{ github.event.pull_request.number }}
+
+jobs:
+  assign:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Assign author and request team reviews
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const { readFileSync } = require('node:fs');
+
+          const team = ['Damsebi', 'giboJK', 'scy0416', 'yshzjq'];
+          const { number } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const repository = `repos/${process.env.GITHUB_REPOSITORY}`;
+          const pull = `${repository}/pulls/${number}`;
+          const issue = `${repository}/issues/${number}`;
+          const api = (...args) => JSON.parse(execFileSync('gh', ['api', ...args], { encoding: 'utf8' }));
+          const add = (endpoint, payload) => execFileSync('gh',
+            ['api', '--method', 'POST', '--silent', endpoint, '--input', '-'],
+            { input: JSON.stringify(payload), stdio: ['pipe', 'ignore', 'inherit'] });
+
+          const pr = api(pull);
+          if (pr.state === 'closed') process.exit(0);
+
+          const author = pr.user.login.toLowerCase();
+          const reviewers = api('--paginate', '--slurp', `${pull}/reviews?per_page=100`).flat();
+          const handled = new Set([author, ...pr.requested_reviewers.map(user => user.login.toLowerCase())]);
+          for (const review of reviewers) {
+            if (review.user && review.state !== 'PENDING' && review.state !== 'DISMISSED') {
+              handled.add(review.user.login.toLowerCase());
+            }
+          }
+          const missingReviewers = team.filter(login => !handled.has(login.toLowerCase()));
+          try {
+            if (missingReviewers.length) add(`${pull}/requested_reviewers`, { reviewers: missingReviewers });
+          } finally {
+            if (!pr.assignees.some(user => user.login.toLowerCase() === author)) {
+              add(`${issue}/assignees`, { assignees: [pr.user.login] });
+              if (!api(pull).assignees.some(user => user.login.toLowerCase() === author)) {
+                console.log('::notice::GitHub did not list the PR author as an assignee.');
+              }
+            }
+          }
+          NODE

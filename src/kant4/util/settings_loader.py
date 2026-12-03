@@ -10,6 +10,8 @@ from kant4.util.settings import (
     DEFAULT_API_PORT,
     DEFAULT_BASE_MODEL_NAME,
     DEFAULT_CACHE_TTL_SECONDS,
+    DEFAULT_CHUNK_MAX_TOKENS,
+    DEFAULT_CHUNK_TARGET_TOKENS,
     DEFAULT_CONTEXT_MAX_INPUT_TOKENS,
     DEFAULT_CONTEXT_RESERVED_OUTPUT_TOKENS,
     DEFAULT_DATABASE_POOL_MAX,
@@ -40,6 +42,7 @@ from kant4.util.settings import (
     ApiSettings,
     CacheSettings,
     ChatModelSettings,
+    ChunkingSettings,
     ContextSettings,
     EmbeddingSettings,
     GenerationSettings,
@@ -74,6 +77,9 @@ RETRIEVAL_MODE_NAME = "RETRIEVAL_MODE"
 RETRIEVAL_SCORE_THRESHOLD_NAME = "RETRIEVAL_SCORE_THRESHOLD"
 CONTEXT_MAX_INPUT_TOKENS_NAME = "CONTEXT_MAX_INPUT_TOKENS"
 CONTEXT_RESERVED_OUTPUT_TOKENS_NAME = "CONTEXT_RESERVED_OUTPUT_TOKENS"
+CHUNK_TARGET_TOKENS_NAME = "CHUNK_TARGET_TOKENS"
+CHUNK_MAX_TOKENS_NAME = "CHUNK_MAX_TOKENS"
+TOKENIZER_FILE_NAME = "TOKENIZER_FILE"
 INDEX_DIRECTORY_NAME = "INDEX_DIR"
 INDEX_NAME_NAME = "INDEX_NAME"
 DOCUMENTS_DIRECTORY_NAME = "DOCUMENTS_DIR"
@@ -218,6 +224,25 @@ def load_context_settings(reader: EnvironmentReader) -> ContextSettings:
     )
 
 
+def load_chunking_settings(reader: EnvironmentReader) -> ChunkingSettings:
+    target_tokens = reader.read_int(
+        CHUNK_TARGET_TOKENS_NAME, DEFAULT_CHUNK_TARGET_TOKENS, MIN_TOKEN_LIMIT
+    )
+    max_tokens = reader.read_int(
+        CHUNK_MAX_TOKENS_NAME, DEFAULT_CHUNK_MAX_TOKENS, MIN_TOKEN_LIMIT
+    )
+    if target_tokens > max_tokens:
+        raise SettingsError(
+            CHUNK_TARGET_TOKENS_NAME, f"{CHUNK_MAX_TOKENS_NAME} 보다 클 수 없다"
+        )
+    tokenizer_file = reader.read_optional_text(TOKENIZER_FILE_NAME)
+    return ChunkingSettings(
+        target_tokens=target_tokens,
+        max_tokens=max_tokens,
+        tokenizer_file=None if tokenizer_file is None else Path(tokenizer_file),
+    )
+
+
 def load_index_settings(reader: EnvironmentReader) -> IndexSettings:
     store = reader.read_enum(INDEX_STORE_NAME, IndexStoreKind, IndexStoreKind.JSON)
     return IndexSettings(
@@ -318,6 +343,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         judge=load_chat_model_settings(reader, JUDGE_PREFIX, DEFAULT_JUDGE_MODEL_NAME),
         retrieval=load_retrieval_settings(reader),
         context=load_context_settings(reader),
+        chunking=load_chunking_settings(reader),
         index=load_index_settings(reader),
         session=load_session_settings(reader),
         cache=load_cache_settings(reader),

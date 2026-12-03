@@ -34,8 +34,8 @@ def build_document(text: str, doc_id: str = "doc-1") -> SourceDocument:
     return SourceDocument(doc_id=doc_id, source=f"{doc_id}.md", text=text)
 
 
-def build_chunker(limit: int) -> DocumentChunker:
-    return DocumentChunker(count_whitespace_tokens, limit)
+def build_chunker(limit: int, target: int | None = None) -> DocumentChunker:
+    return DocumentChunker(count_whitespace_tokens, limit, target)
 
 
 def collect_content_lines(texts: list[str]) -> list[str]:
@@ -195,3 +195,188 @@ def test_split_document_raises_ingest_error_for_single_long_line_document() -> N
 def test_chunker_rejects_non_positive_limit() -> None:
     with pytest.raises(InvalidInputError):
         DocumentChunker(count_whitespace_tokens, 0)
+
+
+TABLE_HEADER_LINES = ["| 열A | 열B |", "| --- | --- |"]
+TABLE_LIMIT = 20
+TARGET_LIMIT = 24
+TARGET_TOKENS = 12
+SECTION_WORD_COUNT = 12
+WHOLE_SECTION_COUNT = 3
+
+
+def build_table_text(row_count: int) -> str:
+    row_lines = [f"| 값{number} | 내용{number} |" for number in range(row_count)]
+    return "\n".join([*TABLE_HEADER_LINES, *row_lines])
+
+
+def build_numbered_sections(section_count: int, word_count: int) -> str:
+    words = " ".join(["단어"] * word_count)
+    return "\n\n".join(f"### 제목{number}\n{words}" for number in range(section_count))
+
+
+def test_split_document_keeps_table_within_limit_in_one_chunk() -> None:
+    table_text = build_table_text(2)
+    chunks = build_chunker(TABLE_LIMIT).split_document(
+        build_document(f"앞 문장\n\n{table_text}")
+    )
+    assert any(chunk.text.endswith(table_text) for chunk in chunks)
+
+
+def test_split_document_repeats_table_header_in_every_table_chunk() -> None:
+    table_text = build_table_text(9)
+    chunks = build_chunker(TABLE_LIMIT).split_document(build_document(table_text))
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert chunk.text.split("\n")[:2] == TABLE_HEADER_LINES
+        assert count_whitespace_tokens(chunk.text) <= TABLE_LIMIT
+
+
+def test_split_document_keeps_every_table_row_once_in_order() -> None:
+    table_text = build_table_text(9)
+    chunks = build_chunker(TABLE_LIMIT).split_document(build_document(table_text))
+    row_lines = [
+        line
+        for chunk in chunks
+        for line in chunk.text.split("\n")[len(TABLE_HEADER_LINES) :]
+    ]
+    assert row_lines == table_text.split("\n")[len(TABLE_HEADER_LINES) :]
+
+
+def test_split_document_splits_table_without_repeating_oversized_header() -> None:
+    chunks = build_chunker(SMALL_LIMIT).split_document(build_document(TABLE_TEXT))
+    table_lines = [line for line in TABLE_TEXT.split("\n") if line.startswith("|")]
+    chunk_lines = collect_content_lines([chunk.text for chunk in chunks])
+    assert [line for line in chunk_lines if line.startswith("|")] == table_lines
+
+
+def test_split_document_merges_sections_up_to_target_tokens() -> None:
+    document = build_document(build_numbered_sections(6, SECTION_WORD_COUNT - 2))
+    chunks = build_chunker(TARGET_LIMIT, TARGET_TOKENS).split_document(document)
+    assert [chunk.text.count("###") for chunk in chunks] == [1, 1, 1, 1, 1, 1]
+    chunks = build_chunker(TARGET_LIMIT, TARGET_LIMIT).split_document(document)
+    assert [chunk.text.count("###") for chunk in chunks] == [2, 2, 2]
+
+
+def test_split_document_keeps_piece_between_target_and_limit_whole() -> None:
+    document = build_document(
+        build_numbered_sections(WHOLE_SECTION_COUNT, SECTION_WORD_COUNT)
+    )
+    chunks = build_chunker(TARGET_LIMIT, TARGET_TOKENS).split_document(document)
+    assert len(chunks) == WHOLE_SECTION_COUNT
+    assert all(chunk.text.count("###") == 1 for chunk in chunks)
+
+
+def test_split_document_defaults_target_to_limit() -> None:
+    document = build_document(build_numbered_sections(6, SECTION_WORD_COUNT - 2))
+    default_chunks = build_chunker(TARGET_LIMIT).split_document(document)
+    explicit_chunks = build_chunker(TARGET_LIMIT, TARGET_LIMIT).split_document(document)
+    assert default_chunks == explicit_chunks
+
+
+@pytest.mark.parametrize("target", [0, TARGET_LIMIT + 1])
+def test_chunker_rejects_target_outside_limit(target: int) -> None:
+    with pytest.raises(InvalidInputError):
+        DocumentChunker(count_whitespace_tokens, TARGET_LIMIT, target)
+
+
+def test_split_document_cuts_before_deeper_headings() -> None:
+    text = "### 큰 제목\n본문 하나 둘\n#### 작은 제목\n본문 셋 넷 다섯"
+    chunks = build_chunker(8).split_document(build_document(text))
+    assert [chunk.title for chunk in chunks] == ["큰 제목", "작은 제목"]
+    assert chunks[1].text.startswith("#### 작은 제목")
+
+
+def test_split_document_cuts_before_top_level_heading_inside_body() -> None:
+    text = "### 앞 제목\n본문 하나 둘\n# 문서 제목\n본문 셋 넷 다섯"
+    chunks = build_chunker(8).split_document(build_document(text))
+    assert chunks[1].text.startswith("# 문서 제목")
+    assert chunks[1].title == "문서 제목"
+
+
+def test_split_document_keeps_break_tags_and_nested_list_lines() -> None:
+    text = "- 상위 항목<br>줄바꿈 뒤\n  - 하위 항목 하나\n    - 더 하위 항목 둘"
+    chunks = build_chunker(5).split_document(build_document(text))
+    assert len(chunks) > 1
+    assert [line for chunk in chunks for line in chunk.text.split("\n")] == (
+        text.split("\n")
+    )
+
+
+def test_split_document_cuts_long_cell_at_self_closing_break_tags() -> None:
+    row = "| 항목 | 첫째 줄 내용<br/>둘째 줄 내용<br/>셋째 줄 내용<br/>넷째 줄 내용 |"
+    chunks = build_chunker(ROW_LIMIT).split_document(build_document(row))
+    assert len(chunks) > 1
+    assert collect_words([chunk.text for chunk in chunks]) == (
+        row.replace("<br/>", "<br/> ").split()
+    )
+
+
+def test_split_document_cuts_long_sentence_at_commas() -> None:
+    text = "첫째 값, 둘째 값, 셋째 값, 넷째 값"
+    chunks = build_chunker(4).split_document(build_document(text))
+    assert [chunk.text for chunk in chunks] == ["첫째 값, 둘째 값,", "셋째 값, 넷째 값"]
+
+
+def test_split_document_returns_one_chunk_for_heading_only_document() -> None:
+    chunks = build_chunker(SMALL_LIMIT).split_document(build_document("### 제목만"))
+    assert [(chunk.text, chunk.title) for chunk in chunks] == [("### 제목만", "제목만")]
+
+
+def test_split_document_keeps_rows_of_table_without_separator_row_in_order() -> None:
+    row_lines = [f"| 값{number} | 내용{number} |" for number in range(9)]
+    chunks = build_chunker(TABLE_LIMIT).split_document(
+        build_document("\n".join(row_lines))
+    )
+    assert len(chunks) > 1
+    assert [line for chunk in chunks for line in chunk.text.split("\n")] == row_lines
+
+
+def test_split_document_keeps_order_around_row_longer_than_limit() -> None:
+    long_row = (
+        "| " + ", ".join(f"값{number} 내용{number}" for number in range(30)) + " |"
+    )
+    row_lines = [*TABLE_HEADER_LINES, "| 앞 | 행 |", long_row, "| 뒤 | 행 |"]
+    chunks = build_chunker(TABLE_LIMIT).split_document(
+        build_document("\n".join(row_lines))
+    )
+    chunk_words = collect_words([chunk.text for chunk in chunks])
+    assert chunk_words == " ".join(row_lines).split()
+    assert all(count_whitespace_tokens(chunk.text) <= TABLE_LIMIT for chunk in chunks)
+
+
+def test_split_document_keeps_a_lone_hash_line_at_the_start_as_body() -> None:
+    chunks = build_chunker(HUGE_LIMIT).split_document(
+        build_document("##\n본문 내용입니다")
+    )
+    assert [chunk.text for chunk in chunks] == ["##\n본문 내용입니다"]
+    assert chunks[0].title is None
+
+
+def test_split_document_keeps_a_middle_lone_hash_line_under_the_previous_title() -> (
+    None
+):
+    text = "## 제목\n앞 본문\n##\n뒤 본문"
+    chunks = build_chunker(HUGE_LIMIT).split_document(build_document(text))
+    assert [chunk.text for chunk in chunks] == [text]
+    assert chunks[0].title == "제목"
+
+
+def test_split_document_continues_past_a_lone_hash_line_to_later_sections() -> None:
+    text = "##\n첫 본문\n\n## 둘째 제목\n둘째 본문"
+    chunks = build_chunker(4, 3).split_document(build_document(text))
+    assert collect_content_lines([chunk.text for chunk in chunks]) == [
+        "##",
+        "첫 본문",
+        "## 둘째 제목",
+        "둘째 본문",
+    ]
+    assert chunks[-1].title == "둘째 제목"
+
+
+def test_split_document_treats_a_hash_line_with_a_space_as_an_empty_heading() -> None:
+    chunks = build_chunker(HUGE_LIMIT).split_document(
+        build_document("## \n본문 내용입니다")
+    )
+    assert len(chunks) == 1
+    assert chunks[0].title is None

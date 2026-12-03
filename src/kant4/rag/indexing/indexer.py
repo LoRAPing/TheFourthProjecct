@@ -1,6 +1,6 @@
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -94,6 +94,7 @@ class RagIndexer:
         store: IndexStore,
         reader: DocumentFileReader | None = None,
         chunker: DocumentChunker | None = None,
+        index_params: Mapping[str, JsonValue] | None = None,
     ) -> None:
         self._embedder = embedder
         self._store = store
@@ -103,6 +104,7 @@ class RagIndexer:
             if chunker is None
             else chunker
         )
+        self._index_params = {} if index_params is None else dict(index_params)
 
     def build_index(
         self,
@@ -196,6 +198,7 @@ class RagIndexer:
         failures: list[IngestFailure],
     ) -> IndexManifest:
         params: dict[str, JsonValue] = {
+            **self._index_params,
             **request.params,
             MERGED_CHUNK_COUNT_PARAM: deduplicated.merged_count,
         }
@@ -206,7 +209,7 @@ class RagIndexer:
             document_count=len({chunk.doc_id for chunk in deduplicated.chunks}),
             chunk_count=len(deduplicated.chunks),
             fingerprint=calculate_chunk_fingerprint(deduplicated.chunks),
-            max_chunk_tokens=self._embedder.max_input_tokens,
+            max_chunk_tokens=self._chunker.max_chunk_tokens,
             created_at=datetime.now(UTC),
             params=params,
             failures=failures,

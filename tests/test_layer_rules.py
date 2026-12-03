@@ -11,7 +11,7 @@ EXCLUDED_DEMO_FOLDER_NAME = "node_modules"
 RAG_SLOT_PATH_LENGTH = 2
 
 ALLOWED_FOLDER_IMPORTS: dict[str, frozenset[str]] = {
-    "app": frozenset({"rag", "observability", "shared_model", "util"}),
+    "app": frozenset({"rag", "observability", "finetune", "shared_model", "util"}),
     "rag": frozenset({"model_client", "observability", "shared_model", "util"}),
     "model_client": frozenset({"observability", "shared_model", "util"}),
     "observability": frozenset({"shared_model", "util"}),
@@ -51,6 +51,7 @@ EXTERNAL_PACKAGE_OWNER_PREFIXES: dict[str, tuple[tuple[str, ...], ...]] = {
     "psycopg": (("rag", "session"),),
     "psycopg_pool": (("rag", "session"),),
     "redis": (("rag", "session"), ("rag", "cache")),
+    "tokenizers": (("model_client", "token_counting"),),
 }
 
 
@@ -285,12 +286,6 @@ FORBIDDEN_IMPORT_CASES = [
         "from kant4.model_client.embedding import EmbeddingClient",
         "kant4.app.api.routes → kant4.model_client.embedding",
         id="app-to-model_client",
-    ),
-    pytest.param(
-        "app/cli/main.py",
-        "from kant4.finetune.evaluate import run_evaluation",
-        "kant4.app.cli.main → kant4.finetune.evaluate",
-        id="app-to-finetune",
     ),
     pytest.param(
         "rag/answering/service.py",
@@ -629,6 +624,24 @@ FORBIDDEN_EXTERNAL_CASES = [
         id="redis-from-submodule-in-rag-indexing",
     ),
     pytest.param(
+        "rag/indexing/chunker.py",
+        "from tokenizers import Tokenizer",
+        "kant4.rag.indexing.chunker → tokenizers",
+        id="tokenizers-in-rag-indexing",
+    ),
+    pytest.param(
+        "rag/assembly.py",
+        "import tokenizers",
+        "kant4.rag.assembly → tokenizers",
+        id="tokenizers-in-rag-assembly",
+    ),
+    pytest.param(
+        "model_client/factory.py",
+        "import tokenizers",
+        "kant4.model_client.factory → tokenizers",
+        id="tokenizers-in-model-client-outside-token-counting",
+    ),
+    pytest.param(
         "rag/indexing_extra/store.py",
         "import qdrant_client",
         "kant4.rag.indexing_extra.store → qdrant_client",
@@ -704,6 +717,11 @@ ALLOWED_IMPORT_CASES = [
         id="model_client",
     ),
     pytest.param(
+        "app/cli/main.py",
+        "from kant4.finetune.evaluate import run_evaluation\n",
+        id="app-to-finetune",
+    ),
+    pytest.param(
         "finetune/evaluate/runner.py",
         "from kant4.rag import assembly\n"
         "from kant4.model_client.embedding import client\n"
@@ -755,6 +773,11 @@ ALLOWED_IMPORT_CASES = [
         "rag/cache/store.py",
         "import redis\nfrom redis.asyncio import Redis\n",
         id="redis-in-rag-cache",
+    ),
+    pytest.param(
+        "model_client/token_counting/tokenizer.py",
+        "from tokenizers import Tokenizer\n",
+        id="tokenizers-in-model-client",
     ),
     pytest.param(
         "rag/answering/service.py",
