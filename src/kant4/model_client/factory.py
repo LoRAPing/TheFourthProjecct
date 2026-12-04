@@ -5,7 +5,10 @@ from kant4.model_client.embedding import EmbedderSpec, TransportBackedEmbedder
 from kant4.model_client.generation import TransportBackedGenerator
 from kant4.model_client.judge import TransportBackedJudge
 from kant4.model_client.rerank import TransportBackedReranker
-from kant4.model_client.token_counting import load_token_counter
+from kant4.model_client.token_counting import (
+    load_token_counter,
+    load_tokenizer_file_label,
+)
 from kant4.model_client.transports import (
     ChatTransport,
     EmbeddingTransport,
@@ -110,6 +113,12 @@ def create_embedding_token_counter(
     raise InvalidInputError("EMBEDDING_TOKENIZER_FILE 값이 필요하다")
 
 
+def name_embedding_tokenizer(settings: EmbeddingSettings) -> str | None:
+    if settings.tokenizer_file is None:
+        return None
+    return load_tokenizer_file_label(settings.tokenizer_file)
+
+
 def create_embedder(settings: Settings) -> Embedder:
     embedding = settings.embedding
     transport = create_embedding_transport(embedding)
@@ -121,9 +130,7 @@ def create_embedder(settings: Settings) -> Embedder:
         query_prefix=embedding.query_prefix,
         document_prefix=embedding.document_prefix,
         timeout_seconds=embedding.endpoint.timeout_seconds,
-        tokenizer_name=(
-            None if embedding.tokenizer_file is None else embedding.tokenizer_file.name
-        ),
+        tokenizer_name=name_embedding_tokenizer(embedding),
     )
     return TransportBackedEmbedder(transport, spec, token_counter)
 

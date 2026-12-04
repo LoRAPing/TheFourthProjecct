@@ -30,7 +30,7 @@ def build_prefix_label(prefix: str) -> str:
 
 
 def build_tokenizer_label(tokenizer_name: str | None) -> str:
-    return "" if tokenizer_name is None else f"|tok={quote(tokenizer_name, safe='')}"
+    return "" if tokenizer_name is None else f"|tok={quote(tokenizer_name, safe='@')}"
 
 
 def build_embedder_id(spec: EmbedderSpec) -> str:

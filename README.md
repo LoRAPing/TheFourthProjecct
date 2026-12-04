@@ -204,15 +204,17 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 | `RETRIEVAL_SCORE_THRESHOLD` | 없음 | 현재 미반영: 값을 읽기만 하고 검색에는 쓰이지 않습니다 |
 | `*_TRANSPORT` (`EMBEDDING` · `RERANK` · `GENERATION_BASE` · `GENERATION_TUNED` · `JUDGE`) | `fake` | 모델 호출 방식. 임베딩 · 생성(`GENERATION_BASE` · `GENERATION_TUNED`) · `JUDGE` 는 `http` 가 구현됨. 재순위 `http` · 모든 `local`은 아직 미구현 |
 | `GENERATION_*` · `JUDGE_*` (HF Inference Endpoint 사용 예) | `fake` | `GENERATION_BASE_TRANSPORT=http`, `GENERATION_BASE_BASE_URL=https://<이름>.endpoints.huggingface.cloud`(https, 경로 · 쿼리 없이 기본 주소만), `GENERATION_BASE_MODEL_NAME`=Endpoint 가 서빙하는 모델 이름, `GENERATION_BASE_API_TOKEN` 은 `.env`에만 적는다. `/v1/chat/completions`(vLLM, OpenAI 호환)를 부른다. `/userquery` 기본 경로는 `GENERATION_BASE_*` 를 읽고, `GENERATION_TUNED_*` 는 비교용 별도 역할이라 기본 경로에서는 읽히지 않는다. 팀 Endpoint 는 입력 + 출력 합계 한도가 4,096 토큰이다(기본 2,048, 요청하면 4,096) |
-| `EMBEDDING_*` (OpenAI 사용 예) | `fake` | `EMBEDDING_TRANSPORT=http`, `EMBEDDING_BASE_URL=https://api.openai.com/v1`, `EMBEDDING_MODEL_NAME=text-embedding-3-small`, `EMBEDDING_DIMENSION=1536`, `EMBEDDING_MAX_INPUT_TOKENS=8191`, `EMBEDDING_QUERY_PREFIX` · `EMBEDDING_DOCUMENT_PREFIX`는 빈 값(접두 없음, 안 적으면 e5용 기본값), `EMBEDDING_API_TOKEN`은 `.env`에만 적고 커밋하지 않는다 |
+| `EMBEDDING_*` (OpenAI 사용 예) | `fake` | `EMBEDDING_TRANSPORT=http`, `EMBEDDING_BASE_URL=https://api.openai.com/v1`, `EMBEDDING_MODEL_NAME=text-embedding-3-small`, `EMBEDDING_DIMENSION=1536`, `EMBEDDING_MAX_INPUT_TOKENS=8191`, `EMBEDDING_QUERY_PREFIX` · `EMBEDDING_DOCUMENT_PREFIX`는 빈 값(접두 없음, 안 적으면 e5용 기본값), `EMBEDDING_API_TOKEN`은 `.env`에만 적고 커밋하지 않는다, `EMBEDDING_TOKENIZER_FILE` 은 아래 안내를 따른다 |
 | `LANGFUSE_ENABLED` 외 3개 | 꺼짐 | 켜면 요청마다 trace를 기록하고, 실패해도 응답은 그대로 나감 |
 
 ## 알려진 한계
 
 - **재색인 후 api 재시작.** 재색인은 새 컬렉션에 청크와 manifest를 모두 쓴 뒤 마지막에 별칭을 한 번만 바꾸는 방식이라(JSON 저장소는 파일 교체, 메모리 저장소는 대입) 어느 단계에서 실패해도 기존 색인(청크와 manifest)이 그대로 남습니다. 하지만 떠 있는 api는 다른 프로세스의 재색인을 알지 못합니다(벡터 검색은 바로 새 색인을 보지만, 키워드 검색 캐시와 매니페스트는 api 시작 때 읽은 값이라 둘이 어긋날 수 있습니다). 재색인이 끝나면 `docker compose restart api`를 합니다.
 - **임베딩 모델 · 차원을 바꾸면 재색인.** `EMBEDDING_MODEL_NAME` · `EMBEDDING_DIMENSION` · 접두를 바꾸면 기존 색인과 벡터 공간이 달라지므로 다시 색인합니다.
-- **임베더 토큰 세기.** 임베더 입력 한도(`EMBEDDING_MAX_INPUT_TOKENS`)는 `EMBEDDING_TOKENIZER_FILE` 의 토크나이저로 셉니다. 파일이 있으면 임베더 id 에 파일 이름(`|tok=`)이 붙으므로 토크나이저를 바꾸면 재색인합니다. 파일이 없는 목업은 단어 수 근사입니다.
-- **청크 크기 기준.** 청크 크기는 `TOKENIZER_FILE` 이 있을 때만 Qwen3 토큰 기준이고, 없으면 임베더 근사입니다. 청크 한도는 임베더 입력 한도로 제한되고(`min(CHUNK_MAX_TOKENS, EMBEDDING_MAX_INPUT_TOKENS)`), manifest 에는 실제로 쓴 값이 남습니다. 단 `TOKENIZER_FILE` 이 있으면 청크는 Qwen3 토큰, 임베더 한도는 임베더 토큰이라 단위가 같지 않고 `min` 은 안전 상한일 뿐입니다. 크기 설정을 바꾸면 재색인합니다.
+- **`EMBEDDING_TOKENIZER_FILE` 준비.** 임베딩 모델에 맞는 HF 형식 `tokenizer.json` 이 필요합니다. 후보로 Hugging Face 의 `Xenova/text-embedding-ada-002`(OpenAI ada-002 토크나이저의 `tokenizer.json`)가 있지만, 이 저장소 설명에 `text-embedding-3-small` 과 같은 토크나이저라는 언급은 없으므로 OpenAI 문서에서 사용하는 인코딩이 같은지 확인한 뒤 씁니다. 파일은 `data/raw/` 처럼 git 에서 제외되는 경로에 둡니다.
+- **Docker 경로.** `api` 와 `cli` 는 `./data` 를 `/data` 로 읽기 전용 마운트하므로, 컨테이너에서는 `.env` 의 `EMBEDDING_TOKENIZER_FILE` · `TOKENIZER_FILE` 에 컨테이너 안 경로(`/data/...`)를 적습니다.
+- **임베더 토큰 세기.** 임베더 입력 한도(`EMBEDDING_MAX_INPUT_TOKENS`)는 `EMBEDDING_TOKENIZER_FILE` 의 토크나이저로 셉니다. 파일이 있으면 임베더 id 에 파일 이름과 내용 해시(`|tok=<이름>@<해시 12자리>`)가 붙으므로 토크나이저 내용을 바꾸면 재색인합니다. 토크나이저의 truncation · padding 설정은 끄고 셉니다. 파일이 없는 목업은 단어 수 근사입니다.
+- **청크 크기 기준.** `TOKENIZER_FILE` 이 있으면 청크는 두 기준을 모두 만족하도록 잘립니다. Qwen3 토큰이 `CHUNK_MAX_TOKENS` 이하이고, 임베더 토큰(문서 접두 포함)이 `EMBEDDING_MAX_INPUT_TOKENS` 이하입니다. 하나라도 넘으면 더 잘게 나누고, 더 나눌 수 없으면 어느 기준을 넘었는지 알리며 색인을 멈춥니다. `TOKENIZER_FILE` 이 없으면 임베더 토큰 하나로 재며 한도는 `min(CHUNK_MAX_TOKENS, EMBEDDING_MAX_INPUT_TOKENS)` 입니다. manifest 에는 실제로 쓴 청크 한도와 토크나이저 이름(`<이름>@<해시>`)이 남습니다. 크기 설정을 바꾸면 재색인합니다.
 - **생성 Endpoint 콜드 스타트.** 유휴 Inference Endpoint 는 첫 요청에서 최대 약 5분 동안 503 을 냅니다. 전달기는 총 3회(1초 · 2초 대기, `Retry-After` 존중)만 시도하고 그래도 503 이면 오류로 끝냅니다. 시연 전에 한 번 호출해 Endpoint 를 깨워 둡니다.
 - **생성 토큰 한도.** 팀 Endpoint 는 입력 + 출력 합계 한도가 4,096 토큰(기본 2,048, 요청하면 4,096)이고, 넘으면 400 · 413 · 422 로 거부됩니다. 현재 문맥 토큰 예산(`CONTEXT_MAX_INPUT_TOKENS` 등)은 이 한도에 맞춰져 있지 않습니다.
 - **`RETRIEVAL_SCORE_THRESHOLD` 미반영.** 검색 방식마다 점수 척도가 달라 방식별로 정해야 합니다. 실제 임베딩 · 골든 데이터셋이 생긴 뒤에 정합니다.

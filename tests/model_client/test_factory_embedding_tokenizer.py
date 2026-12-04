@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ TOKENIZER_FILE_NAME = "embedding-tokenizer.json"
 DIMENSION = 8
 MAX_INPUT_TOKENS = 5
 CHARACTER_COUNT = 6
+LONG_TEXT = "가나다라마바사아자차"
 TEXT_WITH_ONE_WORD_AND_SIX_CHARACTERS = "가나다라마바"
 
 
@@ -81,4 +83,58 @@ def test_embedder_with_a_missing_tokenizer_file_raises_load_error(
 
 def test_embedder_id_names_the_tokenizer_file(tmp_path: Path) -> None:
     settings = build_settings(TransportKind.FAKE, write_character_tokenizer(tmp_path))
-    assert create_embedder(settings).embedder_id.endswith(f"|tok={TOKENIZER_FILE_NAME}")
+    assert f"|tok={TOKENIZER_FILE_NAME}@" in create_embedder(settings).embedder_id
+
+
+def test_embedder_id_differs_when_same_named_files_have_different_content(
+    tmp_path: Path,
+) -> None:
+    first_directory = tmp_path / "first"
+    second_directory = tmp_path / "second"
+    first_directory.mkdir()
+    second_directory.mkdir()
+    first_file = write_character_tokenizer(first_directory)
+    second_file = write_word_level_tokenizer_file(
+        second_directory / TOKENIZER_FILE_NAME, CHARACTER_PRE_TOKENIZER, ["a"]
+    )
+    first_id = create_embedder(
+        build_settings(TransportKind.FAKE, first_file)
+    ).embedder_id
+    second_id = create_embedder(
+        build_settings(TransportKind.FAKE, second_file)
+    ).embedder_id
+    assert first_id != second_id
+
+
+def test_embedder_id_is_equal_for_same_content_in_different_places(
+    tmp_path: Path,
+) -> None:
+    first_directory = tmp_path / "first"
+    second_directory = tmp_path / "second"
+    first_directory.mkdir()
+    second_directory.mkdir()
+    first_id = create_embedder(
+        build_settings(TransportKind.FAKE, write_character_tokenizer(first_directory))
+    ).embedder_id
+    second_id = create_embedder(
+        build_settings(TransportKind.FAKE, write_character_tokenizer(second_directory))
+    ).embedder_id
+    assert first_id == second_id
+
+
+def test_embedder_rejects_input_longer_than_the_truncation_of_the_file(
+    tmp_path: Path,
+) -> None:
+    tokenizer_file = write_character_tokenizer(tmp_path)
+    definition = json.loads(tokenizer_file.read_text(encoding="utf-8"))
+    definition["truncation"] = {
+        "direction": "Right",
+        "max_length": MAX_INPUT_TOKENS,
+        "strategy": "LongestFirst",
+        "stride": 0,
+    }
+    tokenizer_file.write_text(json.dumps(definition), encoding="utf-8")
+    embedder = create_embedder(build_settings(TransportKind.FAKE, tokenizer_file))
+    assert embedder.count_tokens(LONG_TEXT) == len(LONG_TEXT)
+    with pytest.raises(IngestError):
+        embedder.embed_chunks([LONG_TEXT])

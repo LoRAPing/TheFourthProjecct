@@ -12,7 +12,10 @@ from kant4.model_client.factory import (
     select_generation_settings,
 )
 from kant4.model_client.generation import TransportBackedGenerator
-from kant4.model_client.token_counting import load_token_counter
+from kant4.model_client.token_counting import (
+    load_token_counter,
+    load_tokenizer_file_label,
+)
 from kant4.model_client.transports import (
     ChatReply,
     ChatRequest,
@@ -30,6 +33,7 @@ from kant4.rag.cache import AnswerCacheScope, close_answer_caches, create_answer
 from kant4.rag.context import ContextAssembler, TokenBudget
 from kant4.rag.indexing import (
     DocumentChunker,
+    EmbeddingTokenLimit,
     IndexStore,
     JsonFileIndexStore,
     RagIndexer,
@@ -117,29 +121,34 @@ def select_token_counter(
 def name_token_counter(chunking: ChunkingSettings) -> str:
     if chunking.tokenizer_file is None:
         return EMBEDDER_FALLBACK_COUNTER_NAME
-    return chunking.tokenizer_file.name
+    return load_tokenizer_file_label(chunking.tokenizer_file)
 
 
-def pick_effective_max_chunk_tokens(
+def pick_chunk_max_tokens(chunking: ChunkingSettings, embedder: Embedder) -> int:
+    if chunking.tokenizer_file is None:
+        return min(chunking.max_tokens, embedder.max_input_tokens)
+    return chunking.max_tokens
+
+
+def pick_chunk_target_tokens(chunking: ChunkingSettings, embedder: Embedder) -> int:
+    return min(chunking.target_tokens, pick_chunk_max_tokens(chunking, embedder))
+
+
+def build_embedding_token_limit(
     chunking: ChunkingSettings, embedder: Embedder
-) -> int:
-    return min(chunking.max_tokens, embedder.max_input_tokens)
-
-
-def pick_effective_target_chunk_tokens(
-    chunking: ChunkingSettings, embedder: Embedder
-) -> int:
-    return min(
-        chunking.target_tokens, pick_effective_max_chunk_tokens(chunking, embedder)
-    )
+) -> EmbeddingTokenLimit | None:
+    if chunking.tokenizer_file is None:
+        return None
+    return EmbeddingTokenLimit(embedder.count_tokens, embedder.max_input_tokens)
 
 
 def create_document_chunker(settings: Settings, embedder: Embedder) -> DocumentChunker:
     chunking = settings.chunking
     return DocumentChunker(
         select_token_counter(chunking, embedder),
-        pick_effective_max_chunk_tokens(chunking, embedder),
-        pick_effective_target_chunk_tokens(chunking, embedder),
+        pick_chunk_max_tokens(chunking, embedder),
+        pick_chunk_target_tokens(chunking, embedder),
+        build_embedding_token_limit(chunking, embedder),
     )
 
 
@@ -147,10 +156,8 @@ def build_chunking_params(
     chunking: ChunkingSettings, embedder: Embedder
 ) -> dict[str, JsonValue]:
     return {
-        CHUNK_TARGET_TOKENS_PARAM: pick_effective_target_chunk_tokens(
-            chunking, embedder
-        ),
-        CHUNK_MAX_TOKENS_PARAM: pick_effective_max_chunk_tokens(chunking, embedder),
+        CHUNK_TARGET_TOKENS_PARAM: pick_chunk_target_tokens(chunking, embedder),
+        CHUNK_MAX_TOKENS_PARAM: pick_chunk_max_tokens(chunking, embedder),
         COUNTER_NAME_PARAM: name_token_counter(chunking),
     }
 
