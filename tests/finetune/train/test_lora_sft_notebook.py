@@ -12,7 +12,7 @@ NOTEBOOK_PATH = (
     / "kant4"
     / "finetune"
     / "train"
-    / "qlora_sft.ipynb"
+    / "lora_sft.ipynb"
 )
 SETTINGS_BUILD_LINE = "settings = SftRunSettings(**RUN_SETTINGS)"
 COMPARISON_CELL_ARGUMENTS = (
@@ -23,6 +23,8 @@ COMPARISON_CELL_ARGUMENTS = (
     "attempt_result",
 )
 COMPARISON_TABLE_ROWS = [{"optimizer": "adamw_torch"}, {"optimizer": "adamw_8bit"}]
+RAG_IMPORT_PACKAGES = ('"pydantic', '"redis', '"psycopg[binary,pool]')
+COMMENTED_PRINT_PREFIXES = ("# print", "# pprint", "# from pprint")
 
 
 def read_code_cell_containing(marker: str) -> str:
@@ -66,6 +68,28 @@ def test_settings_cell_defaults_to_adamw_torch_with_comparison_switched_off() ->
     assert cell_namespace["RUN_OPTIMIZER_COMPARISON"] is False
     assert isinstance(settings, SftRunSettings)
     assert settings.optimizer == "adamw_torch"
+    assert settings.max_total_tokens == 4096
+    assert settings.include_over_limit_samples is True
+
+
+def test_install_cell_installs_packages_needed_to_import_rag() -> None:
+    install_cell = read_code_cell_containing("%pip install")
+
+    assert all(package_name in install_cell for package_name in RAG_IMPORT_PACKAGES)
+
+
+def test_notebook_has_no_commented_out_print_lines() -> None:
+    notebook = json.loads(NOTEBOOK_PATH.read_text(encoding="utf-8"))
+    code_lines = [
+        line.strip()
+        for cell in notebook["cells"]
+        if cell["cell_type"] == "code"
+        for line in "".join(cell["source"]).splitlines()
+    ]
+
+    assert not [
+        line for line in code_lines if line.startswith(COMMENTED_PRINT_PREFIXES)
+    ]
 
 
 def test_comparison_cell_skips_comparison_when_switch_is_off() -> None:

@@ -322,7 +322,7 @@ def prepare_training_data(
         raise ValueError(
             f"{settings.dataset_path} 에 유효한 학습 행이 없다. 제외 사유별 행 수: "
             f"{_count_excluded_reasons(excluded_rows)}. reference_answer 가 "
-            "네 키 RAG 응답 JSON 문자열인지 확인한다."
+            "세 키(status·answer·source_ids) RAG 응답 JSON 문자열인지 확인한다."
         )
     ordered_rows = order_training_rows(
         prepared_rows, settings.data_seed, settings.max_train_samples

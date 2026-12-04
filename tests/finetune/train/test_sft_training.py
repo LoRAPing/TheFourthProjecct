@@ -14,6 +14,7 @@ from transformers import (
     TrainingArguments,
     training_args,
 )
+from trl.trainer.sft_config import SFTConfig
 from trl.trainer.sft_trainer import SFTTrainer
 
 from kant4.finetune.train import sft_training
@@ -265,6 +266,7 @@ def test_build_sft_trainer_feeds_over_limit_example_without_truncation(
 
     first_batch = next(iter(trainer.get_train_dataloader()))
 
+    assert isinstance(trainer.args, SFTConfig)
     assert trainer.args.max_length == OVER_LIMIT_LENGTH
     assert first_batch["input_ids"].shape[1] == OVER_LIMIT_LENGTH
     assert collator.captured_batch is not None

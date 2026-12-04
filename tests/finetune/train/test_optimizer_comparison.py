@@ -359,17 +359,17 @@ def test_run_optimizer_comparison_writes_manifests_and_comparison_json(
     comparison = run_comparison(comparison_inputs)
 
     passed_result, oom_result = comparison["experiments"]
-    date_dir = Path(comparison_inputs.settings.output_root) / "qlora-sft" / "20261203"
+    date_dir = Path(comparison_inputs.settings.output_root) / "lora-sft" / "20261203"
     comparison_path = date_dir / "151500-raw_test-optimizer-comparison.json"
     assert comparison["comparison_id"] == (
-        "qlora-sft-20261203-151500-raw_test-optimizer-comparison"
+        "lora-sft-20261203-151500-raw_test-optimizer-comparison"
     )
     assert json.loads(comparison_path.read_text(encoding="utf-8")) == comparison
     assert passed_result["run_dir"] == str(
         date_dir / "151500-raw_test-adamw_torch-b4x4-r64"
     )
     assert passed_result["run_id"] == (
-        "qlora-sft-20261203-151500-raw_test-adamw_torch-b4x4-r64"
+        "lora-sft-20261203-151500-raw_test-adamw_torch-b4x4-r64"
     )
     passed_manifest = read_run_manifest(
         Path(passed_result["run_dir"]) / "run_manifest.json"
@@ -608,6 +608,7 @@ def test_optimizer_comparison_trains_tiny_model_and_counts_non_padding_tokens_on
         assert run_manifest["actual_config"] == build_actual_config(
             build_experiment_settings(cpu_settings, experiment["optimizer"]),
             build_train_profile(cpu_settings),
+            comparison_inputs.prepared.training_max_length,
         )
 
 

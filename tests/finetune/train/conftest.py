@@ -68,7 +68,6 @@ SMOKE_RAG_ANSWER = json.dumps(
     {
         "status": "answered",
         "answer": "전기 대비 12.5% 증가했다.",
-        "reason": "S1 에 증가율이 있다.",
         "source_ids": ["S1"],
     },
     ensure_ascii=False,

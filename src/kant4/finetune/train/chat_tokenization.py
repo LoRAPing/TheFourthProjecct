@@ -64,7 +64,7 @@ class PreparedRow:
 
 @dataclass(frozen=True)
 class ExcludedReason:
-    code: Literal["parse_error", "missing_fields", "invalid_answer", "token_limit"]
+    code: Literal["invalid_answer", "token_limit"]
     detail: str
     token_count: int | None = None
 

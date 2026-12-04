@@ -34,7 +34,6 @@ THINK_BLOCK_TOKEN_COUNT = 6
 RAG_ANSWER_FIELDS: dict[str, object] = {
     "status": "answered",
     "answer": "10억원입니다.",
-    "reason": "S1 에 매출이 있다.",
     "source_ids": ["S1"],
 }
 
@@ -99,10 +98,14 @@ def test_build_answer_target_rewrites_validated_rag_json() -> None:
 
     assert answer_target == build_rag_answer()
     assert isinstance(answer_target, str)
-    validated_answer = AnswerValidator().validate_model_output(
-        answer_target, extract_source_ids(build_chat_messages(record, None)[1].content)
+    rendered_source_ids = extract_source_ids(
+        build_chat_messages(record, None)[1].content
     )
-    assert validated_answer.source_ids == ["S1"]
+    validated_answer = AnswerValidator().validate_model_output(
+        answer_target, rendered_source_ids
+    )
+    assert set(json.loads(answer_target)) == {"status", "answer", "source_ids"}
+    assert validated_answer.source_ids == rendered_source_ids == ["S1"]
 
 
 @pytest.mark.parametrize(
@@ -112,6 +115,7 @@ def test_build_answer_target_rewrites_validated_rag_json() -> None:
         (build_rag_answer(source_ids=["S2"]), "S2"),
         (build_rag_answer(source_ids=[]), "형식을 어겼다"),
         (build_rag_answer(extra="x"), "형식을 어겼다"),
+        (build_rag_answer(reason="S1 에 매출이 있다."), "reason"),
     ],
 )
 def test_build_answer_target_excludes_answers_failing_rag_validation(
@@ -191,6 +195,9 @@ def test_build_training_example_masks_everything_but_answer_and_end_token(
     assert fake_tokenizer.decode(
         example.input_ids[think_start : example.prompt_length]
     ) == ("<think>\n\n</think>\n\n")
+    assert fake_tokenizer.decode(example.input_ids[: example.prompt_length]).startswith(
+        f"<|im_start|>system\n{SYSTEM_INSTRUCTION}<|im_end|>\n<|im_start|>user\n"
+    )
     label_ids = example.labels[example.prompt_length :]
     assert IGNORE_LABEL_ID not in label_ids
     assert fake_tokenizer.decode(label_ids) == f"{build_rag_answer()}<|im_end|>"

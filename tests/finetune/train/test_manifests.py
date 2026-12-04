@@ -215,11 +215,25 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
     assert dataset_manifest.get("system_instruction_sha256") == (
         compute_system_instruction_sha256()
     )
+
+
+def test_build_dataset_manifest_rejects_counts_not_matching_total(
+    sft_settings: SftRunSettings,
+) -> None:
+    excluded_rows = [
+        ExcludedRow(
+            row_number=4,
+            record_id="q-4",
+            reason="token_limit: 합산 5000 토큰 > 상한 4096",
+            token_count=5000,
+        )
+    ]
+
     with pytest.raises(ValueError, match="전체 10"):
         build_dataset_manifest(
             sft_settings,
             FILE_SHA256,
-            DatasetRowSummary(10, 8, excluded_rows, over_limit_rows),
+            DatasetRowSummary(10, 8, excluded_rows, []),
             CREATED_AT,
             EXAMPLES_SHA256,
         )
@@ -306,7 +320,7 @@ def test_validate_resume_inputs_accepts_identical_inputs(
             {"prompt_version": "v0"},
             SELECTED_ROW_NUMBERS,
             {},
-            "prompt_version: 기록 'v1' / 현재 'v0'",
+            f"prompt_version: 기록 {PROMPT_VERSION!r} / 현재 'v0'",
         ),
         (
             {"system_instruction_sha256": "0" * 64},
@@ -423,7 +437,7 @@ def test_validate_resume_inputs_explains_previous_format_without_rewriting(
         reason in str(raised.value)
         for reason in (
             "include_over_limit_samples: 기록 None / 현재 True",
-            "prompt_version: 기록 None / 현재 'v1'",
+            f"prompt_version: 기록 None / 현재 {PROMPT_VERSION!r}",
             "system_instruction_sha256: 기록 None / 현재 '",
             "actual_config.training_max_length: 기록 None / 현재 4096",
         )

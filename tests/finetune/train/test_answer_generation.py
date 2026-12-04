@@ -34,7 +34,6 @@ VALID_RAG_ANSWER = json.dumps(
     {
         "status": "answered",
         "answer": "1,234억 원",
-        "reason": "S1 에 영업이익이 있다.",
         "source_ids": ["S1"],
     },
     ensure_ascii=False,

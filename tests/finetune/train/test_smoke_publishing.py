@@ -15,7 +15,11 @@ from kant4.finetune.train.answer_generation import (
     ReloadedGeneration,
 )
 from kant4.finetune.train.jsonl_source import QaRecord
-from kant4.finetune.train.manifests import read_run_manifest, update_run_manifest
+from kant4.finetune.train.manifests import (
+    PipelineCheck,
+    read_run_manifest,
+    update_run_manifest,
+)
 from kant4.finetune.train.model_setup import (
     LoadedBaseModel,
     TrainingSession,
@@ -354,6 +358,15 @@ def test_verify_hub_reload_records_reload_and_restore_separately(
         "unverified",
     )
     assert run_manifest["restored_weight_repo_id"] == "Qwen/Qwen3-14B"
+    hub_generation_check = run_manifest["pipeline_checks"]["hub_reload_generation"]
+    assert hub_generation_check["status"] == "passed"
+    assert (
+        read_json_object_field(hub_generation_check["detail"], "answer_text")
+        == SMOKE_RAG_ANSWER
+    )
+    assert (
+        read_json_object_field(hub_generation_check["detail"], "rag_json_valid") is True
+    )
     assert run_manifest["pipeline_checks"]["hub_reload_rag_json"] == {
         "status": "passed",
         "detail": {"commit_sha": COMMIT_SHA, "rag_json_error": None},
@@ -413,6 +426,27 @@ def patch_tiny_inference_loader_recording_models(
     return inference_models
 
 
+def assert_local_reload_records_invalid_rag_json(
+    pipeline_checks: dict[str, PipelineCheck], generation: GenerationResult
+) -> None:
+    reload_check = pipeline_checks["local_reload_generation"]
+    rag_json_check = pipeline_checks["local_reload_rag_json"]
+    assert reload_check["status"] == (
+        "passed" if generation["answer_text"] else "failed"
+    )
+    assert (
+        read_json_object_field(reload_check["detail"], "answer_text")
+        == generation["answer_text"]
+    )
+    assert read_json_object_field(reload_check["detail"], "rag_json_valid") is False
+    assert generation["rag_json_valid"] is False
+    assert rag_json_check["status"] == "failed"
+    assert (
+        read_json_object_field(rag_json_check["detail"], "rag_json_error")
+        == generation["rag_json_error"]
+    )
+
+
 def test_save_and_local_reload_use_saved_adapter_and_tokenizer_on_cpu(
     monkeypatch: pytest.MonkeyPatch,
     smoke_settings: SftRunSettings,
@@ -445,14 +479,8 @@ def test_save_and_local_reload_use_saved_adapter_and_tokenizer_on_cpu(
 
     pipeline_checks = read_run_manifest(run_paths.run_manifest_path)["pipeline_checks"]
     reload_detail = pipeline_checks["local_reload_generation"]["detail"]
-    rag_json_check = pipeline_checks["local_reload_rag_json"]
     assert final_adapter_dir == str(run_paths.final_adapter_dir)
-    assert generation["rag_json_valid"] is False
-    assert rag_json_check["status"] == "failed"
-    assert (
-        read_json_object_field(rag_json_check["detail"], "rag_json_error")
-        == (generation["rag_json_error"])
-    )
+    assert_local_reload_records_invalid_rag_json(pipeline_checks, generation)
     assert pipeline_checks["final_adapter_saved"]["status"] == "passed"
     assert 1 <= generation["generated_token_count"] <= smoke_settings.max_new_tokens
     assert len(inference_models) == 1

@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-import httpx
 from huggingface_hub import set_client_factory, snapshot_download
 from huggingface_hub.utils._http import default_client_factory
 
@@ -26,6 +25,14 @@ REQUIRED_FINAL_MODEL_FILES = (
     "adapter_config.json",
     "tokenizer_config.json",
 )
+
+
+class TimeoutSettableClient(Protocol):
+    @property
+    def timeout(self) -> object: ...
+
+    @timeout.setter
+    def timeout(self, timeout: float) -> None: ...
 
 
 class RepoVisibility(Protocol):
@@ -89,13 +96,17 @@ def redact_secret(text: str, secret: str) -> str:
     return text.replace(secret, REDACTED_SECRET) if secret else text
 
 
-def configure_hub_timeout(timeout_seconds: float) -> None:
-    def build_client_with_timeout() -> httpx.Client:
-        hub_client = default_client_factory()
-        hub_client.timeout = httpx.Timeout(timeout_seconds)
-        return hub_client
+def _apply_hub_client_timeout[HubClient: TimeoutSettableClient](
+    hub_client: HubClient, timeout_seconds: float
+) -> HubClient:
+    hub_client.timeout = timeout_seconds
+    return hub_client
 
-    set_client_factory(build_client_with_timeout)
+
+def configure_hub_timeout(timeout_seconds: float) -> None:
+    set_client_factory(
+        lambda: _apply_hub_client_timeout(default_client_factory(), timeout_seconds)
+    )
 
 
 def verify_private_repo_branch(
