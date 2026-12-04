@@ -10,6 +10,7 @@ from kant4.model_client.transports import (
     FakeChatTransport,
     FakeEmbeddingTransport,
     FakeRerankTransport,
+    HttpChatTransport,
     HttpEmbeddingTransport,
     RerankTransport,
     build_echo_reply,
@@ -25,6 +26,12 @@ from kant4.util import (
     Settings,
     TransportKind,
 )
+
+CHAT_VARIABLE_PREFIXES = {
+    ModelRole.BASE: "GENERATION_BASE",
+    ModelRole.TUNED: "GENERATION_TUNED",
+    ModelRole.JUDGE: "JUDGE",
+}
 
 
 def raise_unimplemented_transport(kind: TransportKind, role_label: str) -> NoReturn:
@@ -60,11 +67,25 @@ def create_rerank_transport(settings: RerankSettings) -> RerankTransport:
     raise_unimplemented_transport(settings.endpoint.transport, "rerank")
 
 
+def create_http_chat_transport(
+    settings: ChatModelSettings, role: ModelRole
+) -> HttpChatTransport:
+    endpoint = settings.endpoint
+    variable_prefix = CHAT_VARIABLE_PREFIXES[role]
+    if endpoint.base_url is None:
+        raise InvalidInputError(f"{variable_prefix}_BASE_URL 값이 필요하다")
+    if endpoint.api_token is None:
+        raise InvalidInputError(f"{variable_prefix}_API_TOKEN 값이 필요하다")
+    return HttpChatTransport(base_url=endpoint.base_url, api_token=endpoint.api_token)
+
+
 def create_chat_transport(
     settings: ChatModelSettings, role: ModelRole
 ) -> ChatTransport:
     if settings.endpoint.transport is TransportKind.FAKE:
         return FakeChatTransport(reply_rule=build_echo_reply)
+    if settings.endpoint.transport is TransportKind.HTTP:
+        return create_http_chat_transport(settings, role)
     raise_unimplemented_transport(settings.endpoint.transport, role.value)
 
 

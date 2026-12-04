@@ -1,6 +1,3 @@
-import math
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from http import HTTPStatus
 
 import httpx
@@ -13,47 +10,16 @@ from kant4.model_client.transports.errors import (
     EmbeddingRequestTimeoutError,
     EmbeddingServerError,
 )
-from kant4.shared_model.errors import ContractError
-
-AUTHENTICATION_STATUS_CODES = frozenset({HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN})
-FIRST_SERVER_ERROR_STATUS = 500
-
-
-class EmbeddingAttemptFailedError(Exception):
-    def __init__(
-        self,
-        error: ContractError,
-        status_code: int | None,
-        retryable: bool,
-        retry_after_seconds: float | None = None,
-    ) -> None:
-        super().__init__(type(error).__name__)
-        self.error = error
-        self.status_code = status_code
-        self.retryable = retryable
-        self.retry_after_seconds = retry_after_seconds
+from kant4.model_client.transports.http_attempt import (
+    AUTHENTICATION_STATUS_CODES,
+    FIRST_SERVER_ERROR_STATUS,
+    HttpAttemptFailedError,
+    parse_retry_after_seconds,
+)
 
 
-def parse_retry_after_date_seconds(header_value: str) -> float | None:
-    try:
-        retry_at = parsedate_to_datetime(header_value)
-    except (TypeError, ValueError):
-        return None
-    if retry_at.tzinfo is None:
-        return None
-    return max(0.0, (retry_at - datetime.now(UTC)).total_seconds())
-
-
-def parse_retry_after_seconds(header_value: str | None) -> float | None:
-    if header_value is None:
-        return None
-    try:
-        seconds = float(header_value)
-    except ValueError:
-        return parse_retry_after_date_seconds(header_value)
-    if not math.isfinite(seconds) or seconds < 0:
-        return None
-    return seconds
+class EmbeddingAttemptFailedError(HttpAttemptFailedError):
+    pass
 
 
 def build_status_failure(

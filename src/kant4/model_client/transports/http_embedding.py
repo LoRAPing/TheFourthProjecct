@@ -11,16 +11,16 @@ from kant4.model_client.transports.embedding_attempt import (
 )
 from kant4.model_client.transports.embedding_response import parse_embedding_vectors
 from kant4.model_client.transports.errors import log_embedding_failure
+from kant4.model_client.transports.http_attempt import (
+    MAX_ATTEMPTS,
+    calculate_retry_delay_seconds,
+)
 from kant4.model_client.transports.types import EmbeddingReply, EmbeddingRequest
 from kant4.shared_model.errors import InvalidInputError
 
 SEND_ACTION = "send_embedding_request"
 MAX_TEXTS_PER_HTTP_REQUEST = 2048
 MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST = 250_000
-MAX_ATTEMPTS = 3
-RETRY_BASE_DELAY_SECONDS = 1.0
-RETRY_DELAY_FACTOR = 2.0
-MAX_RETRY_DELAY_SECONDS = 20.0
 ENCODING_FORMAT = "float"
 
 
@@ -57,15 +57,6 @@ def split_texts_into_batches(
     if current_batch_texts:
         batches.append(current_batch_texts)
     return batches
-
-
-def calculate_retry_delay_seconds(
-    attempt: int, retry_after_seconds: float | None
-) -> float:
-    if retry_after_seconds is not None:
-        return min(retry_after_seconds, MAX_RETRY_DELAY_SECONDS)
-    backoff_seconds = RETRY_BASE_DELAY_SECONDS * RETRY_DELAY_FACTOR ** (attempt - 1)
-    return min(backoff_seconds, MAX_RETRY_DELAY_SECONDS)
 
 
 class HttpEmbeddingTransport:
