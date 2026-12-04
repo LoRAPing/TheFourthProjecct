@@ -48,11 +48,13 @@ def restore_root_logger() -> Iterator[None]:
     root_logger = logging.getLogger()
     original_level = root_logger.level
     original_handlers = list(root_logger.handlers)
+    original_httpx_level = logging.getLogger("httpx").level
     yield
     for handler in list(root_logger.handlers):
         if handler not in original_handlers:
             root_logger.removeHandler(handler)
     root_logger.setLevel(original_level)
+    logging.getLogger("httpx").setLevel(original_httpx_level)
 
 
 @pytest.mark.parametrize(
@@ -69,6 +71,21 @@ def test_configure_logging_sets_root_level_from_settings(
 ) -> None:
     configure_logging(Settings(log_level=level))
     assert logging.getLogger().level == expected_level
+
+
+def test_configure_logging_blocks_httpx_info_but_passes_warning() -> None:
+    configure_logging(Settings(log_level=LogLevel.INFO))
+    httpx_logger = logging.getLogger("httpx")
+    assert not httpx_logger.isEnabledFor(logging.INFO)
+    assert httpx_logger.isEnabledFor(logging.WARNING)
+
+
+def test_configure_logging_keeps_kant4_warning_visible(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    configure_logging(Settings(log_level=LogLevel.INFO))
+    logging.getLogger("kant4.sample").warning("재시도 경고")
+    assert "재시도 경고" in capsys.readouterr().err
 
 
 def test_configure_logging_adds_one_named_handler_even_when_called_twice() -> None:

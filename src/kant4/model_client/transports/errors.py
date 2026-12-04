@@ -43,6 +43,54 @@ class EmbeddingRequestTimeoutError(ModelTimeoutError):
     pass
 
 
+class ChatHttpCallError(ModelCallError):
+    pass
+
+
+class ChatAuthenticationError(ChatHttpCallError):
+    pass
+
+
+class ChatRateLimitError(ChatHttpCallError):
+    pass
+
+
+class ChatServerBusyError(ChatHttpCallError):
+    pass
+
+
+class ChatServerError(ChatHttpCallError):
+    pass
+
+
+class ChatRequestRejectedError(ChatHttpCallError):
+    pass
+
+
+class ChatConnectionError(ChatHttpCallError):
+    pass
+
+
+class ChatResponseFormatError(ChatHttpCallError):
+    pass
+
+
+class ChatRequestTimeoutError(ModelTimeoutError):
+    pass
+
+
+def log_chat_failure(
+    action: str, error: ContractError, status_code: int | None, attempt: int
+) -> None:
+    logger.warning(
+        "생성 호출 실패 action=%s error=%s status=%s attempt=%d",
+        action,
+        type(error).__name__,
+        NO_STATUS if status_code is None else status_code,
+        attempt,
+    )
+
+
 def log_embedding_failure(
     action: str, error: ContractError, status_code: int | None, attempt: int
 ) -> None:

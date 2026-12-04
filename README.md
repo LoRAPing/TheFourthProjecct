@@ -202,7 +202,8 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 | `EMBEDDING_TOKENIZER_FILE` | 없음 | 임베딩 모델의 `tokenizer.json` 경로. 임베더 입력 한도 검사의 토큰 세기에 쓴다. `EMBEDDING_TRANSPORT=http` 면 필수이고, 목업(`fake`)은 없으면 단어 수로 센다 |
 | `RETRIEVAL_MODE` / `RETRIEVAL_K` | `hybrid` / `5` | 기본 검색 방식과 가져올 청크 수 |
 | `RETRIEVAL_SCORE_THRESHOLD` | 없음 | 현재 미반영: 값을 읽기만 하고 검색에는 쓰이지 않습니다 |
-| `*_TRANSPORT` (`EMBEDDING` · `RERANK` · `GENERATION_BASE` · `GENERATION_TUNED` · `JUDGE`) | `fake` | 모델 호출 방식. 임베딩만 `http`가 구현됨. 나머지 `http` · 모든 `local`은 아직 미구현 |
+| `*_TRANSPORT` (`EMBEDDING` · `RERANK` · `GENERATION_BASE` · `GENERATION_TUNED` · `JUDGE`) | `fake` | 모델 호출 방식. 임베딩 · 생성(`GENERATION_BASE` · `GENERATION_TUNED`) · `JUDGE` 는 `http` 가 구현됨. 재순위 `http` · 모든 `local`은 아직 미구현 |
+| `GENERATION_*` · `JUDGE_*` (HF Inference Endpoint 사용 예) | `fake` | `GENERATION_BASE_TRANSPORT=http`, `GENERATION_BASE_BASE_URL=https://<이름>.endpoints.huggingface.cloud`(https, 경로 · 쿼리 없이 기본 주소만), `GENERATION_BASE_MODEL_NAME`=Endpoint 가 서빙하는 모델 이름, `GENERATION_BASE_API_TOKEN` 은 `.env`에만 적는다. `/v1/chat/completions`(vLLM, OpenAI 호환)를 부른다. `/userquery` 기본 경로는 `GENERATION_BASE_*` 를 읽고, `GENERATION_TUNED_*` 는 비교용 별도 역할이라 기본 경로에서는 읽히지 않는다. 팀 Endpoint 는 입력 + 출력 합계 한도가 4,096 토큰이다(기본 2,048, 요청하면 4,096) |
 | `EMBEDDING_*` (OpenAI 사용 예) | `fake` | `EMBEDDING_TRANSPORT=http`, `EMBEDDING_BASE_URL=https://api.openai.com/v1`, `EMBEDDING_MODEL_NAME=text-embedding-3-small`, `EMBEDDING_DIMENSION=1536`, `EMBEDDING_MAX_INPUT_TOKENS=8191`, `EMBEDDING_QUERY_PREFIX` · `EMBEDDING_DOCUMENT_PREFIX`는 빈 값(접두 없음, 안 적으면 e5용 기본값), `EMBEDDING_API_TOKEN`은 `.env`에만 적고 커밋하지 않는다 |
 | `LANGFUSE_ENABLED` 외 3개 | 꺼짐 | 켜면 요청마다 trace를 기록하고, 실패해도 응답은 그대로 나감 |
 
@@ -212,6 +213,8 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 - **임베딩 모델 · 차원을 바꾸면 재색인.** `EMBEDDING_MODEL_NAME` · `EMBEDDING_DIMENSION` · 접두를 바꾸면 기존 색인과 벡터 공간이 달라지므로 다시 색인합니다.
 - **임베더 토큰 세기.** 임베더 입력 한도(`EMBEDDING_MAX_INPUT_TOKENS`)는 `EMBEDDING_TOKENIZER_FILE` 의 토크나이저로 셉니다. 파일이 있으면 임베더 id 에 파일 이름(`|tok=`)이 붙으므로 토크나이저를 바꾸면 재색인합니다. 파일이 없는 목업은 단어 수 근사입니다.
 - **청크 크기 기준.** 청크 크기는 `TOKENIZER_FILE` 이 있을 때만 Qwen3 토큰 기준이고, 없으면 임베더 근사입니다. 청크 한도는 임베더 입력 한도로 제한되고(`min(CHUNK_MAX_TOKENS, EMBEDDING_MAX_INPUT_TOKENS)`), manifest 에는 실제로 쓴 값이 남습니다. 단 `TOKENIZER_FILE` 이 있으면 청크는 Qwen3 토큰, 임베더 한도는 임베더 토큰이라 단위가 같지 않고 `min` 은 안전 상한일 뿐입니다. 크기 설정을 바꾸면 재색인합니다.
+- **생성 Endpoint 콜드 스타트.** 유휴 Inference Endpoint 는 첫 요청에서 최대 약 5분 동안 503 을 냅니다. 전달기는 총 3회(1초 · 2초 대기, `Retry-After` 존중)만 시도하고 그래도 503 이면 오류로 끝냅니다. 시연 전에 한 번 호출해 Endpoint 를 깨워 둡니다.
+- **생성 토큰 한도.** 팀 Endpoint 는 입력 + 출력 합계 한도가 4,096 토큰(기본 2,048, 요청하면 4,096)이고, 넘으면 400 · 413 · 422 로 거부됩니다. 현재 문맥 토큰 예산(`CONTEXT_MAX_INPUT_TOKENS` 등)은 이 한도에 맞춰져 있지 않습니다.
 - **`RETRIEVAL_SCORE_THRESHOLD` 미반영.** 검색 방식마다 점수 척도가 달라 방식별로 정해야 합니다. 실제 임베딩 · 골든 데이터셋이 생긴 뒤에 정합니다.
 - **문맥 토큰 예산은 근사입니다.** 청크 본문의 공백 기준 토큰만 세고, 시스템 프롬프트 · 질문 · 헤더는 세지 않으며 생성 · 임베딩 모델의 토크나이저와 다를 수 있습니다. 실제 모델을 붙일 때 `ModelInput.token_count`로 최종 프롬프트를 검증하고 `Generator`에도 토큰 세기가 필요합니다.
 - **인증 없음.** `/userquery` · `/session/{session_id}`에 인증이 없고 세션 질문 · 답변은 원문으로 저장됩니다(3장 보안 주의).

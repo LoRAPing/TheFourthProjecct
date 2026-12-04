@@ -469,3 +469,57 @@ def test_env_example_names_unread_by_the_loader_match_compose_only_names() -> No
 
 def test_env_example_leaves_every_value_blank() -> None:
     assert set(read_env_example_entries().values()) == {""}
+
+
+CHAT_PREFIXES = ["GENERATION_BASE", "GENERATION_TUNED", "JUDGE"]
+SAMPLE_ENDPOINT_URL = "https://sample.endpoints.huggingface.cloud"
+
+
+def build_chat_http_environment(prefix: str, base_url: str) -> dict[str, str]:
+    return {
+        f"{prefix}_TRANSPORT": "http",
+        f"{prefix}_BASE_URL": base_url,
+        f"{prefix}_API_TOKEN": SAMPLE_CREDENTIAL,
+    }
+
+
+@pytest.mark.parametrize("prefix", CHAT_PREFIXES)
+@pytest.mark.parametrize("suffix", ["", "/"])
+def test_load_settings_accepts_chat_http_endpoint(prefix: str, suffix: str) -> None:
+    environment = build_chat_http_environment(prefix, SAMPLE_ENDPOINT_URL + suffix)
+    load_settings(environment)
+
+
+@pytest.mark.parametrize("prefix", CHAT_PREFIXES)
+def test_load_settings_requires_chat_token_for_http_transport(prefix: str) -> None:
+    environment = build_chat_http_environment(prefix, SAMPLE_ENDPOINT_URL)
+    del environment[f"{prefix}_API_TOKEN"]
+    with pytest.raises(SettingsError, match=f"{prefix}_API_TOKEN"):
+        load_settings(environment)
+
+
+@pytest.mark.parametrize("prefix", CHAT_PREFIXES)
+def test_load_settings_requires_chat_base_url_for_http_transport(prefix: str) -> None:
+    environment = build_chat_http_environment(prefix, SAMPLE_ENDPOINT_URL)
+    del environment[f"{prefix}_BASE_URL"]
+    with pytest.raises(SettingsError, match=f"{prefix}_BASE_URL"):
+        load_settings(environment)
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://sample.endpoints.huggingface.cloud",
+        "https://sample.endpoints.huggingface.cloud/v1",
+        "https://sample.endpoints.huggingface.cloud/?a=b",
+        "https://user:pw@sample.endpoints.huggingface.cloud",
+    ],
+)
+def test_load_settings_rejects_chat_base_url_shape_without_echoing_value(
+    bad_url: str,
+) -> None:
+    environment = build_chat_http_environment("JUDGE", bad_url)
+    with pytest.raises(SettingsError, match="JUDGE_BASE_URL") as raised:
+        load_settings(environment)
+    assert SAMPLE_CREDENTIAL not in str(raised.value)
+    assert "pw@" not in str(raised.value)

@@ -11,6 +11,8 @@ from kant4.util.settings import Settings
 
 LOG_HANDLER_NAME = "kant4-console"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
+HTTP_CLIENT_LOGGER_NAME = "httpx"
+HTTP_CLIENT_LOG_LEVEL = logging.WARNING
 
 
 class SecretMaskingFormatter(logging.Formatter):
@@ -41,3 +43,4 @@ def configure_logging(settings: Settings) -> None:
     handler.setFormatter(SecretMaskingFormatter(collect_secret_values(settings)))
     root_logger.addHandler(handler)
     root_logger.setLevel(logging.getLevelNamesMapping()[settings.log_level.value])
+    logging.getLogger(HTTP_CLIENT_LOGGER_NAME).setLevel(HTTP_CLIENT_LOG_LEVEL)

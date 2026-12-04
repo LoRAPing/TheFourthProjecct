@@ -303,7 +303,7 @@ def test_create_answer_generator_rejects_judge_role() -> None:
         create_answer_generator(Settings(), ModelRole.JUDGE)
 
 
-@pytest.mark.parametrize("kind", [TransportKind.HTTP, TransportKind.LOCAL])
+@pytest.mark.parametrize("kind", [TransportKind.LOCAL])
 def test_create_answer_generator_leaves_non_fake_transport_to_model_client(
     kind: TransportKind,
 ) -> None:
