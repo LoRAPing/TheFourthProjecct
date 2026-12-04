@@ -1,6 +1,6 @@
 # demo (프론트엔드)
 
-KANT 4 RAG 서비스의 화면입니다. `app/api`를 HTTP로만 부르고, 계약은 `contracts/openapi.json`(0.3.0)에서 생성한 타입으로만 읽습니다.
+KANT 4 RAG 서비스의 화면입니다. `app/api`를 HTTP로만 부르고, 계약은 `contracts/openapi.json`(0.4.0)에서 생성한 타입으로만 읽습니다.
 
 ## 프론트 실행
 

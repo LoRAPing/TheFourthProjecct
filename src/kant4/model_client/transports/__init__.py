@@ -1,4 +1,15 @@
 from kant4.model_client.transports.error_translation import translate_transport_errors
+from kant4.model_client.transports.errors import (
+    EmbeddingAuthenticationError,
+    EmbeddingConnectionError,
+    EmbeddingDimensionMismatchError,
+    EmbeddingHttpCallError,
+    EmbeddingRateLimitError,
+    EmbeddingRequestRejectedError,
+    EmbeddingRequestTimeoutError,
+    EmbeddingResponseFormatError,
+    EmbeddingServerError,
+)
 from kant4.model_client.transports.fake_chat import (
     ChatReplyRule,
     FakeChatTransport,
@@ -6,6 +17,7 @@ from kant4.model_client.transports.fake_chat import (
 )
 from kant4.model_client.transports.fake_embedding import FakeEmbeddingTransport
 from kant4.model_client.transports.fake_rerank import FakeRerankTransport
+from kant4.model_client.transports.http_embedding import HttpEmbeddingTransport
 from kant4.model_client.transports.protocols import (
     ChatTransport,
     EmbeddingTransport,
@@ -27,13 +39,23 @@ __all__ = [
     "ChatReplyRule",
     "ChatRequest",
     "ChatTransport",
+    "EmbeddingAuthenticationError",
+    "EmbeddingConnectionError",
+    "EmbeddingDimensionMismatchError",
+    "EmbeddingHttpCallError",
+    "EmbeddingRateLimitError",
     "EmbeddingReply",
     "EmbeddingRequest",
+    "EmbeddingRequestRejectedError",
+    "EmbeddingRequestTimeoutError",
+    "EmbeddingResponseFormatError",
+    "EmbeddingServerError",
     "EmbeddingTransport",
     "FakeChatTransport",
     "FakeEmbeddingTransport",
     "FakeRerankTransport",
     "FinishReason",
+    "HttpEmbeddingTransport",
     "RerankReply",
     "RerankRequest",
     "RerankTransport",

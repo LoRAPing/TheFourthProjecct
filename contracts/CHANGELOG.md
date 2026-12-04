@@ -3,6 +3,16 @@
 계약(`src/kant4/shared_model` 의 타입·인터페이스·오류, `src/kant4/app/api` 의 경로·HTTP 상태표)이 바뀌면 `CONTRACT_VERSION` 을 올리고 같은 버전의 항목을 여기에 쓴다.
 항목 제목은 `## [x.y.z]` 형식이다. `contracts/openapi.json` 은 `uv run python scripts/export_openapi.py` 로 다시 만든다.
 
+## [0.4.0]
+
+모델 출력과 API 응답에서 `reason` 을 없애며 바뀐 점.
+
+- `QueryResponse.reason` 을 뺐다(필수 문자열 필드 삭제). 응답은 `request_id`, `status`, `answer`, `citations`, `error_code`, `meta` 만 가진다. 응답 모델은 `extra="forbid"` 라서 `reason` 이 든 옛 응답 JSON 은 읽히지 않는다.
+- 모델 출력 JSON 은 `status`, `answer`, `source_ids` 세 키다. `reason` 키가 있으면 형식 위반(`output_invalid`)이다.
+- 서버가 만들던 사유는 `answer` 문구로 합쳤다. 검색 결과가 없거나 문맥 예산에 맞는 자료가 없으면 `abstained` + 고정 문구(`NO_EVIDENCE_ANSWER`) 하나로 답한다. 오류 응답은 `error_code` 별 고정 `answer` 문구만 가진다.
+- `QueryMeta.prompt_version` 이 `v1` → `v2` 로 바뀐다. 답변 캐시 키에 프롬프트 버전이 들어가므로 옛 캐시 항목은 새 요청에서 읽히지 않는다.
+- OpenAPI 문서: `info.version` 은 `0.4.0`, `QueryResponse` 스키마에서 `reason` 이 빠진다.
+
 ## [0.3.0]
 
 PostgreSQL 세션 이력과 `/session/{session_id}` 조회를 구현하며 바뀐 점.

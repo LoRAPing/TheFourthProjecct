@@ -88,7 +88,6 @@ CHUNK_MAX_TOKENS_PARAM = "chunk_max_tokens"
 COUNTER_NAME_PARAM = "token_counter"
 FAKE_ANSWER_TEXT = "[가짜 답변] 첫 번째 자료를 근거로 답합니다."
 FAKE_ABSTAIN_TEXT = "[가짜 답변] 근거로 삼을 자료가 없습니다."
-FAKE_REASON_TEXT = "가짜 생성 규칙이 첫 번째 출처를 인용했다"
 
 
 def create_qdrant_store_from_settings(settings: IndexSettings) -> IndexStore:
@@ -197,7 +196,6 @@ def build_grounded_reply(request: ChatRequest) -> ChatReply:
         {
             "status": "answered" if source_ids else "abstained",
             "answer": FAKE_ANSWER_TEXT if source_ids else FAKE_ABSTAIN_TEXT,
-            "reason": FAKE_REASON_TEXT,
             "source_ids": source_ids,
         },
         ensure_ascii=False,

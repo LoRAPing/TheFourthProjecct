@@ -9,7 +9,7 @@ from kant4.app.api.user_query_handler import (
     build_index_not_ready_response,
 )
 from kant4.app.request_context import RequestContextFactory
-from kant4.rag.answering.messages import find_error_answer, find_error_reason
+from kant4.rag.answering.messages import find_error_answer
 from kant4.shared_model.types import (
     AnswerStatus,
     ErrorCode,
@@ -43,7 +43,6 @@ def test_build_index_not_ready_response_is_an_error_response_without_model_field
     assert response.status is AnswerStatus.ERROR
     assert response.error_code is ErrorCode.INDEX_NOT_READY
     assert response.answer == find_error_answer(ErrorCode.INDEX_NOT_READY)
-    assert response.reason == find_error_reason(ErrorCode.INDEX_NOT_READY)
     assert response.citations == []
     assert HEX_REQUEST_ID_PATTERN.fullmatch(response.request_id)
     assert response.meta.model_name is None

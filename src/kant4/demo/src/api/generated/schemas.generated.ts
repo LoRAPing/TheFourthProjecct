@@ -267,7 +267,6 @@ export const queryResponseRaw = z.object({
   citations: z.array(citationRaw).optional(),
   error_code: errorCodeSchema.nullable().optional(),
   meta: queryMetaRaw,
-  reason: z.string(),
   request_id: z.string(),
   status: answerStatusSchema,
 });
@@ -281,8 +280,6 @@ export interface QueryResponse {
   /** status=error 일 때만, 그리고 반드시 있다. 로그용이며 화면에 보이지 않는다 · 서버가 보내지 않으면 null */
   errorCode: ErrorCode | null;
   meta: QueryMeta;
-  /** 근거 */
-  reason: string;
   requestId: string;
   status: AnswerStatus;
 }
@@ -294,7 +291,6 @@ export function toQueryResponse(raw: z.output<typeof queryResponseRaw>): QueryRe
     citations: (raw.citations ?? []).map((item) => toCitation(item)),
     errorCode: raw.error_code ?? null,
     meta: toQueryMeta(raw.meta),
-    reason: raw.reason,
     requestId: raw.request_id,
     status: raw.status,
   };

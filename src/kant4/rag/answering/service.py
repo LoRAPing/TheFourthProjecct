@@ -5,11 +5,8 @@ from dataclasses import dataclass, field
 
 from kant4.rag.answering.citations import CitationMapper
 from kant4.rag.answering.messages import (
-    NO_BUDGET_FIT_REASON,
     NO_EVIDENCE_ANSWER,
-    NO_RETRIEVAL_RESULT_REASON,
     find_error_answer,
-    find_error_reason,
 )
 from kant4.rag.answering.trace_closing import close_request_trace_without_raising
 from kant4.rag.answering.validator import AnswerValidator
@@ -49,7 +46,6 @@ class AnswerDefaults:
 class AnswerOutcome:
     status: AnswerStatus
     answer: str
-    reason: str
     citations: list[Citation] = field(default_factory=list[Citation])
     error_code: ErrorCode | None = None
 
@@ -94,7 +90,6 @@ class RagAnswerService:
             request_id=ctx.request_id,
             status=outcome.status,
             answer=outcome.answer,
-            reason=outcome.reason,
             citations=outcome.citations,
             error_code=outcome.error_code,
             meta=meta,
@@ -152,9 +147,7 @@ class RagAnswerService:
             retrieval_result.chunks
         )
         if not assembled_context.items:
-            return build_abstained_outcome(
-                has_retrieved_chunks=bool(retrieval_result.chunks)
-            )
+            return build_abstained_outcome()
         run.final_context = list(assembled_context.items)
         return await self._generate_outcome(
             request.question, assembled_context.items, ctx, run
@@ -185,7 +178,6 @@ class RagAnswerService:
         return AnswerOutcome(
             status=validated_answer.status,
             answer=validated_answer.answer,
-            reason=validated_answer.reason,
             citations=citations,
         )
 
@@ -196,7 +188,6 @@ class RagAnswerService:
         return AnswerOutcome(
             status=AnswerStatus.ERROR,
             answer=find_error_answer(error_code),
-            reason=find_error_reason(error_code),
             error_code=error_code,
         )
 
@@ -222,11 +213,5 @@ class RagAnswerService:
         )
 
 
-def build_abstained_outcome(*, has_retrieved_chunks: bool) -> AnswerOutcome:
-    return AnswerOutcome(
-        status=AnswerStatus.ABSTAINED,
-        answer=NO_EVIDENCE_ANSWER,
-        reason=(
-            NO_BUDGET_FIT_REASON if has_retrieved_chunks else NO_RETRIEVAL_RESULT_REASON
-        ),
-    )
+def build_abstained_outcome() -> AnswerOutcome:
+    return AnswerOutcome(status=AnswerStatus.ABSTAINED, answer=NO_EVIDENCE_ANSWER)

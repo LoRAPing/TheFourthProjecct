@@ -19,7 +19,7 @@ function makeStorage(initial: Record<string, string>): KeyValueStorage {
   };
 }
 
-function makeStoredHistory(page: number | null): string {
+function makeStoredHistory(page: number | null, extraAnswerFields: object = {}): string {
   const citation = {
     sourceId: "S1",
     bookId: "가나전자_주식소각결정",
@@ -40,7 +40,12 @@ function makeStoredHistory(page: number | null): string {
             role: "assistant",
             question: "질문",
             state: "done",
-            answer: { status: "answered", answer: "답", reason: null, citations: [citation] },
+            answer: {
+              status: "answered",
+              answer: "답",
+              citations: [citation],
+              ...extraAnswerFields,
+            },
           },
         ],
       },
@@ -63,6 +68,10 @@ describe("loadHistory", () => {
 
   it("쪽수가 숫자인 옛 형식 저장본도 읽는다", () => {
     expect(loadFirstCitationPage(makeStoredHistory(9))).toBe(9);
+  });
+
+  it("reason 이 남은 옛 저장본도 읽는다", () => {
+    expect(loadFirstCitationPage(makeStoredHistory(2, { reason: "옛 근거" }))).toBe(2);
   });
 
   it("저장 키는 kant4 접두사를 쓴다", () => {

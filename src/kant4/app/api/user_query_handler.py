@@ -2,7 +2,7 @@ import logging
 
 from kant4.app.api.readiness import ServiceReadiness
 from kant4.app.request_context import RequestContextFactory, generate_request_id
-from kant4.rag.answering.messages import find_error_answer, find_error_reason
+from kant4.rag.answering.messages import find_error_answer
 from kant4.shared_model.types import (
     AnswerStatus,
     ErrorCode,
@@ -21,7 +21,6 @@ def build_index_not_ready_response(
         request_id=generate_request_id(),
         status=AnswerStatus.ERROR,
         answer=find_error_answer(ErrorCode.INDEX_NOT_READY),
-        reason=find_error_reason(ErrorCode.INDEX_NOT_READY),
         error_code=ErrorCode.INDEX_NOT_READY,
         meta=QueryMeta(
             retrieval_mode=request.retrieval_mode or readiness.default_retrieval_mode

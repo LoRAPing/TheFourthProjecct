@@ -43,7 +43,7 @@ TheFourthProjecct/
 │       ├── model_client/   모델 서버 호출
 │       │   ├── embedding/  rerank/  generation/  judge/    역할별 클라이언트
 │       │   ├── token_counting/  모델 토크나이저로 토큰 세기(tokenizers)
-│       │   └── transports/ 전달 방식(http · local · fake)
+│       │   └── transports/ 전달 방식(http · local · fake, httpx)
 │       ├── observability/  Langfuse 연결 · trace 기록
 │       ├── shared_model/   폴더끼리 주고받는 공용 타입 · Protocol · 예외
 │       │   ├── types/      base · index · retrieval · model · query · session · context
@@ -99,4 +99,4 @@ finetune  →  rag · model_client · observability
 
 - `src/<pkg>/` 아래 모든 `.py` 의 import 대상을 모아 3장의 허용 방향과 비교하고, 어긴 곳을 `파일:줄  출발 → 대상` 으로 모두 보여 준 뒤 실패한다.
 - `rag` 안쪽 칸 사이 방향(2장)도 같은 방식으로 검사한다.
-- 외부 패키지: `langfuse` 는 `observability` 에서만, `fastapi` 는 `app/api` 에서만, `qdrant_client` 는 `rag/indexing` 에서만, `psycopg` · `psycopg_pool` 은 `rag/session` 에서만, `redis` 는 `rag/session` · `rag/cache` 에서만, `tokenizers` 는 `model_client/token_counting` 에서만 import 한다.
+- 외부 패키지: `langfuse` 는 `observability` 에서만, `fastapi` 는 `app/api` 에서만, `qdrant_client` 는 `rag/indexing` 에서만, `psycopg` · `psycopg_pool` 은 `rag/session` 에서만, `redis` 는 `rag/session` · `rag/cache` 에서만, `tokenizers` 는 `model_client/token_counting` 에서만, `httpx` 는 `model_client/transports` 에서만 import 한다.

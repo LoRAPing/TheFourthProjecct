@@ -24,7 +24,7 @@ JUDGMENT_INSTRUCTION = "\n".join(
         "   - abstained: 검색 자료에 근거가 없거나, 자료끼리 충돌하는데 풀 수 "
         "없다. 확인하지 못한 이유를 설명하고, 충돌이면 양쪽 내용과 차이를 함께 "
         "적는다. 자료에 없다고 해서 세상에 없다고 단정하지 마세요.",
-        "5. answer, 짧은 reason, 실제로 사용한 source_ids 만 씁니다.",
+        "5. answer, 실제로 사용한 source_ids 만 씁니다.",
     ]
 )
 
@@ -42,14 +42,12 @@ DATA_RULE_INSTRUCTION = "\n".join(
 
 OUTPUT_FORMAT_INSTRUCTION = "\n".join(
     [
-        "출력 형식입니다. 아래 네 키를 가진 JSON 객체 하나만 출력하고, 그 밖의 "
+        "출력 형식입니다. 아래 세 키를 가진 JSON 객체 하나만 출력하고, 그 밖의 "
         "글자는 쓰지 마세요.",
-        '{"status": "answered", "answer": "...", "reason": "...", '
-        '"source_ids": ["S1"]}',
+        '{"status": "answered", "answer": "...", "source_ids": ["S1"]}',
         "- status: answered, needs_clarification, abstained 중 하나입니다.",
         "- answer: 사용자에게 보여 줄 답변입니다. needs_clarification 이면 되묻는 "
         "질문을, abstained 이면 확인하지 못한 이유를 씁니다.",
-        "- reason: 그 상태를 고른 이유를 짧게 씁니다.",
         "- source_ids: answer 의 근거로 실제 사용한 자료 번호(S1, S2 등)만 중복 "
         "없이 씁니다. answered 이면 1개 이상이어야 하고, 근거가 없는 상태에서는 "
         "빈 목록으로 둡니다.",

@@ -10,7 +10,7 @@ from kant4.rag.prompting.instructions import (
 )
 from kant4.shared_model.types import ChatMessage, ContextItem, ModelInput
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"
 
 SECTION_TAG_PATTERN = re.compile(rf"\[/?\s*(?:{QUESTION_TAG}|{CONTEXT_TAG})\s*\]")
 CONTEXT_SECTION_PATTERN = re.compile(

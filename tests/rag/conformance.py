@@ -168,7 +168,6 @@ def assert_qa_result_follows_contract(result: QAResult, ctx: RequestContext) -> 
     assert response.request_id == ctx.request_id
     assert (response.status is AnswerStatus.ERROR) == (response.error_code is not None)
     assert response.answer
-    assert response.reason
     assert response.meta.trace_id == ctx.trace_id
     assert response.meta.cache_hit is False
     assert response.meta.latency_ms is not None
