@@ -45,6 +45,10 @@ def read_index_file_bytes(index_path: Path) -> bytes:
         ) from error
 
 
+def read_index_file_sha256(path: str | Path) -> str:
+    return hashlib.sha256(read_index_file_bytes(Path(path))).hexdigest()
+
+
 def parse_stored_index_chunks(index_bytes: bytes, index_path: Path) -> list[Chunk]:
     try:
         stored_index = StoredIndex.model_validate_json(index_bytes)

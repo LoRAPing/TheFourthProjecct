@@ -27,7 +27,12 @@ from .chat_tokenization import (
 )
 from .context_headers import count_context_header_origins
 from .conversation_turns import count_conversation_turns
-from .index_chunks import IndexChunkCatalog, load_index_chunk_catalog
+from .index_chunks import (
+    IndexChunkCatalog,
+    IndexChunksReadError,
+    load_index_chunk_catalog,
+    read_index_file_sha256,
+)
 from .jsonl_source import (
     JsonObject,
     JsonValue,
@@ -109,6 +114,7 @@ from .source_checks import (
     check_record_source,
     count_source_statuses,
     find_stage_source_exclusion,
+    keep_index_header_chunk_only_in_final,
 )
 from .source_statuses import SourceCheck, SourceStatusRow
 from .training_log import TRAINER_END_LOG_FILENAME, TrainerEndLogCallback
@@ -137,6 +143,11 @@ OOM_SETTINGS_GUIDANCE = (
     "max_total_tokens 를 넘는 행을 제외한 뒤 1~8번 셀을 다시 실행해 새 실행을 시작한다."
 )
 RESTART_GUIDANCE = "런타임을 다시 시작한 뒤 1~8번 셀을 실행한다."
+PREPARE_DATA_AGAIN_GUIDANCE = "7번 데이터 준비 셀을 다시 실행한 뒤 이 셀을 실행한다."
+
+
+class PreparedDataMismatchError(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -268,7 +279,12 @@ def _classify_qa_record(
     source_check = check_record_source(qa_record, index_catalog)
     if isinstance(source_check, ExcludedReason):
         return _build_excluded_row(row_number, qa_record, source_check, None)
-    checked_record = dataclasses.replace(qa_record, source_check=source_check)
+    checked_record = dataclasses.replace(
+        qa_record,
+        source_check=keep_index_header_chunk_only_in_final(
+            source_check, settings.training_stage
+        ),
+    )
     stage_exclusion = find_stage_source_exclusion(source_check, settings.training_stage)
     example = (
         stage_exclusion
@@ -435,7 +451,8 @@ def _require_prepared_rows(
         f"{_count_excluded_reasons(excluded_rows)}. 정답(answer 평문 또는 "
         "reference_answer 세 키 RAG JSON), doc_id, source 또는 company·doc_type, "
         "clarification 형식을 확인한다. training_stage='final' 이면 "
-        "index_chunks_path 색인의 chunk_id·source 와 맞는 행이 있는지도 확인한다."
+        "index_chunks_path 색인에 지문과 본문이 같은 청크가 있는 행이 있는지도 "
+        "확인한다."
     )
 
 
@@ -487,6 +504,52 @@ def prepare_training_data(
         longest_example_length=longest_example_length,
         training_max_length=max(settings.max_total_tokens, longest_example_length),
     )
+
+
+def describe_index_change_since_preparation(
+    settings: SftRunSettings, prepared_index_sha256: str | None
+) -> str | None:
+    current_index_sha256: str | None = None
+    if settings.index_chunks_path:
+        try:
+            current_index_sha256 = read_index_file_sha256(settings.index_chunks_path)
+        except IndexChunksReadError as error:
+            return f"index_chunks_path 색인 파일을 읽지 못했다({error})"
+    if current_index_sha256 == prepared_index_sha256:
+        return None
+    return (
+        f"index_chunks_sha256: 준비 {prepared_index_sha256!r} / "
+        f"현재 {current_index_sha256!r}"
+    )
+
+
+def list_prepared_data_changes(
+    settings: SftRunSettings, dataset_manifest: DatasetManifest
+) -> list[str]:
+    prepared_stage = dataset_manifest.get("training_stage")
+    changes: list[str] = []
+    if prepared_stage != settings.training_stage:
+        changes.append(
+            f"training_stage: 준비 {prepared_stage!r} / "
+            f"현재 {settings.training_stage!r}"
+        )
+    index_change = describe_index_change_since_preparation(
+        settings, dataset_manifest.get("index_chunks_sha256")
+    )
+    if index_change is not None:
+        changes.append(index_change)
+    return changes
+
+
+def ensure_prepared_data_matches_settings(
+    settings: SftRunSettings, prepared: PreparedData
+) -> None:
+    changes = list_prepared_data_changes(settings, prepared.dataset_manifest)
+    if changes:
+        raise PreparedDataMismatchError(
+            "준비한 학습 데이터가 지금 설정과 다르다. "
+            f"{'; '.join(changes)}. {PREPARE_DATA_AGAIN_GUIDANCE}"
+        )
 
 
 def build_data_checks(
@@ -935,6 +998,7 @@ def run_profile_attempt(
     prepared: PreparedData,
     environment: SessionReport,
 ) -> ProfileAttemptResult:
+    ensure_prepared_data_matches_settings(settings, prepared)
     profile = build_train_profile(settings)
     run_paths = start_run(settings, prepared, profile, environment)
     try:
@@ -1112,6 +1176,7 @@ def resume_run(
     environment: SessionReport,
     attempt_result: ProfileAttemptResult | None,
 ) -> ResumeResult:
+    ensure_prepared_data_matches_settings(settings, prepared)
     run_paths, session = _resolve_resume_target(settings, attempt_result)
     checkpoint_path, skipped_checkpoints = _find_resumable_checkpoint(run_paths)
     recorded_manifest = read_run_manifest(run_paths.run_manifest_path)

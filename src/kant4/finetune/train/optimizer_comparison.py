@@ -71,6 +71,7 @@ from .smoke_pipeline import (
     RunPaths,
     build_profile_run_label,
     convert_passed_to_check_status,
+    ensure_prepared_data_matches_settings,
     load_attempt_session,
     rebuild_train_profile,
     record_loaded_model,
@@ -530,6 +531,7 @@ def run_optimizer_comparison(
     environment: SessionReport,
     attempt_result: ProfileAttemptResult | None,
 ) -> OptimizerComparison:
+    ensure_prepared_data_matches_settings(settings, prepared)
     profile = choose_comparison_profile(settings, attempt_result)
     _release_attempt_session(attempt_result)
     comparison_run_dir = build_run_dir(

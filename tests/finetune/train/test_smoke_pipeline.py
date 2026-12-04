@@ -32,6 +32,7 @@ from kant4.finetune.train.jsonl_source import (
     read_jsonl_rows,
 )
 from kant4.finetune.train.manifests import (
+    DATASET_MANIFEST_FILENAME,
     ResumeMismatchError,
     RunManifest,
     read_dataset_manifest,
@@ -64,7 +65,9 @@ from kant4.finetune.train.sft_training import (
     TrainingOutcome,
 )
 from kant4.finetune.train.smoke_pipeline import (
+    PREPARE_DATA_AGAIN_GUIDANCE,
     PreparedData,
+    PreparedDataMismatchError,
     ProfileAttemptResult,
     build_data_checks,
     build_initial_run_manifest,
@@ -73,7 +76,10 @@ from kant4.finetune.train.smoke_pipeline import (
     build_run_paths,
     compute_first_segment_target_step,
     convert_passed_to_check_status,
+    describe_index_change_since_preparation,
+    ensure_prepared_data_matches_settings,
     has_enough_free_vram,
+    list_prepared_data_changes,
     prepare_training_data,
     rebuild_train_profile,
     record_loaded_model,
@@ -170,21 +176,33 @@ SOURCE_POLICY_RECORDS: list[dict[str, JsonValue]] = [
         **build_plain_record("row-source", "사바물산", "사업보고서", SMOKE_SENTENCE),
         "source": "사바물산_감사보고서.md",
     },
+    {
+        **build_plain_record("cross-id", "다라해운", "사업보고서", BY_TEXT_CONTEXT),
+        "chunk_id": INDEX_BY_ID_CHUNK.chunk_id,
+    },
 ]
 SOURCE_POLICY_STATUSES = [
     (1, "가나전자_사업보고서.md", "index_chunk_id"),
-    (2, "다라해운_사업보고서.md", "index_source"),
-    (3, "다라해운_사업보고서.md", "index_source"),
+    (2, "다라해운_사업보고서.md", "index_chunk_text"),
+    (3, "다라해운_사업보고서.md", "index_file_name_only"),
     (4, "마바화학_사업보고서.md", "derived_unconfirmed"),
     (5, "마바화학_사업보고서.md", "derived_unconfirmed"),
     (6, "사바물산_감사보고서.md", "row_unconfirmed"),
+    (7, "가나전자_사업보고서.md", "index_chunk_conflict"),
 ]
 SOURCE_POLICY_STATUS_COUNTS = {
     "index_chunk_id": 1,
-    "index_source": 2,
+    "index_chunk_text": 1,
+    "index_file_name_only": 1,
+    "index_chunk_conflict": 1,
     "row_unconfirmed": 1,
     "derived_unconfirmed": 2,
 }
+CROSS_ID_CONFLICT_REASON = (
+    "evidence_conflict: 색인 근거 청크와 행 지문이 충돌한다: chunk_id "
+    f"{INDEX_BY_ID_CHUNK.chunk_id!r} 가 가리키는 색인 청크(가나전자_사업보고서.md) "
+    "본문이 행 지문과 다르다"
+)
 CHANGED_SYSTEM_INSTRUCTION = SYSTEM_INSTRUCTION[::-1]
 CHANGED_PROMPT_VERSION = "v-changed"
 
@@ -1908,7 +1926,9 @@ def test_prepare_training_data_records_rule_file_names_as_unconfirmed_by_default
     assert list_included_row_numbers(manifest) == valid_row_numbers
     assert manifest.get("source_status_counts") == {
         "index_chunk_id": 0,
-        "index_source": 0,
+        "index_chunk_text": 0,
+        "index_file_name_only": 0,
+        "index_chunk_conflict": 0,
         "row_unconfirmed": 0,
         "derived_unconfirmed": 10,
     }
@@ -1926,11 +1946,36 @@ def test_prepare_training_data_in_smoke_compares_index_and_keeps_unconfirmed_row
 
     manifest = smoke_prepared.dataset_manifest
     assert sorted(smoke_prepared.selected_row_numbers) == [1, 2, 3, 4, 5, 6]
-    assert manifest["excluded_rows"] == []
+    assert [
+        (excluded_row["row_number"], excluded_row["reason"])
+        for excluded_row in manifest["excluded_rows"]
+    ] == [(7, CROSS_ID_CONFLICT_REASON)]
     assert list_source_statuses(manifest) == SOURCE_POLICY_STATUSES
     assert list_included_row_numbers(manifest) == [1, 2, 3, 4, 5, 6]
     assert manifest.get("source_status_counts") == SOURCE_POLICY_STATUS_COUNTS
     assert describe_unconfirmed_source_rows(manifest) == "미확인 파일명 3행"
+
+
+def test_prepare_training_data_in_smoke_keeps_rule_header_when_index_is_given(
+    smoke_settings: SftRunSettings,
+    source_policy_paths: SourcePolicyPaths,
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
+    smoke_prepared = prepare_source_policy_data(
+        smoke_settings, source_policy_paths, fake_tokenizer, "smoke"
+    )
+
+    assert find_s1_header_line(
+        render_last_user_prompt(find_prepared_row(smoke_prepared, 1))
+    ) == ("[S1] 가나전자_정정사업보고서.md II. 사업의 내용")
+    assert find_s1_header_line(
+        render_last_user_prompt(find_prepared_row(smoke_prepared, 2))
+    ) == ("[S1] 다라해운_사업보고서.md")
+    header_origins = smoke_prepared.dataset_manifest.get("context_header_origins")
+    assert header_origins is not None
+    assert header_origins["source_from_index_chunk"] == 0
+    assert header_origins["title_from_index_chunk"] == 0
+    assert header_origins["pages_from_index_chunk"] == 0
 
 
 def test_prepare_training_data_in_final_renders_index_header_like_serving(
@@ -1951,12 +1996,14 @@ def test_prepare_training_data_in_final_renders_index_header_like_serving(
     assert find_s1_header_line(by_id_prompt) == (
         "[S1] 가나전자_사업보고서.md II. 사업의 내용 p.12-13"
     )
-    assert find_s1_header_line(
-        render_last_user_prompt(find_prepared_row(final_prepared, 2))
-    ) == ("[S1] 다라해운_사업보고서.md 1. 회사의 개요")
-    assert find_s1_header_line(
-        render_last_user_prompt(find_prepared_row(final_prepared, 3))
-    ) == ("[S1] 다라해운_사업보고서.md 2. 주요 제품")
+    by_text_row = find_prepared_row(final_prepared, 2)
+    by_text_prompt = render_last_user_prompt(by_text_row)
+    assert by_text_prompt == render_serving_user_prompt(
+        by_text_row.record.question, INDEX_BY_TEXT_CHUNK
+    )
+    assert find_s1_header_line(by_text_prompt) == (
+        "[S1] 다라해운_사업보고서.md 1. 회사의 개요"
+    )
     assert json.loads(
         fake_tokenizer.decode(
             by_id_row.example.labels[by_id_row.example.prompt_length :]
@@ -1968,15 +2015,15 @@ def test_prepare_training_data_in_final_renders_index_header_like_serving(
     }
     assert final_prepared.dataset_manifest.get("context_header_origins") == {
         "source_from_row": 0,
-        "source_from_company_doc_type": 1,
+        "source_from_company_doc_type": 0,
         "source_from_index_chunk": 2,
         "title_from_row": 0,
-        "title_from_heading": 1,
+        "title_from_heading": 0,
         "title_from_index_chunk": 2,
         "title_missing": 0,
         "pages_from_row": 0,
         "pages_from_index_chunk": 1,
-        "pages_missing": 2,
+        "pages_missing": 1,
     }
 
 
@@ -1993,23 +2040,26 @@ def test_prepare_training_data_in_final_excludes_unconfirmed_sources_with_reason
     excluded_reasons = [
         excluded_row["reason"] for excluded_row in manifest["excluded_rows"]
     ]
-    assert sorted(final_prepared.selected_row_numbers) == [1, 2, 3]
+    assert sorted(final_prepared.selected_row_numbers) == [1, 2]
     assert [
         excluded_row["row_number"] for excluded_row in manifest["excluded_rows"]
-    ] == [
-        4,
-        5,
-        6,
-    ]
+    ] == [3, 4, 5, 6, 7]
     assert all(
-        reason.startswith("unconfirmed_source: 최종 학습은 색인에서 확인한 출처만")
-        for reason in excluded_reasons
+        reason.startswith(
+            "unconfirmed_source: 최종 학습은 색인에서 근거 청크를 확인한 행만"
+        )
+        for reason in excluded_reasons[:4]
     )
-    assert "'마바화학_사업보고서.md' 가 색인 findart.json" in excluded_reasons[0]
-    assert "chunk_id '없는문서#0' 가 색인 findart.json 에 없고" in excluded_reasons[1]
-    assert "'사바물산_감사보고서.md'" in excluded_reasons[2]
+    assert excluded_reasons[0].endswith(
+        "'다라해운_사업보고서.md' 는 색인 findart.json 에 있지만 "
+        "행 지문과 같은 청크가 없다"
+    )
+    assert "'마바화학_사업보고서.md' 가 색인 findart.json" in excluded_reasons[1]
+    assert "chunk_id '없는문서#0' 가 색인 findart.json 에 없고" in excluded_reasons[2]
+    assert "'사바물산_감사보고서.md'" in excluded_reasons[3]
+    assert excluded_reasons[4] == CROSS_ID_CONFLICT_REASON
     assert list_source_statuses(manifest) == SOURCE_POLICY_STATUSES
-    assert list_included_row_numbers(manifest) == [1, 2, 3]
+    assert list_included_row_numbers(manifest) == [1, 2]
     assert manifest.get("source_status_counts") == SOURCE_POLICY_STATUS_COUNTS
     assert manifest.get("training_stage") == "final"
     assert manifest.get("index_chunks_path") == str(source_policy_paths.index_path)
@@ -2131,14 +2181,18 @@ def resume_with_changed_settings(
     return str(raised.value)
 
 
+SMOKE_INDEX_CHUNKS = [
+    build_index_chunk(SMOKE_SOURCE, position, SMOKE_SENTENCE * repeat)
+    for position, repeat in enumerate(SMOKE_CONTEXT_REPEATS)
+]
+
+
 @pytest.fixture
 def indexed_inputs(tmp_path: Path, search_inputs: SearchInputs) -> SearchInputs:
     return rebuild_search_inputs(
         search_inputs,
         build_indexed_smoke_settings(
-            search_inputs.settings,
-            tmp_path / "index_v1.json",
-            [build_index_chunk(SMOKE_SOURCE, 0, "### 다른 본문")],
+            search_inputs.settings, tmp_path / "index_v1.json", SMOKE_INDEX_CHUNKS
         ),
     )
 
@@ -2170,7 +2224,7 @@ def test_resume_run_blocks_when_index_file_changes(
         indexed_inputs.settings,
         changed_index_path,
         [
-            build_index_chunk(SMOKE_SOURCE, 0, "### 다른 본문"),
+            *SMOKE_INDEX_CHUNKS,
             build_index_chunk("다라해운_사업보고서.md", 0, "### 새 문서"),
         ],
     )
@@ -2187,3 +2241,157 @@ def test_resume_run_blocks_when_index_file_changes(
         in message
     )
     assert "training_stage" not in message
+
+
+def build_stale_final_settings(
+    tmp_path: Path, settings: SftRunSettings
+) -> SftRunSettings:
+    return dataclasses.replace(
+        settings,
+        training_stage="final",
+        index_chunks_path=str(tmp_path / "없는색인.json"),
+    )
+
+
+def count_dataset_manifests(output_root: str) -> int:
+    return len(list(Path(output_root).rglob(DATASET_MANIFEST_FILENAME)))
+
+
+def test_run_profile_attempt_rejects_smoke_data_after_switching_to_final(
+    tmp_path: Path, fake_training: FakeTrainingCalls, search_inputs: SearchInputs
+) -> None:
+    final_settings = build_stale_final_settings(tmp_path, search_inputs.settings)
+
+    with pytest.raises(PreparedDataMismatchError) as raised:
+        run_attempt(search_inputs, final_settings)
+
+    message = str(raised.value)
+    assert message.startswith("준비한 학습 데이터가 지금 설정과 다르다.")
+    assert "training_stage: 준비 'smoke' / 현재 'final'" in message
+    assert "index_chunks_path 색인 파일을 읽지 못했다" in message
+    assert "없는색인.json" in message
+    assert message.endswith(PREPARE_DATA_AGAIN_GUIDANCE)
+    assert fake_training.loads == []
+    assert count_dataset_manifests(search_inputs.settings.output_root) == 0
+
+
+def test_resume_run_rejects_smoke_data_after_switching_to_final_before_model_load(
+    tmp_path: Path, fake_training: FakeTrainingCalls, search_inputs: SearchInputs
+) -> None:
+    run_paths = run_passed_attempt_with_checkpoint(fake_training, search_inputs)
+    manifest_bytes_before = read_manifest_bytes(run_paths)
+    final_settings = dataclasses.replace(
+        build_stale_final_settings(tmp_path, search_inputs.settings),
+        resume_run_dir=str(run_paths.run_dir),
+    )
+
+    with pytest.raises(PreparedDataMismatchError, match="training_stage"):
+        resume_run(
+            final_settings,
+            search_inputs.tokenizer,
+            search_inputs.prepared,
+            search_inputs.environment,
+            None,
+        )
+
+    assert len(fake_training.loads) == 1
+    assert fake_training.resume_checkpoints == [None]
+    assert read_manifest_bytes(run_paths) == manifest_bytes_before
+
+
+def test_training_entries_reject_index_rewritten_at_same_path(
+    fake_training: FakeTrainingCalls, indexed_inputs: SearchInputs
+) -> None:
+    run_paths = run_passed_attempt_with_checkpoint(fake_training, indexed_inputs)
+    manifest_bytes_before = read_manifest_bytes(run_paths)
+    index_path = Path(str(indexed_inputs.settings.index_chunks_path))
+    prepared_sha256 = indexed_inputs.prepared.dataset_manifest.get(
+        "index_chunks_sha256"
+    )
+    write_index_chunks_file(
+        index_path,
+        [
+            *SMOKE_INDEX_CHUNKS,
+            build_index_chunk("다라해운_사업보고서.md", 0, "### 새 문서"),
+        ],
+    )
+    expected_change = (
+        f"index_chunks_sha256: 준비 {prepared_sha256!r} / "
+        f"현재 {compute_file_sha256(index_path)!r}"
+    )
+
+    with pytest.raises(PreparedDataMismatchError) as new_run_raised:
+        run_attempt(indexed_inputs)
+    with pytest.raises(PreparedDataMismatchError) as resume_raised:
+        resume_from_run_dir(indexed_inputs, run_paths)
+
+    for raised_message in (str(new_run_raised.value), str(resume_raised.value)):
+        assert expected_change in raised_message
+        assert "training_stage" not in raised_message
+    assert len(fake_training.loads) == 1
+    assert fake_training.resume_checkpoints == [None]
+    assert count_dataset_manifests(indexed_inputs.settings.output_root) == 1
+    assert read_manifest_bytes(run_paths) == manifest_bytes_before
+
+
+def test_list_prepared_data_changes_reports_dropped_index_and_accepts_same_inputs(
+    indexed_inputs: SearchInputs,
+) -> None:
+    prepared_manifest = indexed_inputs.prepared.dataset_manifest
+    without_index_settings = dataclasses.replace(
+        indexed_inputs.settings, index_chunks_path=None
+    )
+
+    assert list_prepared_data_changes(indexed_inputs.settings, prepared_manifest) == []
+    assert list_prepared_data_changes(without_index_settings, prepared_manifest) == [
+        "index_chunks_sha256: 준비 "
+        f"{prepared_manifest.get('index_chunks_sha256')!r} / 현재 None"
+    ]
+
+
+def test_describe_index_change_since_preparation_compares_current_index_bytes(
+    tmp_path: Path, smoke_settings: SftRunSettings
+) -> None:
+    index_path = write_index_chunks_file(tmp_path / "index.json", SMOKE_INDEX_CHUNKS)
+    indexed_settings = dataclasses.replace(
+        smoke_settings, index_chunks_path=str(index_path)
+    )
+    missing_index_settings = dataclasses.replace(
+        smoke_settings, index_chunks_path=str(tmp_path / "없는색인.json")
+    )
+    current_sha256 = compute_file_sha256(index_path)
+
+    assert describe_index_change_since_preparation(smoke_settings, None) is None
+    assert (
+        describe_index_change_since_preparation(indexed_settings, current_sha256)
+        is None
+    )
+    assert describe_index_change_since_preparation(indexed_settings, None) == (
+        f"index_chunks_sha256: 준비 None / 현재 {current_sha256!r}"
+    )
+    missing_message = describe_index_change_since_preparation(
+        missing_index_settings, current_sha256
+    )
+    assert missing_message is not None
+    assert missing_message.startswith("index_chunks_path 색인 파일을 읽지 못했다(")
+    assert "없는색인.json" in missing_message
+
+
+def test_ensure_prepared_data_matches_settings_rejects_only_changed_stage(
+    indexed_inputs: SearchInputs,
+) -> None:
+    final_settings = dataclasses.replace(
+        indexed_inputs.settings, training_stage="final"
+    )
+
+    ensure_prepared_data_matches_settings(
+        indexed_inputs.settings, indexed_inputs.prepared
+    )
+    with pytest.raises(PreparedDataMismatchError) as raised:
+        ensure_prepared_data_matches_settings(final_settings, indexed_inputs.prepared)
+
+    assert str(raised.value) == (
+        "준비한 학습 데이터가 지금 설정과 다르다. "
+        "training_stage: 준비 'smoke' / 현재 'final'. "
+        f"{PREPARE_DATA_AGAIN_GUIDANCE}"
+    )

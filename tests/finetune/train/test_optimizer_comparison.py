@@ -44,6 +44,7 @@ from kant4.finetune.train.sft_training import (
 )
 from kant4.finetune.train.smoke_pipeline import (
     PreparedData,
+    PreparedDataMismatchError,
     ProfileAttemptResult,
     build_run_paths,
     prepare_training_data,
@@ -784,3 +785,34 @@ def test_run_optimizer_comparison_trains_without_wandb_when_key_is_missing(
     assert (result["outcome"], result["wandb"]["status"]) == ("passed", "not_run")
     assert fake_comparison.trainers[0].trainer_options.report_to == "none"
     assert "action=wandb_api_key_read error=WandbApiKeyReadError" in caplog.text
+
+
+def test_run_optimizer_comparison_rejects_smoke_data_after_switching_to_final(
+    tmp_path: Path,
+    fake_comparison: FakeComparisonCalls,
+    comparison_inputs: ComparisonInputs,
+    tiny_lora_model_factory: Callable[[], PeftModel],
+) -> None:
+    attempt_session = build_stub_session(tiny_lora_model_factory())
+    attempt_result = ProfileAttemptResult(
+        "passed",
+        build_run_paths(
+            Path(comparison_inputs.settings.output_root) / "passed-run",
+            comparison_inputs.settings.output_root,
+        ),
+        attempt_session,
+        "passed",
+        build_train_profile(comparison_inputs.settings),
+    )
+    final_settings = dataclasses.replace(
+        comparison_inputs.settings,
+        training_stage="final",
+        index_chunks_path=str(tmp_path / "없는색인.json"),
+    )
+
+    with pytest.raises(PreparedDataMismatchError, match="training_stage"):
+        run_comparison(comparison_inputs, final_settings, attempt_result)
+
+    assert fake_comparison.loads == []
+    assert attempt_session.model is not None
+    assert not Path(comparison_inputs.settings.output_root).exists()

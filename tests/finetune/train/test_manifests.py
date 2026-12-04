@@ -67,7 +67,7 @@ SOURCE_STATUS_ROWS = [
     SourceStatusRow(
         row_number=2,
         source="가나전자_사업보고서.md",
-        status="index_source",
+        status="index_chunk_text",
         included=True,
     ),
     SourceStatusRow(
@@ -78,7 +78,12 @@ SOURCE_STATUS_ROWS = [
     ),
 ]
 SOURCE_STATUS_COUNTS = SourceStatusCounts(
-    index_chunk_id=0, index_source=1, row_unconfirmed=0, derived_unconfirmed=1
+    index_chunk_id=0,
+    index_chunk_text=1,
+    index_file_name_only=0,
+    index_chunk_conflict=0,
+    row_unconfirmed=0,
+    derived_unconfirmed=1,
 )
 DIGESTS = DatasetDigests(
     file_sha256=FILE_SHA256,
