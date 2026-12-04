@@ -67,7 +67,6 @@ DEFAULT_TEST_RETRIEVAL_COUNT = 3
 DEFAULT_TEST_MODE = RetrievalMode.HYBRID
 DEFAULT_CONTEXT_TOKEN_LIMIT = 1000
 GEN_MAX_NEW_TOKENS = 100
-FAKE_REPLY_REASON = "첫 번째 자료에 적혀 있다"
 SAMPLE_QUESTION = "가나전자 주식 소각 예정일은 언제인가요?"
 MANIFEST_CREATED_AT = datetime(2026, 12, 1, tzinfo=UTC)
 STORE_VECTORS = [[1.0, 0.0], [0.0, 1.0]]
@@ -306,7 +305,6 @@ def build_json_reply(
         {
             "status": status,
             "answer": answer,
-            "reason": FAKE_REPLY_REASON,
             "source_ids": list(source_ids),
         },
         ensure_ascii=False,

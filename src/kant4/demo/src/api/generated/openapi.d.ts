@@ -155,8 +155,6 @@ export interface components {
             citations?: components["schemas"]["Citation"][];
             error_code?: components["schemas"]["ErrorCode"] | null;
             meta: components["schemas"]["QueryMeta"];
-            /** Reason */
-            reason: string;
             /** Request Id */
             request_id: string;
             status: components["schemas"]["AnswerStatus"];

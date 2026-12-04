@@ -38,7 +38,6 @@ export interface LoadedHistory {
 const answerSchema = z.object({
   status: z.enum(ANSWER_STATUSES),
   answer: z.string(),
-  reason: z.string().nullable(),
   citations: z.array(
     z.object({
       sourceId: z.string(),

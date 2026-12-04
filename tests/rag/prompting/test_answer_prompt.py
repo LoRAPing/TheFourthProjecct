@@ -81,7 +81,6 @@ def test_system_message_describes_output_json_keys_and_statuses() -> None:
         "JSON",
         "status",
         "answer",
-        "reason",
         "source_ids",
         "answered",
         "needs_clarification",

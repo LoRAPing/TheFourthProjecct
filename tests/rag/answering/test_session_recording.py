@@ -66,8 +66,8 @@ def build_recording_service(
     )
 
 
-def read_response(result_response: QueryResponse) -> tuple[AnswerStatus, str, str]:
-    return result_response.status, result_response.answer, result_response.reason
+def read_response(result_response: QueryResponse) -> tuple[AnswerStatus, str]:
+    return result_response.status, result_response.answer
 
 
 async def test_session_recording_service_conforms_to_answer_service_contract() -> None:

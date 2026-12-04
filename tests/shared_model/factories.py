@@ -54,7 +54,6 @@ def build_query_response(status: AnswerStatus) -> QueryResponse:
         request_id="request-1",
         status=status,
         answer="답변",
-        reason="이유",
         citations=[build_citation()],
         meta=build_query_meta(),
     )

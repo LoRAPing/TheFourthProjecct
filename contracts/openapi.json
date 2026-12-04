@@ -331,10 +331,6 @@
           "meta": {
             "$ref": "#/components/schemas/QueryMeta"
           },
-          "reason": {
-            "title": "Reason",
-            "type": "string"
-          },
           "request_id": {
             "title": "Request Id",
             "type": "string"
@@ -347,7 +343,6 @@
           "request_id",
           "status",
           "answer",
-          "reason",
           "meta"
         ],
         "title": "QueryResponse",
@@ -502,7 +497,7 @@
   },
   "info": {
     "title": "KANT 4 RAG API",
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "openapi": "3.1.0",
   "paths": {
