@@ -10,7 +10,6 @@ from kant4.finetune.train.index_chunks import (
 from kant4.finetune.train.jsonl_source import QaRecord
 from kant4.finetune.train.manifests import DatasetManifest
 from kant4.finetune.train.row_exclusions import ExcludedReason
-from kant4.finetune.train.settings import TrainingStage
 from kant4.finetune.train.source_checks import (
     build_unconfirmed_source_check,
     check_chunk_id_evidence,
@@ -22,9 +21,7 @@ from kant4.finetune.train.source_checks import (
     describe_unmatched_source_reason,
     find_index_chunk_by_id,
     find_index_chunk_with_same_text,
-    find_stage_source_exclusion,
     is_same_chunk_text,
-    keep_index_header_chunk_only_in_final,
 )
 from kant4.finetune.train.source_statuses import (
     SourceCheck,
@@ -144,7 +141,7 @@ def test_check_chunk_id_evidence_confirms_same_text_and_flags_other_text() -> No
     other_text_check = check_chunk_id_evidence(record, OTHER_TEXT_CHUNK)
 
     assert same_text_check == SourceCheck(
-        status="index_chunk_id", source=INDEXED_SOURCE, index_chunk=TITLED_CHUNK
+        status="index_chunk_id", source=INDEXED_SOURCE
     )
     assert other_text_check == SourceCheck(
         status="index_chunk_conflict",
@@ -169,7 +166,7 @@ def test_check_source_text_evidence_needs_same_text_chunk_in_source(
     )
 
     assert same_text_check == SourceCheck(
-        status="index_chunk_text", source=INDEXED_SOURCE, index_chunk=TITLED_CHUNK
+        status="index_chunk_text", source=INDEXED_SOURCE
     )
     assert file_name_only_check == SourceCheck(
         status="index_file_name_only",
@@ -192,7 +189,6 @@ def test_check_record_source_records_rule_name_as_unconfirmed_without_index() ->
         "derived_unconfirmed",
         INDEXED_SOURCE,
     )
-    assert derived_check.index_chunk is None
     assert derived_check.unconfirmed_reason is not None
     assert "색인 미지정" in derived_check.unconfirmed_reason
     assert isinstance(row_check, SourceCheck)
@@ -209,9 +205,7 @@ def test_check_record_source_uses_index_chunk_found_by_chunk_id(
 
     source_check = check_record_source(record, index_catalog)
 
-    assert source_check == SourceCheck(
-        status="index_chunk_id", source=INDEXED_SOURCE, index_chunk=TITLED_CHUNK
-    )
+    assert source_check == SourceCheck(status="index_chunk_id", source=INDEXED_SOURCE)
 
 
 def test_check_record_source_confirms_source_and_reuses_chunk_with_same_text(
@@ -224,13 +218,10 @@ def test_check_record_source_confirms_source_and_reuses_chunk_with_same_text(
     )
 
     assert same_text_check == SourceCheck(
-        status="index_chunk_text", source=INDEXED_SOURCE, index_chunk=TITLED_CHUNK
+        status="index_chunk_text", source=INDEXED_SOURCE
     )
     assert isinstance(other_text_check, SourceCheck)
-    assert (other_text_check.status, other_text_check.index_chunk) == (
-        "index_file_name_only",
-        None,
-    )
+    assert other_text_check.status == "index_file_name_only"
     assert other_text_check.unconfirmed_reason == (
         f"source {INDEXED_SOURCE!r} 는 색인 findart.json 에 있지만 "
         "행 지문과 같은 청크가 없다"
@@ -260,10 +251,9 @@ def test_check_record_source_marks_chunk_id_with_other_text_as_conflict(
     source_check = check_record_source(record, index_catalog)
 
     assert isinstance(source_check, SourceCheck)
-    assert (source_check.status, source_check.source, source_check.index_chunk) == (
+    assert (source_check.status, source_check.source) == (
         "index_chunk_conflict",
         INDEXED_SOURCE,
-        None,
     )
     assert source_check.unconfirmed_reason == (
         "chunk_id '가나전자_주식소각결정#2' 가 가리키는 색인 청크"
@@ -301,7 +291,6 @@ def test_check_record_source_explains_names_missing_from_index(
 
     assert isinstance(source_check, SourceCheck)
     assert source_check.status == expected_status
-    assert source_check.index_chunk is None
     assert source_check.unconfirmed_reason is not None
     for expected_part in expected_reason_parts:
         assert expected_part in source_check.unconfirmed_reason
@@ -328,9 +317,7 @@ def test_check_record_source_confirms_matching_chunk_id_without_file_name_check(
 ) -> None:
     source_check = check_record_source(record, index_catalog)
 
-    assert source_check == SourceCheck(
-        status="index_chunk_id", source=INDEXED_SOURCE, index_chunk=TITLED_CHUNK
-    )
+    assert source_check == SourceCheck(status="index_chunk_id", source=INDEXED_SOURCE)
 
 
 @pytest.mark.parametrize(
@@ -384,59 +371,6 @@ def test_describe_unmatched_source_reason_and_unconfirmed_check_follow_row_sourc
     assert build_unconfirmed_source_check(
         dataclasses.replace(BASE_RECORD, source="a.md"), "a.md", index_catalog
     ).status == ("row_unconfirmed")
-
-
-@pytest.mark.parametrize(
-    ("status", "training_stage", "expected_code"),
-    [
-        ("derived_unconfirmed", "smoke", None),
-        ("row_unconfirmed", "smoke", None),
-        ("index_file_name_only", "smoke", None),
-        ("index_chunk_text", "smoke", None),
-        ("index_chunk_id", "smoke", None),
-        ("index_chunk_conflict", "smoke", "evidence_conflict"),
-        ("derived_unconfirmed", "final", "unconfirmed_source"),
-        ("row_unconfirmed", "final", "unconfirmed_source"),
-        ("index_file_name_only", "final", "unconfirmed_source"),
-        ("index_chunk_text", "final", None),
-        ("index_chunk_id", "final", None),
-        ("index_chunk_conflict", "final", "evidence_conflict"),
-    ],
-)
-def test_find_stage_source_exclusion_keeps_only_evidence_chunks_in_final(
-    status: SourceStatus, training_stage: TrainingStage, expected_code: str | None
-) -> None:
-    source_check = SourceCheck(
-        status=status,
-        source=INDEXED_SOURCE,
-        unconfirmed_reason="source 가 색인에 없다",
-    )
-
-    exclusion = find_stage_source_exclusion(source_check, training_stage)
-
-    if expected_code is None:
-        assert exclusion is None
-    else:
-        assert exclusion is not None
-        assert exclusion.code == expected_code
-        assert exclusion.detail.endswith("source 가 색인에 없다")
-
-
-@pytest.mark.parametrize(
-    ("training_stage", "expected_index_chunk"),
-    [("smoke", None), ("final", TITLED_CHUNK)],
-)
-def test_keep_index_header_chunk_only_in_final_drops_chunk_in_smoke(
-    training_stage: TrainingStage, expected_index_chunk: object
-) -> None:
-    source_check = SourceCheck(
-        status="index_chunk_id", source=INDEXED_SOURCE, index_chunk=TITLED_CHUNK
-    )
-
-    kept_check = keep_index_header_chunk_only_in_final(source_check, training_stage)
-
-    assert kept_check.index_chunk == expected_index_chunk
-    assert (kept_check.status, kept_check.source) == ("index_chunk_id", INDEXED_SOURCE)
 
 
 def test_count_source_statuses_and_included_unconfirmed_rows() -> None:

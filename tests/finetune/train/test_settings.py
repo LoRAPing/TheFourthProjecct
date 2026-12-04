@@ -147,28 +147,23 @@ def test_sft_run_settings_defaults_to_smoke_stage_without_index() -> None:
     assert (settings.training_stage, settings.index_chunks_path) == ("smoke", None)
 
 
-@pytest.mark.parametrize("index_chunks_path", [None, ""])
-def test_sft_run_settings_stops_final_stage_without_index_file(
+@pytest.mark.parametrize(
+    "index_chunks_path", [None, "", "/content/drive/MyDrive/index/findart.json"]
+)
+def test_sft_run_settings_accepts_final_stage_with_or_without_index_file(
     index_chunks_path: str | None,
 ) -> None:
-    with pytest.raises(ValueError, match="index_chunks_path"):
-        SftRunSettings(
-            dataset_path="x.jsonl",
-            dataset_type="curated",
-            training_stage="final",
-            index_chunks_path=index_chunks_path,
-        )
-
-
-def test_sft_run_settings_accepts_final_stage_with_index_file() -> None:
     settings = SftRunSettings(
         dataset_path="x.jsonl",
         dataset_type="curated",
         training_stage="final",
-        index_chunks_path="/content/drive/MyDrive/index/findart.json",
+        index_chunks_path=index_chunks_path,
     )
 
-    assert settings.training_stage == "final"
+    assert (settings.training_stage, settings.index_chunks_path) == (
+        "final",
+        index_chunks_path,
+    )
 
 
 def test_sft_run_settings_rejects_unknown_training_stage() -> None:

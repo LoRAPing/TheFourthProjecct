@@ -39,7 +39,6 @@ RESUME_DATASET_KEYS = (
     "system_instruction_sha256",
     "clarification_message_sha256",
     "training_stage",
-    "index_chunks_sha256",
 )
 REMOVED_ACTUAL_CONFIG_KEYS = frozenset(
     {"profile_index", "profile_label", "profile_choice_reason"}

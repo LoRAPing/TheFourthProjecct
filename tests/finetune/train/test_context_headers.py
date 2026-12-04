@@ -6,14 +6,11 @@ from kant4.finetune.train.chat_tokenization import build_chat_messages
 from kant4.finetune.train.context_headers import (
     ContextHeaderOrigin,
     build_context_items,
-    build_index_header_chunk,
     build_training_chunk,
     count_context_header_origins,
     derive_heading_title,
     describe_context_header_origin,
-    describe_index_header_origin,
     find_file_name_problem,
-    find_index_header_chunk,
     has_row_title,
     is_control_character,
     resolve_chunk_source,
@@ -25,7 +22,6 @@ from kant4.finetune.train.source_statuses import SourceCheck
 from kant4.rag.indexing import DocumentChunker, DocumentFileReader
 from kant4.rag.prompting import AnswerPromptTemplate, extract_source_ids
 from kant4.shared_model.types import Chunk, ContextItem
-from tests.finetune.train.conftest import build_index_chunk
 from tests.rag.builders import FIXTURE_DOCUMENTS_DIR
 
 HEADING_CONTEXT = "### 1. 소각할 주식의 종류와 수\n- **보통주식 (주)**: 120,000"
@@ -41,15 +37,10 @@ BASE_RECORD = QaRecord(
     company="가나전자",
     doc_type="주식소각결정",
 )
-INDEX_HEADER_CHUNK = build_index_chunk(
-    "가나전자_주식소각결정(정정).md", 7, "색인 본문", "가. 소각 개요", (8, 9)
-)
 INDEX_CHECKED_RECORD = dataclasses.replace(
     BASE_RECORD,
     source_check=SourceCheck(
-        status="index_chunk_id",
-        source=INDEX_HEADER_CHUNK.source,
-        index_chunk=INDEX_HEADER_CHUNK,
+        status="index_chunk_id", source="가나전자_주식소각결정(정정).md"
     ),
 )
 
@@ -299,50 +290,29 @@ def test_training_and_serving_render_same_s1_header_for_each_file_name_rule(
     assert extract_source_ids(training_prompt) == extract_source_ids(serving_prompt)
 
 
-def test_build_training_chunk_takes_header_and_ids_from_index_chunk() -> None:
-    training_chunk = require_training_chunk(INDEX_CHECKED_RECORD)
-
-    assert find_index_header_chunk(BASE_RECORD) is None
-    assert find_index_header_chunk(INDEX_CHECKED_RECORD) == INDEX_HEADER_CHUNK
-    assert training_chunk == build_index_header_chunk(
-        INDEX_CHECKED_RECORD, INDEX_HEADER_CHUNK
-    )
-    assert (training_chunk.chunk_id, training_chunk.doc_id) == (
-        "가나전자_주식소각결정(정정)#7",
-        "가나전자_주식소각결정(정정)",
-    )
-    assert (training_chunk.source, training_chunk.title, training_chunk.pages) == (
-        "가나전자_주식소각결정(정정).md",
-        "가. 소각 개요",
-        (8, 9),
-    )
-    assert training_chunk.text == HEADING_CONTEXT
-    assert find_s1_header_line(render_training_user_prompt(INDEX_CHECKED_RECORD)) == (
-        "[S1] 가나전자_주식소각결정(정정).md 가. 소각 개요 p.8-9"
-    )
-
-
-def test_build_training_chunk_keeps_row_rules_without_matched_index_chunk() -> None:
-    unconfirmed_record = dataclasses.replace(
-        BASE_RECORD,
-        source_check=SourceCheck(
-            status="derived_unconfirmed", source="가나전자_주식소각결정.md"
+@pytest.mark.parametrize(
+    "source_check",
+    [
+        SourceCheck(status="derived_unconfirmed", source="가나전자_주식소각결정.md"),
+        SourceCheck(status="index_chunk_id", source="가나전자_주식소각결정(정정).md"),
+        SourceCheck(
+            status="index_chunk_conflict",
+            source="다라해운_사업보고서.md",
+            unconfirmed_reason="본문이 다르다",
         ),
-    )
+    ],
+)
+def test_build_training_chunk_keeps_row_rules_whatever_index_status(
+    source_check: SourceCheck,
+) -> None:
+    checked_record = dataclasses.replace(BASE_RECORD, source_check=source_check)
 
-    assert require_training_chunk(unconfirmed_record) == require_training_chunk(
-        BASE_RECORD
-    )
+    training_chunk = require_training_chunk(checked_record)
 
-
-def test_describe_index_header_origin_marks_missing_index_title_and_pages() -> None:
-    untitled_chunk = build_index_chunk("a.md", 0, "본문")
-
-    assert describe_index_header_origin(INDEX_HEADER_CHUNK) == ContextHeaderOrigin(
-        source="index_chunk", title="index_chunk", pages="index_chunk"
-    )
-    assert describe_index_header_origin(untitled_chunk) == ContextHeaderOrigin(
-        source="index_chunk", title="none", pages="none"
+    assert training_chunk == require_training_chunk(BASE_RECORD)
+    assert training_chunk.text == HEADING_CONTEXT
+    assert find_s1_header_line(render_training_user_prompt(checked_record)) == (
+        "[S1] 가나전자_주식소각결정.md 1. 소각할 주식의 종류와 수"
     )
 
 
@@ -356,9 +326,7 @@ def test_describe_context_header_origin_reports_where_each_part_came_from() -> N
         )
     ) == ContextHeaderOrigin(source="row", title="row", pages="row")
     assert describe_context_header_origin(INDEX_CHECKED_RECORD) == (
-        ContextHeaderOrigin(
-            source="index_chunk", title="index_chunk", pages="index_chunk"
-        )
+        ContextHeaderOrigin(source="company_doc_type", title="heading", pages="none")
     )
     with pytest.raises(ValueError, match="헤더를 만들 수 없는 행"):
         describe_context_header_origin(dataclasses.replace(BASE_RECORD, company=None))
@@ -374,13 +342,10 @@ def test_count_context_header_origins_counts_each_part() -> None:
 
     assert count_context_header_origins(records) == {
         "source_from_row": 1,
-        "source_from_company_doc_type": 2,
-        "source_from_index_chunk": 1,
+        "source_from_company_doc_type": 3,
         "title_from_row": 1,
-        "title_from_heading": 1,
-        "title_from_index_chunk": 1,
+        "title_from_heading": 2,
         "title_missing": 1,
         "pages_from_row": 1,
-        "pages_from_index_chunk": 1,
-        "pages_missing": 2,
+        "pages_missing": 3,
     }

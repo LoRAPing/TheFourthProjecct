@@ -1,4 +1,3 @@
-import dataclasses
 from collections.abc import Sequence
 
 from kant4.shared_model.types import Chunk
@@ -8,9 +7,7 @@ from .index_chunks import IndexChunkCatalog
 from .jsonl_source import QaRecord
 from .manifests import DatasetManifest
 from .row_exclusions import ExcludedReason
-from .settings import TrainingStage
 from .source_statuses import (
-    EVIDENCE_CONFIRMED_SOURCE_STATUSES,
     UNCONFIRMED_SOURCE_STATUSES,
     SourceCheck,
     SourceStatusCounts,
@@ -79,9 +76,7 @@ def build_unconfirmed_source_check(
 
 def check_chunk_id_evidence(record: QaRecord, index_chunk: Chunk) -> SourceCheck:
     if is_same_chunk_text(index_chunk, record.context):
-        return SourceCheck(
-            status="index_chunk_id", source=index_chunk.source, index_chunk=index_chunk
-        )
+        return SourceCheck(status="index_chunk_id", source=index_chunk.source)
     return SourceCheck(
         status="index_chunk_conflict",
         source=index_chunk.source,
@@ -95,13 +90,8 @@ def check_chunk_id_evidence(record: QaRecord, index_chunk: Chunk) -> SourceCheck
 def check_source_text_evidence(
     record: QaRecord, source: str, index_catalog: IndexChunkCatalog
 ) -> SourceCheck:
-    same_text_chunk = find_index_chunk_with_same_text(
-        source, record.context, index_catalog
-    )
-    if same_text_chunk is not None:
-        return SourceCheck(
-            status="index_chunk_text", source=source, index_chunk=same_text_chunk
-        )
+    if find_index_chunk_with_same_text(source, record.context, index_catalog):
+        return SourceCheck(status="index_chunk_text", source=source)
     return SourceCheck(
         status="index_file_name_only",
         source=source,
@@ -126,39 +116,6 @@ def check_record_source(
     if index_catalog is None or source not in index_catalog.chunks_by_source:
         return build_unconfirmed_source_check(record, source, index_catalog)
     return check_source_text_evidence(record, source, index_catalog)
-
-
-def find_stage_source_exclusion(
-    source_check: SourceCheck, training_stage: TrainingStage
-) -> ExcludedReason | None:
-    if source_check.status == "index_chunk_conflict":
-        return ExcludedReason(
-            code="evidence_conflict",
-            detail=(
-                "색인 근거 청크와 행 지문이 충돌한다: "
-                f"{source_check.unconfirmed_reason}"
-            ),
-        )
-    if (
-        training_stage != "final"
-        or source_check.status in EVIDENCE_CONFIRMED_SOURCE_STATUSES
-    ):
-        return None
-    return ExcludedReason(
-        code="unconfirmed_source",
-        detail=(
-            "최종 학습은 색인에서 근거 청크를 확인한 행만 쓴다: "
-            f"{source_check.unconfirmed_reason}"
-        ),
-    )
-
-
-def keep_index_header_chunk_only_in_final(
-    source_check: SourceCheck, training_stage: TrainingStage
-) -> SourceCheck:
-    if training_stage == "final":
-        return source_check
-    return dataclasses.replace(source_check, index_chunk=None)
 
 
 def count_source_statuses(

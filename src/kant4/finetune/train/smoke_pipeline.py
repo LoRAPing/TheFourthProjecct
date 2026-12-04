@@ -27,12 +27,7 @@ from .chat_tokenization import (
 )
 from .context_headers import count_context_header_origins
 from .conversation_turns import count_conversation_turns
-from .index_chunks import (
-    IndexChunkCatalog,
-    IndexChunksReadError,
-    load_index_chunk_catalog,
-    read_index_file_sha256,
-)
+from .index_chunks import IndexChunkCatalog, load_index_chunk_catalog
 from .jsonl_source import (
     JsonObject,
     JsonValue,
@@ -113,8 +108,6 @@ from .sft_training import (
 from .source_checks import (
     check_record_source,
     count_source_statuses,
-    find_stage_source_exclusion,
-    keep_index_header_chunk_only_in_final,
 )
 from .source_statuses import SourceCheck, SourceStatusRow
 from .training_log import TRAINER_END_LOG_FILENAME, TrainerEndLogCallback
@@ -279,18 +272,8 @@ def _classify_qa_record(
     source_check = check_record_source(qa_record, index_catalog)
     if isinstance(source_check, ExcludedReason):
         return _build_excluded_row(row_number, qa_record, source_check, None)
-    checked_record = dataclasses.replace(
-        qa_record,
-        source_check=keep_index_header_chunk_only_in_final(
-            source_check, settings.training_stage
-        ),
-    )
-    stage_exclusion = find_stage_source_exclusion(source_check, settings.training_stage)
-    example = (
-        stage_exclusion
-        if stage_exclusion is not None
-        else build_training_example(tokenizer, checked_record, settings)
-    )
+    checked_record = dataclasses.replace(qa_record, source_check=source_check)
+    example = build_training_example(tokenizer, checked_record, settings)
     if isinstance(example, ExcludedReason):
         return _build_excluded_row(row_number, checked_record, example, source_check)
     return PreparedRow(row_number=row_number, record=checked_record, example=example)
@@ -450,9 +433,7 @@ def _require_prepared_rows(
         f"{settings.dataset_path} 에 유효한 학습 행이 없다. 제외 사유별 행 수: "
         f"{_count_excluded_reasons(excluded_rows)}. 정답(answer 평문 또는 "
         "reference_answer 세 키 RAG JSON), doc_id, source 또는 company·doc_type, "
-        "clarification 형식을 확인한다. training_stage='final' 이면 "
-        "index_chunks_path 색인에 지문과 본문이 같은 청크가 있는 행이 있는지도 "
-        "확인한다."
+        "clarification 형식을 확인한다."
     )
 
 
@@ -506,50 +487,17 @@ def prepare_training_data(
     )
 
 
-def describe_index_change_since_preparation(
-    settings: SftRunSettings, prepared_index_sha256: str | None
-) -> str | None:
-    current_index_sha256: str | None = None
-    if settings.index_chunks_path:
-        try:
-            current_index_sha256 = read_index_file_sha256(settings.index_chunks_path)
-        except IndexChunksReadError as error:
-            return f"index_chunks_path 색인 파일을 읽지 못했다({error})"
-    if current_index_sha256 == prepared_index_sha256:
-        return None
-    return (
-        f"index_chunks_sha256: 준비 {prepared_index_sha256!r} / "
-        f"현재 {current_index_sha256!r}"
-    )
-
-
-def list_prepared_data_changes(
-    settings: SftRunSettings, dataset_manifest: DatasetManifest
-) -> list[str]:
-    prepared_stage = dataset_manifest.get("training_stage")
-    changes: list[str] = []
-    if prepared_stage != settings.training_stage:
-        changes.append(
-            f"training_stage: 준비 {prepared_stage!r} / "
-            f"현재 {settings.training_stage!r}"
-        )
-    index_change = describe_index_change_since_preparation(
-        settings, dataset_manifest.get("index_chunks_sha256")
-    )
-    if index_change is not None:
-        changes.append(index_change)
-    return changes
-
-
 def ensure_prepared_data_matches_settings(
     settings: SftRunSettings, prepared: PreparedData
 ) -> None:
-    changes = list_prepared_data_changes(settings, prepared.dataset_manifest)
-    if changes:
-        raise PreparedDataMismatchError(
-            "준비한 학습 데이터가 지금 설정과 다르다. "
-            f"{'; '.join(changes)}. {PREPARE_DATA_AGAIN_GUIDANCE}"
-        )
+    prepared_stage = prepared.dataset_manifest.get("training_stage")
+    if prepared_stage == settings.training_stage:
+        return
+    raise PreparedDataMismatchError(
+        "준비한 학습 데이터가 지금 설정과 다르다. "
+        f"training_stage: 준비 {prepared_stage!r} / 현재 {settings.training_stage!r}. "
+        f"{PREPARE_DATA_AGAIN_GUIDANCE}"
+    )
 
 
 def build_data_checks(

@@ -11,7 +11,6 @@ from kant4.finetune.train.index_chunks import (
     parse_stored_index_chunks,
     read_index_chunk_catalog,
     read_index_file_bytes,
-    read_index_file_sha256,
 )
 from kant4.finetune.train.settings import SftRunSettings
 from tests.finetune.train.conftest import build_index_chunk, write_index_chunks_file
@@ -99,16 +98,3 @@ def test_load_index_chunk_catalog_reads_only_the_configured_index(
     assert load_index_chunk_catalog(without_index) is None
     assert configured_catalog is not None
     assert configured_catalog.source_file.chunk_count == len(INDEX_CHUNKS)
-
-
-def test_read_index_file_sha256_hashes_current_bytes_and_names_missing_file(
-    tmp_path: Path,
-) -> None:
-    index_path = write_index_chunks_file(tmp_path / "findart.json", INDEX_CHUNKS)
-
-    assert (
-        read_index_file_sha256(index_path)
-        == hashlib.sha256(index_path.read_bytes()).hexdigest()
-    )
-    with pytest.raises(IndexChunksReadError, match="없는색인"):
-        read_index_file_sha256(tmp_path / "없는색인.json")

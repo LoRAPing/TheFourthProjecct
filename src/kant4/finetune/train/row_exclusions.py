@@ -7,7 +7,6 @@ ExclusionCode = Literal[
     "invalid_clarification",
     "missing_evidence",
     "unconfirmed_source",
-    "evidence_conflict",
 ]
 
 

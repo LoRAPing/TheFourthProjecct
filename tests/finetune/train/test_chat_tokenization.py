@@ -17,6 +17,7 @@ from kant4.finetune.train.chat_tokenization import (
     compute_system_instruction_sha256,
     compute_training_examples_sha256,
     convert_plain_answer_target,
+    is_json_container_text,
     is_json_like_answer,
     list_context_source_ids,
     order_training_rows,
@@ -53,6 +54,11 @@ VALID_CLARIFICATION: dict[str, JsonValue] = {
     "user_reply": CLARIFICATION_REPLY,
 }
 BROKEN_JSON_ANSWER = '{"status": "answered", "answer": "10억'
+BRACKET_PLAIN_ANSWERS = [
+    "[참고] 2024년 매출은 10억원입니다.",
+    "[S1] 기준 매출은 10억원입니다.",
+    "[1] 보통주 120,000주입니다.",
+]
 
 
 def build_rag_answer(**changed_fields: object) -> str:
@@ -189,15 +195,37 @@ def test_build_plain_answer_payload_marks_answered_with_one_source() -> None:
         (f"```json\n{build_rag_answer()}\n```", True),
         ('"status": "answered"', True),
         ('설명입니다. "reason" : "S1"', True),
+        ('{"foo": 1', True),
+        ('[{"foo": 1', True),
+        (BROKEN_JSON_ANSWER, True),
         (PLAIN_ANSWER, False),
         ('"보통주"는 120,000주입니다.', False),
         ("**거래 기간**: 2024년", False),
+        *[(bracket_answer, False) for bracket_answer in BRACKET_PLAIN_ANSWERS],
     ],
 )
 def test_is_json_like_answer_flags_json_objects_fences_and_answer_keys(
     answer_text: str, expected: bool
 ) -> None:
     assert is_json_like_answer(answer_text) is expected
+
+
+@pytest.mark.parametrize(
+    ("answer_text", "expected"),
+    [
+        (build_rag_answer(), True),
+        ("[1, 2]", True),
+        ("[]", True),
+        ('"10억원"', False),
+        ("12", False),
+        (BROKEN_JSON_ANSWER, False),
+        *[(bracket_answer, False) for bracket_answer in BRACKET_PLAIN_ANSWERS],
+    ],
+)
+def test_is_json_container_text_accepts_only_parsed_objects_and_arrays(
+    answer_text: str, expected: bool
+) -> None:
+    assert is_json_container_text(answer_text) is expected
 
 
 def test_validate_answer_target_rewrites_json_or_returns_invalid_answer() -> None:
@@ -242,6 +270,24 @@ def test_build_answer_target_converts_plain_answer_to_rendered_source(
     ).answer == (PLAIN_ANSWER)
 
 
+@pytest.mark.parametrize("bracket_answer", BRACKET_PLAIN_ANSWERS)
+def test_build_answer_target_converts_bracket_starting_plain_answer(
+    bracket_answer: str,
+) -> None:
+    answer_target = build_answer_target(build_record(answer=bracket_answer))
+
+    assert isinstance(answer_target, str)
+    assert json.loads(answer_target) == {
+        "status": "answered",
+        "answer": bracket_answer,
+        "source_ids": ["S1"],
+    }
+    assert (
+        AnswerValidator().validate_model_output(answer_target, ["S1"]).answer
+        == bracket_answer
+    )
+
+
 @pytest.mark.parametrize("doc_id", [None, "", "  "])
 def test_build_answer_target_excludes_plain_answer_without_document_id(
     doc_id: str | None,
@@ -270,6 +316,8 @@ def test_build_answer_target_excludes_plain_answer_with_unconfirmed_source() -> 
     ("reference_answer", "expected_detail"),
     [
         (BROKEN_JSON_ANSWER, "json_invalid"),
+        ('{"foo": 1', "json_invalid"),
+        ('[{"foo": 1', "json_invalid"),
         ("[1, 2]", "형식을 어겼다"),
         (build_rag_answer(source_ids=["S2"]), "S2"),
         (build_rag_answer(source_ids=[]), "형식을 어겼다"),

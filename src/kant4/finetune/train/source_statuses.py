@@ -1,8 +1,6 @@
 from dataclasses import dataclass
 from typing import Literal, TypedDict
 
-from kant4.shared_model.types import Chunk
-
 SourceStatus = Literal[
     "index_chunk_id",
     "index_chunk_text",
@@ -12,9 +10,6 @@ SourceStatus = Literal[
     "derived_unconfirmed",
 ]
 
-EVIDENCE_CONFIRMED_SOURCE_STATUSES: frozenset[SourceStatus] = frozenset(
-    {"index_chunk_id", "index_chunk_text"}
-)
 UNCONFIRMED_SOURCE_STATUSES: frozenset[SourceStatus] = frozenset(
     {"row_unconfirmed", "derived_unconfirmed"}
 )
@@ -24,7 +19,6 @@ UNCONFIRMED_SOURCE_STATUSES: frozenset[SourceStatus] = frozenset(
 class SourceCheck:
     status: SourceStatus
     source: str
-    index_chunk: Chunk | None = None
     unconfirmed_reason: str | None = None
 
 

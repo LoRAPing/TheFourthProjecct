@@ -122,14 +122,6 @@ class SftRunSettings:
                 f"training_stage 는 {TRAINING_STAGES} 중 하나여야 한다: "
                 f"{self.training_stage!r}"
             )
-        if self.training_stage == "final" and not self.index_chunks_path:
-            raise ValueError(
-                "training_stage='final' 은 학습 행의 출처 이름을 실제 색인과 대조한 뒤 "
-                "확인된 행만 쓰므로 index_chunks_path 에 색인 JSON 파일"
-                "(JsonFileIndexStore 가 쓰는 <index_name>.json) 경로를 적어야 한다. "
-                "출처 이름을 확인하지 않는 스모크 검증이면 "
-                "training_stage='smoke' 로 둔다."
-            )
 
 
 @dataclass(frozen=True)

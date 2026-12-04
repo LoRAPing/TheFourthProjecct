@@ -54,13 +54,10 @@ TURN_COUNTS = ConversationTurnCounts(three_turn_rows=5, five_turn_rows=3)
 HEADER_ORIGINS = ContextHeaderOriginCounts(
     source_from_row=1,
     source_from_company_doc_type=7,
-    source_from_index_chunk=0,
     title_from_row=0,
     title_from_heading=5,
-    title_from_index_chunk=0,
     title_missing=3,
     pages_from_row=0,
-    pages_from_index_chunk=0,
     pages_missing=8,
 )
 SOURCE_STATUS_ROWS = [
@@ -466,12 +463,6 @@ def test_validate_resume_inputs_accepts_identical_inputs(
             {},
             "training_stage: 기록 'smoke' / 현재 'final'",
         ),
-        (
-            {"index_chunks_sha256": "d" * 64},
-            SELECTED_ROW_NUMBERS,
-            {},
-            "index_chunks_sha256: 기록 None / 현재 'ddd",
-        ),
     ],
 )
 def test_validate_resume_inputs_blocks_mismatch_without_touching_manifests(
@@ -491,6 +482,22 @@ def test_validate_resume_inputs_blocks_mismatch_without_touching_manifests(
             selected_row_numbers,
             {**actual_config, **config_changes},
         )
+
+    assert read_manifest_bytes(run_dir) == manifest_bytes_before
+
+
+def test_validate_resume_inputs_ignores_diagnostic_index_change(
+    run_directory: tuple[Path, ActualConfig],
+) -> None:
+    run_dir, actual_config = run_directory
+    manifest_bytes_before = read_manifest_bytes(run_dir)
+
+    validate_resume_inputs(
+        run_dir,
+        {**read_recorded_dataset_manifest(run_dir), "index_chunks_sha256": "d" * 64},
+        SELECTED_ROW_NUMBERS,
+        actual_config,
+    )
 
     assert read_manifest_bytes(run_dir) == manifest_bytes_before
 

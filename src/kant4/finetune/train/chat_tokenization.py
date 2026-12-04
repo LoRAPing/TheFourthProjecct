@@ -20,8 +20,8 @@ from .settings import SftRunSettings
 
 IGNORE_LABEL_ID = -100
 ENABLE_THINKING_TEMPLATE_KEYWORD = "enable_thinking"
-JSON_ANSWER_PREFIXES = ("{", "[")
 CODE_FENCE_PREFIX = "```"
+JSON_OBJECT_KEY_START_PATTERN = re.compile(r'^(?:\[\s*)?\{\s*"')
 RAG_ANSWER_KEY_PATTERN = re.compile(r'"(?:status|answer|source_ids|reason)"\s*:')
 PLAIN_ANSWER_SOURCE_COUNT = 1
 
@@ -170,9 +170,19 @@ def convert_plain_answer_target(
     )
 
 
+def is_json_container_text(answer_text: str) -> bool:
+    try:
+        parsed_answer = json.loads(answer_text)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(parsed_answer, dict | list)
+
+
 def is_json_like_answer(answer_text: str) -> bool:
     return (
-        answer_text.startswith((*JSON_ANSWER_PREFIXES, CODE_FENCE_PREFIX))
+        answer_text.startswith(CODE_FENCE_PREFIX)
+        or is_json_container_text(answer_text)
+        or JSON_OBJECT_KEY_START_PATTERN.match(answer_text) is not None
         or RAG_ANSWER_KEY_PATTERN.search(answer_text) is not None
     )
 
