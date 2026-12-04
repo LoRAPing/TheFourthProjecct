@@ -28,7 +28,12 @@ from kant4.finetune.train.manifests import (
     read_run_manifest,
     validate_resume_inputs,
 )
-from kant4.finetune.train.model_setup import TrainingSession, WeightIdentity
+from kant4.finetune.train.model_setup import (
+    QuantizationReport,
+    TrainableParameterReport,
+    TrainingSession,
+    WeightIdentity,
+)
 from kant4.finetune.train.oom_search import AttemptOutcome
 from kant4.finetune.train.session_check import FreeVramReport, SessionReport
 from kant4.finetune.train.settings import (
@@ -55,6 +60,7 @@ from kant4.finetune.train.smoke_pipeline import (
     has_enough_free_vram,
     prepare_training_data,
     rebuild_train_profile,
+    record_loaded_model,
     record_pipeline_check,
     resume_run,
     run_profile_attempt,
@@ -77,6 +83,24 @@ OLD_LADDER_PROFILES = (
     TrainProfile(8, 2, 64, 64),
     TrainProfile(4, 4, 64, 64),
     TrainProfile(2, 8, 64, 64),
+)
+LOADED_8BIT_REPORT = QuantizationReport(
+    load_in_8bit=True,
+    load_in_4bit=False,
+    linear_8bit_module_count=280,
+    int8_weight_module_count=280,
+)
+LOADED_4BIT_REPORT = QuantizationReport(
+    load_in_8bit=False,
+    load_in_4bit=True,
+    linear_8bit_module_count=0,
+    int8_weight_module_count=0,
+)
+UNQUANTIZED_8BIT_LAYERS_REPORT = QuantizationReport(
+    load_in_8bit=True,
+    load_in_4bit=False,
+    linear_8bit_module_count=280,
+    int8_weight_module_count=0,
 )
 
 
@@ -607,6 +631,45 @@ def test_record_pipeline_check_adds_entry_without_dropping_others(
 
 
 @pytest.mark.parametrize(
+    ("quantization_report", "only_lora_trainable", "expected_status"),
+    [
+        (LOADED_8BIT_REPORT, True, "passed"),
+        (LOADED_4BIT_REPORT, True, "failed"),
+        (UNQUANTIZED_8BIT_LAYERS_REPORT, True, "failed"),
+        (LOADED_8BIT_REPORT, False, "failed"),
+    ],
+)
+def test_record_loaded_model_passes_only_int8_base_with_lora_only_training(
+    search_inputs: SearchInputs,
+    quantization_report: QuantizationReport,
+    only_lora_trainable: bool,
+    expected_status: str,
+) -> None:
+    run_paths = start_run(
+        search_inputs.settings,
+        search_inputs.prepared,
+        build_train_profile(search_inputs.settings),
+        search_inputs.environment,
+    )
+    loaded_session = TrainingSession(
+        model=None,
+        weight_identity=WeightIdentity("Qwen/Qwen3-14B", "a" * 40),
+        quantization_report=quantization_report,
+        trainable_report=TrainableParameterReport(
+            trainable_parameters=1,
+            total_parameters=2,
+            trainable_tensor_count=1,
+            only_lora_trainable=only_lora_trainable,
+        ),
+    )
+
+    record_loaded_model(run_paths, loaded_session)
+
+    pipeline_checks = read_run_manifest(run_paths.run_manifest_path)["pipeline_checks"]
+    assert pipeline_checks["base_weights_8bit_frozen"]["status"] == expected_status
+
+
+@pytest.mark.parametrize(
     ("free_vram", "expected"),
     [
         ({"free_vram_gib": 21.0, "total_vram_gib": 22.5}, True),
@@ -1085,6 +1148,38 @@ def test_resume_run_blocks_mismatched_base_weights_before_training(
     assert run_paths.run_manifest_path.read_text(encoding="utf-8") == (
         manifest_text_before
     )
+
+
+def record_as_4bit_nf4_run(run_paths: smoke_pipeline.RunPaths) -> None:
+    run_values = json.loads(run_paths.run_manifest_path.read_text(encoding="utf-8"))
+    for config_name in ("requested_config", "actual_config"):
+        run_values[config_name]["quantization"] = "nf4"
+    run_paths.run_manifest_path.write_text(json.dumps(run_values), encoding="utf-8")
+
+
+def test_resume_run_blocks_4bit_nf4_run_before_loading_model(
+    fake_training: FakeTrainingCalls, search_inputs: SearchInputs
+) -> None:
+    run_paths = run_passed_attempt_with_checkpoint(fake_training, search_inputs)
+    record_as_4bit_nf4_run(run_paths)
+    manifest_bytes_before = [
+        run_paths.dataset_manifest_path.read_bytes(),
+        run_paths.run_manifest_path.read_bytes(),
+    ]
+
+    with pytest.raises(ResumeMismatchError) as raised:
+        resume_from_run_dir(search_inputs, run_paths)
+
+    assert "'nf4'(4bit)" in str(raised.value)
+    assert "'int8'(8bit)" in str(raised.value)
+    assert "resume_run_dir 를 None 으로 바꿔 8번부터 새 8bit 실행" in str(raised.value)
+    assert "actual_config.quantization" not in str(raised.value)
+    assert fake_training.loads == [TrainProfile(8, 2, 64, 64)]
+    assert fake_training.resume_checkpoints == [None]
+    assert [
+        run_paths.dataset_manifest_path.read_bytes(),
+        run_paths.run_manifest_path.read_bytes(),
+    ] == manifest_bytes_before
 
 
 def test_resume_run_allows_unverified_base_weights_and_records_them(

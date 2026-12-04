@@ -26,7 +26,7 @@ INVALID_RUN_NAME_PREFIXES = ("", ".", "..")
 PATH_SEPARATORS = ("/", "\\")
 
 TRAIN_SAMPLING_STRATEGY = "sequential"
-QUANTIZATION_TYPE = "nf4"
+QUANTIZATION_TYPE = "int8"
 
 
 @dataclass(frozen=True)
@@ -62,7 +62,7 @@ class SftRunSettings:
     learning_rate: float = 1e-4
     lora_dropout: float = 0.0
     lora_target_modules: tuple[str, ...] = DEFAULT_LORA_TARGET_MODULES
-    optimizer: str = "adamw_8bit"
+    optimizer: str = "adamw_torch"
     gradient_checkpointing: str = "unsloth"
     bf16: bool = True
     seed: int = 3407

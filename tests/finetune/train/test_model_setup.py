@@ -44,8 +44,12 @@ COMMIT_SHA = "c" * 40
 LORA_MODEL_SENTINEL = object()
 
 
-class Linear4bit(torch.nn.Module):
-    pass
+class Linear8bitLt(torch.nn.Module):
+    def __init__(self, weight_dtype: torch.dtype = torch.int8) -> None:
+        super().__init__()
+        self.weight = torch.nn.Parameter(
+            torch.zeros(2, 2, dtype=weight_dtype), requires_grad=False
+        )
 
 
 class FakeQuantizedModel(torch.nn.Module):
@@ -53,8 +57,8 @@ class FakeQuantizedModel(torch.nn.Module):
         self, quantization_config: object, commit_hash: str = COMMIT_SHA
     ) -> None:
         super().__init__()
-        self.first_layer = Linear4bit()
-        self.second_layer = Linear4bit()
+        self.first_layer = Linear8bitLt()
+        self.second_layer = Linear8bitLt()
         self.config = SimpleNamespace(
             _name_or_path="unsloth/Qwen3-14B",
             _commit_hash=commit_hash,
@@ -70,7 +74,7 @@ class FakeFastLanguageModel:
         cls, **load_arguments: object
     ) -> tuple[FakeQuantizedModel, str]:
         cls.calls.append(("from_pretrained", load_arguments))
-        return FakeQuantizedModel({"load_in_4bit": True}), "loader-tokenizer"
+        return FakeQuantizedModel({"load_in_8bit": True}), "loader-tokenizer"
 
     @classmethod
     def get_peft_model(cls, model: object, **peft_arguments: object) -> object:
@@ -153,45 +157,54 @@ def test_judge_base_weights_restore_compares_known_values(
 
 
 def test_describe_quantization_reads_mapping_and_config_objects() -> None:
-    mapping_report = describe_quantization(
-        FakeQuantizedModel(
-            {
-                "load_in_4bit": True,
-                "bnb_4bit_quant_type": "nf4",
-                "bnb_4bit_compute_dtype": "bfloat16",
-                "bnb_4bit_use_double_quant": True,
-            }
-        )
-    )
+    mapping_report = describe_quantization(FakeQuantizedModel({"load_in_8bit": True}))
     object_report = describe_quantization(
-        FakeQuantizedModel(SimpleNamespace(to_dict=lambda: {"load_in_4bit": False}))
+        FakeQuantizedModel(SimpleNamespace(to_dict=lambda: {"load_in_4bit": True}))
     )
 
     assert mapping_report == {
-        "load_in_4bit": True,
-        "quant_type": "nf4",
-        "compute_dtype": "bfloat16",
-        "double_quant": True,
-        "linear_4bit_module_count": 2,
+        "load_in_8bit": True,
+        "load_in_4bit": False,
+        "linear_8bit_module_count": 2,
+        "int8_weight_module_count": 2,
     }
-    assert (object_report["load_in_4bit"], object_report["quant_type"]) == (False, None)
+    assert (object_report["load_in_8bit"], object_report["load_in_4bit"]) == (
+        False,
+        True,
+    )
 
 
-def test_load_quantized_base_model_loads_exact_name_in_4bit(
+def test_describe_quantization_counts_only_int8_weights_among_8bit_modules() -> None:
+    model_with_float_weight = FakeQuantizedModel({"load_in_8bit": True})
+    model_with_float_weight.second_layer = Linear8bitLt(torch.float16)
+
+    quantization_report = describe_quantization(model_with_float_weight)
+
+    assert (
+        quantization_report["linear_8bit_module_count"],
+        quantization_report["int8_weight_module_count"],
+    ) == (2, 1)
+
+
+def test_load_quantized_base_model_loads_exact_name_in_8bit(
     fake_unsloth: type[FakeFastLanguageModel], sft_settings: SftRunSettings
 ) -> None:
     loaded_base_model = load_quantized_base_model(sft_settings)
 
     load_arguments = fake_unsloth.calls[0][1]
     assert load_arguments["model_name"] == "unsloth/Qwen3-14B"
-    assert load_arguments["load_in_4bit"] is True
+    assert load_arguments["load_in_8bit"] is True
+    assert load_arguments["load_in_4bit"] is False
     assert load_arguments["use_exact_model_name"] is True
     assert load_arguments["max_seq_length"] == 4096
     assert load_arguments["dtype"] == torch.bfloat16
     assert loaded_base_model.weight_identity == WeightIdentity(
         "unsloth/Qwen3-14B", COMMIT_SHA
     )
-    assert loaded_base_model.quantization_report["linear_4bit_module_count"] == 2
+    assert (
+        loaded_base_model.quantization_report["linear_8bit_module_count"],
+        loaded_base_model.quantization_report["int8_weight_module_count"],
+    ) == (2, 2)
 
 
 def test_attach_lora_adapter_passes_profile_and_fixed_lora_settings(

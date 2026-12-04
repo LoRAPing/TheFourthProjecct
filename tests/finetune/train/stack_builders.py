@@ -39,11 +39,10 @@ TINY_CHAT_TEMPLATE = (
 )
 TINY_MODEL_SEED = 0
 QUANTIZATION_STUB = QuantizationReport(
+    load_in_8bit=False,
     load_in_4bit=False,
-    quant_type=None,
-    compute_dtype=None,
-    double_quant=None,
-    linear_4bit_module_count=0,
+    linear_8bit_module_count=0,
+    int8_weight_module_count=0,
 )
 TRAINABLE_STUB = TrainableParameterReport(
     trainable_parameters=1,

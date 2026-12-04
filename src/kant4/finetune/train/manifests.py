@@ -31,6 +31,8 @@ RESUME_DATASET_KEYS = (
 REMOVED_ACTUAL_CONFIG_KEYS = frozenset(
     {"training_max_length", "profile_index", "profile_label", "profile_choice_reason"}
 )
+QUANTIZATION_BIT_WIDTHS = {"nf4": "4bit", "int8": "8bit"}
+UNKNOWN_BIT_WIDTH = "비트 수 미상"
 
 
 class ExcludedRow(TypedDict):
@@ -272,6 +274,28 @@ def _describe_included_over_limit_rows(
     )
 
 
+def _reject_changed_quantization(
+    run_dir: str | Path,
+    recorded_config: Mapping[str, object],
+    current_config: ActualConfig,
+) -> None:
+    recorded_quantization = recorded_config.get("quantization")
+    current_quantization = current_config["quantization"]
+    if recorded_quantization == current_quantization:
+        return
+    recorded_bits = QUANTIZATION_BIT_WIDTHS.get(
+        str(recorded_quantization), UNKNOWN_BIT_WIDTH
+    )
+    current_bits = QUANTIZATION_BIT_WIDTHS.get(current_quantization, UNKNOWN_BIT_WIDTH)
+    raise ResumeMismatchError(
+        f"재개를 중단한다. {run_dir} 는 기반 모델을 {recorded_quantization!r}"
+        f"({recorded_bits})로 불러 학습한 실행이고, 현재 설정은 "
+        f"{current_quantization!r}({current_bits})라 양자화 방식이 달라 이어 학습할 수 "
+        "없다. 기존 실행 폴더와 기록은 그대로 두고, 1번 설정 셀의 resume_run_dir 를 "
+        f"None 으로 바꿔 8번부터 새 {current_bits} 실행을 시작한다."
+    )
+
+
 def validate_resume_inputs(
     run_dir: str | Path,
     current_dataset_manifest: DatasetManifest,
@@ -282,6 +306,7 @@ def validate_resume_inputs(
         Path(run_dir) / DATASET_MANIFEST_FILENAME
     )
     run_manifest = read_run_manifest(Path(run_dir) / RUN_MANIFEST_FILENAME)
+    _reject_changed_quantization(run_dir, run_manifest["actual_config"], actual_config)
     differences = _describe_dataset_differences(
         recorded_dataset_manifest, current_dataset_manifest
     )

@@ -186,7 +186,7 @@ def test_build_sft_config_sets_trl_fields(
     assert (sft_config.bf16, sft_config.fp16, sft_config.optim) == (
         True,
         False,
-        "adamw_8bit",
+        "adamw_torch",
     )
     assert sft_config.train_sampling_strategy == "sequential"
     assert (sft_config.seed, sft_config.data_seed) == (3407, 3407)

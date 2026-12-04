@@ -1,4 +1,4 @@
-"""스모크 실행의 순서를 연결. 전처리에서 4,096토큰 초과 행을 제외하고, 
+"""스모크 실행의 순서를 연결. 전처리에서 4,096토큰 초과 행을 제외하고,
 선택한 프로필을 한 번 실행하며, 체크포인트가 있으면 저장 당시 설정으로 재개"""
 
 import dataclasses
@@ -105,7 +105,7 @@ from .sft_training import (
 FINAL_ADAPTER_DIRNAME = "final_adapter"
 HUB_DOWNLOAD_DIRNAME = "hub_download"
 FRAMEWORK_NAME = "unsloth"
-TRAINING_METHOD = "QLoRA SFT"
+TRAINING_METHOD = "8bit LoRA SFT"
 MIN_FREE_VRAM_RATIO_FOR_NEXT_PROFILE = 0.9
 VRAM_RELEASE_CHECK_NAME = "vram_released_after_oom"
 UNEXPECTED_FAILURE_STAGE = "unexpected_error"
@@ -480,10 +480,13 @@ def record_loaded_model(run_paths: RunPaths, session: TrainingSession) -> None:
     )
     record_pipeline_check(
         run_paths.run_manifest_path,
-        "base_weights_4bit_frozen",
+        "base_weights_8bit_frozen",
         convert_passed_to_check_status(
-            quantization_report["load_in_4bit"]
-            and quantization_report["linear_4bit_module_count"] > 0
+            quantization_report["load_in_8bit"]
+            and not quantization_report["load_in_4bit"]
+            and quantization_report["linear_8bit_module_count"] > 0
+            and quantization_report["int8_weight_module_count"]
+            == quantization_report["linear_8bit_module_count"]
             and session.trainable_report["only_lora_trainable"]
         ),
         cast(JsonValue, {**quantization_report, **session.trainable_report}),

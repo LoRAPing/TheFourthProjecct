@@ -1,4 +1,4 @@
-"""Unsloth로 기반 모델을 4bit로 로드하고 LoRA를 붙임. 모델·토크나이저 식별, 
+"""Unsloth로 기반 모델을 8bit로 로드하고 LoRA를 붙임. 모델·토크나이저 식별,
 학습 가능 파라미터 확인, GPU 메모리 해제"""
 
 import gc
@@ -14,7 +14,7 @@ from .hub_publishing import COMMIT_SHA_PATTERN, configure_hub_timeout
 from .session_check import FreeVramReport, read_free_vram
 from .settings import SftRunSettings, TrainProfile, resolve_tokenizer_source
 
-LINEAR_4BIT_CLASS_NAME = "Linear4bit"
+LINEAR_8BIT_CLASS_NAME = "Linear8bitLt"
 LORA_PARAMETER_MARKER = "lora_"
 LORA_BIAS = "none"
 TOKENIZER_PROBE_TEXT = (
@@ -37,11 +37,10 @@ class WeightIdentity:
 
 
 class QuantizationReport(TypedDict):
+    load_in_8bit: bool
     load_in_4bit: bool
-    quant_type: str | None
-    compute_dtype: str | None
-    double_quant: bool | None
-    linear_4bit_module_count: int
+    linear_8bit_module_count: int
+    int8_weight_module_count: int
 
 
 class TrainableParameterReport(TypedDict):
@@ -119,23 +118,24 @@ def _read_quantization_config(model: ConfiguredModule) -> Mapping[str, object]:
     return config_values
 
 
-def _read_optional_text(config_values: Mapping[str, object], key: str) -> str | None:
-    config_value = config_values.get(key)
-    return None if config_value is None else str(config_value)
+def _has_int8_weight(module: torch.nn.Module) -> bool:
+    weight = getattr(module, "weight", None)
+    return isinstance(weight, torch.Tensor) and weight.dtype == torch.int8
 
 
 def describe_quantization(model: ConfiguredModule) -> QuantizationReport:
     config_values = _read_quantization_config(model)
-    double_quant = config_values.get("bnb_4bit_use_double_quant")
+    linear_8bit_modules = [
+        module
+        for module in model.modules()
+        if type(module).__name__ == LINEAR_8BIT_CLASS_NAME
+    ]
     return QuantizationReport(
+        load_in_8bit=config_values.get("load_in_8bit") is True,
         load_in_4bit=config_values.get("load_in_4bit") is True,
-        quant_type=_read_optional_text(config_values, "bnb_4bit_quant_type"),
-        compute_dtype=_read_optional_text(config_values, "bnb_4bit_compute_dtype"),
-        double_quant=double_quant if isinstance(double_quant, bool) else None,
-        linear_4bit_module_count=sum(
-            1
-            for module in model.modules()
-            if type(module).__name__ == LINEAR_4BIT_CLASS_NAME
+        linear_8bit_module_count=len(linear_8bit_modules),
+        int8_weight_module_count=sum(
+            1 for module in linear_8bit_modules if _has_int8_weight(module)
         ),
     )
 
@@ -151,7 +151,8 @@ def load_quantized_base_model(settings: SftRunSettings) -> LoadedBaseModel:
         revision=settings.model_revision,
         max_seq_length=settings.max_total_tokens,
         dtype=torch.bfloat16 if settings.bf16 else None,
-        load_in_4bit=True,
+        load_in_8bit=True,
+        load_in_4bit=False,
         use_exact_model_name=settings.use_exact_model_name,
         use_gradient_checkpointing=settings.gradient_checkpointing,
     )

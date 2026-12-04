@@ -55,6 +55,7 @@ def test_sft_run_settings_rejects_run_name_prefix_unusable_as_folder(
 def test_sft_run_settings_defaults_compare_two_optimizers_without_wandb() -> None:
     settings = SftRunSettings(dataset_path="x.jsonl", dataset_type="raw_test")
 
+    assert settings.optimizer == "adamw_torch"
     assert settings.comparison_optimizers == ("adamw_torch", "adamw_8bit")
     assert (settings.comparison_steps, settings.report_to) == (25, "none")
     assert settings.wandb_api_key_secret_name == "WANDB_API_KEY"
@@ -89,7 +90,8 @@ def test_build_actual_config_records_profile_and_fixed_settings(
     assert "training_max_length" not in actual_config
     assert actual_config["learning_rate"] == 1e-4
     assert actual_config["lora_dropout"] == 0.0
-    assert actual_config["quantization"] == "nf4"
+    assert actual_config["quantization"] == "int8"
+    assert actual_config["optimizer"] == "adamw_torch"
     assert actual_config["train_sampling_strategy"] == "sequential"
     assert actual_config["tokenizer_id"] == "unsloth/Qwen3-14B"
     assert "profile_index" not in actual_config
