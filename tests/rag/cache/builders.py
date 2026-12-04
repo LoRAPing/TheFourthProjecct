@@ -20,7 +20,6 @@ from kant4.shared_model.types import (
     RetrievalMode,
 )
 from kant4.util import GuardedCaller
-from tests.rag.builders import SAMPLE_QUESTION
 
 TTL_SECONDS = 600
 GUARD_DEADLINE_SECONDS = 2.0
@@ -105,7 +104,6 @@ def build_answered_result(answer: str = ANSWER_TEXT) -> QAResult:
             request_id=CACHED_REQUEST_ID,
             status=AnswerStatus.ANSWERED,
             answer=answer,
-            reason=SAMPLE_QUESTION,
             citations=[
                 Citation(source_id="S1", book_id="doc-1", file_name="doc-1.md", page=2)
             ],
@@ -121,7 +119,6 @@ def build_error_result() -> QAResult:
             request_id=CACHED_REQUEST_ID,
             status=AnswerStatus.ERROR,
             answer="오류",
-            reason="오류",
             error_code=ErrorCode.INTERNAL,
             meta=build_cached_meta(),
         )

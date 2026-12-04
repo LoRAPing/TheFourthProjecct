@@ -13,18 +13,16 @@ interface CardLook {
   title?: string;
   boxClass?: string;
   answerLabel: string;
-  reasonLabel: string;
   citationsLabel: string;
 }
 
 const LOOKS: Record<CardStatus, CardLook> = {
-  answered: { answerLabel: "결론", reasonLabel: "근거", citationsLabel: "출처" },
+  answered: { answerLabel: "결론", citationsLabel: "출처" },
   needs_clarification: {
     title: "확인이 필요합니다",
     boxClass:
       "border-sky-200 bg-sky-50 text-sky-950 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-100",
     answerLabel: "확인 질문",
-    reasonLabel: "필요한 이유",
     citationsLabel: "판단에 쓴 자료",
   },
   abstained: {
@@ -32,7 +30,6 @@ const LOOKS: Record<CardStatus, CardLook> = {
     boxClass:
       "border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100",
     answerLabel: "보류 사유",
-    reasonLabel: "근거 · 확보할 자료",
     citationsLabel: "판단에 쓴 자료",
   },
 };
@@ -76,11 +73,6 @@ export function AnswerCard({ answer, onClarify }: AnswerCardProps) {
       <Section title={look.answerLabel}>
         <p className="break-words whitespace-pre-wrap">{answer.answer}</p>
       </Section>
-      {answer.reason ? (
-        <Section title={look.reasonLabel}>
-          <p className="break-words whitespace-pre-wrap">{answer.reason}</p>
-        </Section>
-      ) : null}
       <Section title={look.citationsLabel}>
         <Citations citations={answer.citations} />
       </Section>

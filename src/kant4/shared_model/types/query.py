@@ -68,7 +68,6 @@ class QueryResponse(ContractModel):
     request_id: str
     status: AnswerStatus
     answer: str
-    reason: str
     citations: list[Citation] = Field(default_factory=list[Citation])
     error_code: ErrorCode | None = None
     meta: QueryMeta

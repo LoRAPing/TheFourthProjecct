@@ -128,7 +128,6 @@ def test_query_response_accepts_non_answer_status_without_citations(
         request_id="request-1",
         status=status,
         answer="답변",
-        reason="이유",
         meta=build_query_meta(),
     )
     assert response.citations == []
@@ -146,7 +145,6 @@ def test_query_response_rejects_answered_without_citations() -> None:
             request_id="request-1",
             status=AnswerStatus.ANSWERED,
             answer="답변",
-            reason="이유",
             meta=build_query_meta(),
         )
 
@@ -157,7 +155,6 @@ def test_query_response_requires_error_code_for_error_status() -> None:
             request_id="request-1",
             status=AnswerStatus.ERROR,
             answer="오류",
-            reason="이유",
             meta=build_query_meta(),
         )
 
@@ -167,7 +164,6 @@ def test_query_response_accepts_error_status_with_error_code() -> None:
         request_id="request-1",
         status=AnswerStatus.ERROR,
         answer="오류",
-        reason="이유",
         error_code=ErrorCode.MODEL_TIMEOUT,
         meta=build_query_meta(),
     )
@@ -190,7 +186,6 @@ def test_query_response_rejects_error_code_on_non_error_status(
             request_id="request-1",
             status=status,
             answer="답변",
-            reason="이유",
             citations=[build_citation()],
             error_code=ErrorCode.INTERNAL,
             meta=build_query_meta(),
@@ -232,3 +227,15 @@ def test_health_response_defaults_optional_fields() -> None:
 def test_health_response_rejects_status_other_than_ok() -> None:
     with pytest.raises(ValidationError):
         HealthResponse.model_validate({"status": "down", "index_ready": True})
+
+
+def test_query_response_dump_has_no_reason_key() -> None:
+    response = build_query_response(AnswerStatus.ANSWERED)
+    assert "reason" not in response.model_dump()
+
+
+def test_query_response_rejects_reason_field() -> None:
+    payload = build_query_response(AnswerStatus.ANSWERED).model_dump()
+    payload["reason"] = "이유"
+    with pytest.raises(ValidationError, match="reason"):
+        QueryResponse.model_validate(payload)

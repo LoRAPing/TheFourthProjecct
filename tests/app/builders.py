@@ -104,7 +104,6 @@ def build_stub_response(
         request_id=STUB_REQUEST_ID,
         status=status,
         answer="스텁 답변",
-        reason="스텁 이유",
         citations=citations,
         error_code=error_code,
         meta=QueryMeta(retrieval_mode=RetrievalMode.HYBRID),

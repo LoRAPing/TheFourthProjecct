@@ -4,9 +4,7 @@ import pytest
 
 from kant4.model_client.transports import ChatReply, FakeChatTransport
 from kant4.rag.answering.messages import (
-    NO_BUDGET_FIT_REASON,
     NO_EVIDENCE_ANSWER,
-    NO_RETRIEVAL_RESULT_REASON,
 )
 from kant4.rag.prompting import PROMPT_VERSION, extract_source_ids
 from kant4.shared_model.errors import (
@@ -79,7 +77,6 @@ async def test_answer_question_returns_answer_with_citation_for_cited_source() -
     response = result.response
     assert response.status is AnswerStatus.ANSWERED
     assert response.answer == "소각 예정일은 2025-07-31 입니다."
-    assert response.reason == "첫 번째 자료에 적혀 있다"
     assert response.error_code is None
     assert response.citations == [
         Citation(source_id="S2", book_id="doc-2", file_name="doc-2.md", page=2)
@@ -217,7 +214,6 @@ async def test_answer_question_abstains_without_model_call_for_empty_retrieval()
     )
     assert result.response.status is AnswerStatus.ABSTAINED
     assert result.response.answer == NO_EVIDENCE_ANSWER
-    assert result.response.reason == NO_RETRIEVAL_RESULT_REASON
     assert result.response.citations == []
     assert result.final_context == []
     assert count_model_requests(harness) == 0
@@ -229,7 +225,7 @@ async def test_answer_question_abstains_without_model_call_for_tiny_budget() -> 
         build_query_request(), build_request_context()
     )
     assert result.response.status is AnswerStatus.ABSTAINED
-    assert result.response.reason == NO_BUDGET_FIT_REASON
+    assert result.response.answer == NO_EVIDENCE_ANSWER
     assert result.final_context == []
     assert count_model_requests(harness) == 0
 
@@ -317,7 +313,6 @@ async def test_answer_question_reports_internal_error_without_raising() -> None:
         harness.service, SAMPLE_QUESTION, ErrorCode.INTERNAL
     )
     assert INTERNAL_DETAIL not in result.response.answer
-    assert INTERNAL_DETAIL not in result.response.reason
 
 
 async def test_error_response_hides_exception_message_from_user() -> None:
@@ -326,7 +321,6 @@ async def test_error_response_hides_exception_message_from_user() -> None:
         build_query_request(), build_request_context()
     )
     assert INTERNAL_DETAIL not in result.response.answer
-    assert INTERNAL_DETAIL not in result.response.reason
 
 
 async def test_error_is_logged_without_exception_message(

@@ -12,7 +12,6 @@ class ValidatedAnswer(BaseModel):
 
     status: AnswerStatus
     answer: str = Field(min_length=1)
-    reason: str = Field(min_length=1)
     source_ids: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")

@@ -13,7 +13,6 @@ def build_output_text(**overrides: object) -> str:
     payload: dict[str, object] = {
         "status": "answered",
         "answer": "소각 예정일은 2025-07-31 입니다.",
-        "reason": "첫 번째 자료에 적혀 있다",
         "source_ids": ["S1"],
     }
     payload.update(overrides)
@@ -27,7 +26,6 @@ def test_validate_model_output_returns_validated_answer_for_valid_json() -> None
     assert isinstance(validated, ValidatedAnswer)
     assert validated.status is AnswerStatus.ANSWERED
     assert validated.answer == "소각 예정일은 2025-07-31 입니다."
-    assert validated.reason == "첫 번째 자료에 적혀 있다"
     assert validated.source_ids == ["S2", "S1"]
 
 
@@ -76,7 +74,7 @@ def test_validate_model_output_rejects_text_that_is_not_one_json_object(
         AnswerValidator().validate_model_output(bad_text, CONTEXT_IDS)
 
 
-@pytest.mark.parametrize("missing_key", ["status", "answer", "reason"])
+@pytest.mark.parametrize("missing_key", ["status", "answer"])
 def test_validate_model_output_rejects_missing_required_field(
     missing_key: str,
 ) -> None:
@@ -112,12 +110,25 @@ def test_validate_model_output_rejects_duplicate_source_ids() -> None:
         )
 
 
-@pytest.mark.parametrize("blank_key", ["answer", "reason"])
-def test_validate_model_output_rejects_empty_answer_or_reason(blank_key: str) -> None:
+def test_validate_model_output_rejects_empty_answer() -> None:
     with pytest.raises(OutputInvalidError):
         AnswerValidator().validate_model_output(
-            build_output_text(**{blank_key: ""}), CONTEXT_IDS
+            build_output_text(answer=""), CONTEXT_IDS
         )
+
+
+def test_validate_model_output_rejects_reason_field() -> None:
+    with pytest.raises(OutputInvalidError, match="reason"):
+        AnswerValidator().validate_model_output(
+            build_output_text(reason="이유"), CONTEXT_IDS
+        )
+
+
+def test_validate_model_output_accepts_json_without_reason() -> None:
+    validated = AnswerValidator().validate_model_output(
+        build_output_text(), CONTEXT_IDS
+    )
+    assert validated.source_ids == ["S1"]
 
 
 def test_validate_model_output_rejects_extra_field() -> None:

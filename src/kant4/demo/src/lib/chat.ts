@@ -11,8 +11,6 @@ export interface Answer {
   status: AnswerStatus;
   /** 결론. needs_clarification 이면 되묻는 문장, abstained 면 보류 이유, error 면 서버의 사용자용 문구 */
   answer: string;
-  /** 근거. 세션 기록에는 근거가 없어 null 이다 */
-  reason: string | null;
   citations: Citation[];
 }
 
@@ -58,9 +56,9 @@ function uuidV4Byte(byte: number, i: number): number {
   return byte;
 }
 
-// 세션 기록의 답변. 서버 기록에는 근거가 없다
+// 세션 기록의 답변
 function answerFromTurn(turn: SessionTurn): Answer {
-  return { status: turn.status, answer: turn.answer, reason: null, citations: turn.citations };
+  return { status: turn.status, answer: turn.answer, citations: turn.citations };
 }
 
 // 세션 기록(오래된 것 → 최신 순) → 질문 · 답변 메시지
@@ -107,7 +105,6 @@ export function answerFromResponse(response: QueryResponse): Answer {
   return {
     status: response.status,
     answer: response.answer,
-    reason: response.reason,
     citations: response.citations,
   };
 }

@@ -21,7 +21,6 @@ export const DESCRIPTIONS = {
   QueryResponse: "POST /userquery 응답. 오류 상태 코드(status=error)도 이 모양이다",
   "QueryResponse.answer":
     "결론. needs_clarification 이면 되묻는 문장, abstained 면 보류 이유, error 면 서버의 사용자용 문구",
-  "QueryResponse.reason": "근거",
   "QueryResponse.citations": "answered 면 1개 이상",
   "QueryResponse.error_code":
     "status=error 일 때만, 그리고 반드시 있다. 로그용이며 화면에 보이지 않는다",
