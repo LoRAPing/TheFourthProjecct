@@ -1,5 +1,3 @@
-"""저장된 어댑터를 기반 모델에 다시 붙이고, 선택한 문항으로 실제 답변을 생성"""
-
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,10 +7,14 @@ import torch
 from peft import PeftModel
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
+from kant4.rag.answering.validator import AnswerValidator
+from kant4.shared_model.errors import OutputInvalidError
+
 from .chat_tokenization import (
     GenerationBudget,
     PreparedRow,
     compute_generation_budget,
+    list_context_source_ids,
     render_inference_prompt,
     resolve_end_of_turn_id,
 )
@@ -29,6 +31,8 @@ class GenerationResult(TypedDict):
     generated_token_count: int
     stopped_by_end_token: bool
     answer_text: str | None
+    rag_json_valid: bool | None
+    rag_json_error: str | None
 
 
 class TokenGeneratingModel(Protocol):
@@ -70,6 +74,16 @@ def _build_stop_token_ids(
     return [end_of_turn_id]
 
 
+def find_rag_json_error(answer_text: str, record: QaRecord) -> str | None:
+    try:
+        AnswerValidator().validate_model_output(
+            answer_text, list_context_source_ids(record)
+        )
+    except OutputInvalidError as error:
+        return error.message
+    return None
+
+
 def _build_generation_result(
     record: QaRecord,
     budget: GenerationBudget,
@@ -77,6 +91,9 @@ def _build_generation_result(
     stop_token_ids: list[int],
     answer_text: str | None,
 ) -> GenerationResult:
+    rag_json_error = (
+        None if answer_text is None else find_rag_json_error(answer_text, record)
+    )
     return GenerationResult(
         record_id=record.record_id,
         prompt_length=budget["prompt_length"],
@@ -86,6 +103,8 @@ def _build_generation_result(
         stopped_by_end_token=bool(new_token_ids)
         and new_token_ids[-1] in stop_token_ids,
         answer_text=answer_text,
+        rag_json_valid=None if answer_text is None else rag_json_error is None,
+        rag_json_error=rag_json_error,
     )
 
 
@@ -107,12 +126,9 @@ def generate_answer(
     record: QaRecord,
     settings: SftRunSettings,
 ) -> GenerationResult:
-    prompt = render_inference_prompt(
-        tokenizer, record.context, record.question, settings.enable_thinking
-    )
+    prompt = render_inference_prompt(tokenizer, record, settings.enable_thinking)
     budget = compute_generation_budget(len(prompt.token_ids), settings)
     if budget["skip_reason"] is not None:
-        # print(f"생성 생략: {budget['skip_reason']}")
         return _build_generation_result(record, budget, [], [], None)
     stop_token_ids = _build_stop_token_ids(
         tokenizer, resolve_end_of_turn_id(tokenizer, settings.end_of_turn_token)
@@ -141,7 +157,7 @@ def load_adapter_for_inference(
 ) -> InferenceModel:
     from unsloth import FastLanguageModel
 
-    base_model = load_quantized_base_model(settings)
+    base_model = load_quantized_base_model(settings, settings.max_total_tokens)
     adapter_model = PeftModel.from_pretrained(
         base_model.model, str(adapter_dir), is_trainable=False
     )

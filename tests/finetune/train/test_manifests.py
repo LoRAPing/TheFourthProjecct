@@ -6,12 +6,14 @@ from typing import TypedDict
 
 import pytest
 
+from kant4.finetune.train.chat_tokenization import compute_system_instruction_sha256
 from kant4.finetune.train.manifests import (
     DATASET_MANIFEST_FILENAME,
     RUN_MANIFEST_FILENAME,
     DatasetManifest,
     DatasetRowSummary,
     ExcludedRow,
+    OverLimitRow,
     ResumeMismatchError,
     RunManifest,
     build_dataset_manifest,
@@ -29,10 +31,10 @@ from kant4.finetune.train.settings import (
     build_actual_config,
     build_train_profile,
 )
+from kant4.rag.prompting import PROMPT_VERSION
 from tests.finetune.train.conftest import (
-    SoftBlockManifestValues,
     add_legacy_profile_keys,
-    rewrite_as_soft_block_manifests,
+    rewrite_as_previous_format_manifests,
 )
 
 CREATED_AT = datetime(2026, 12, 2, 12, 0, tzinfo=timezone(timedelta(hours=9)))
@@ -44,6 +46,7 @@ SELECTED_ROW_NUMBERS = [7, 2, 5, 9]
 class ActualConfigChanges(TypedDict, total=False):
     data_seed: int
     micro_batch_size: int
+    training_max_length: int
 
 
 class DatasetManifestChanges(TypedDict, total=False):
@@ -52,13 +55,16 @@ class DatasetManifestChanges(TypedDict, total=False):
     dataset_type: str
     dataset_version: str | None
     field_mapping: dict[str, str]
+    include_over_limit_samples: bool
+    prompt_version: str
+    system_instruction_sha256: str
 
 
 def build_run_manifest(
     actual_config: ActualConfig, selected_row_numbers: list[int]
 ) -> RunManifest:
     return RunManifest(
-        experiment_id="qlora-sft-raw_test-initial-20261202T030000Z",
+        experiment_id="lora-sft-raw_test-initial-20261202T030000Z",
         dataset_manifest=DATASET_MANIFEST_FILENAME,
         train_samples=len(selected_row_numbers),
         selected_row_numbers=selected_row_numbers,
@@ -67,7 +73,7 @@ def build_run_manifest(
         weight_repo_id=None,
         weight_revision=None,
         framework="unsloth",
-        training_method="QLoRA SFT",
+        training_method="8bit LoRA SFT",
         quantization={"quant_type": "nf4"},
         requested_config=actual_config,
         actual_config=actual_config,
@@ -97,7 +103,9 @@ def build_run_manifest(
 def run_directory(
     tmp_path: Path, sft_settings: SftRunSettings
 ) -> tuple[Path, ActualConfig]:
-    actual_config = build_actual_config(sft_settings, build_train_profile(sft_settings))
+    actual_config = build_actual_config(
+        sft_settings, build_train_profile(sft_settings), sft_settings.max_total_tokens
+    )
     dataset_manifest = build_dataset_manifest(
         sft_settings,
         FILE_SHA256,
@@ -107,6 +115,7 @@ def run_directory(
             excluded_rows=[
                 ExcludedRow(row_number=3, record_id=None, reason="x", token_count=None)
             ],
+            over_limit_rows=[],
         ),
         CREATED_AT,
         EXAMPLES_SHA256,
@@ -172,6 +181,9 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
             token_count=5000,
         )
     ]
+    over_limit_rows = [
+        OverLimitRow(row_number=4, record_id="q-4", token_count=5000, included=False)
+    ]
 
     mapped_settings = dataclasses.replace(
         sft_settings, field_mapping={"answer": "reference_answer"}
@@ -179,7 +191,7 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
     dataset_manifest = build_dataset_manifest(
         mapped_settings,
         FILE_SHA256,
-        DatasetRowSummary(9, 8, excluded_rows),
+        DatasetRowSummary(9, 8, excluded_rows, over_limit_rows),
         CREATED_AT,
         EXAMPLES_SHA256,
     )
@@ -197,12 +209,17 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
     assert dataset_manifest["field_mapping"] == {"answer": "reference_answer"}
     assert dataset_manifest["training_examples_sha256"] == EXAMPLES_SHA256
     assert dataset_manifest["excluded_rows"] == excluded_rows
-    assert "over_limit_rows" not in dataset_manifest
+    assert dataset_manifest.get("over_limit_rows") == over_limit_rows
+    assert dataset_manifest.get("include_over_limit_samples") is True
+    assert dataset_manifest.get("prompt_version") == PROMPT_VERSION
+    assert dataset_manifest.get("system_instruction_sha256") == (
+        compute_system_instruction_sha256()
+    )
     with pytest.raises(ValueError, match="전체 10"):
         build_dataset_manifest(
             sft_settings,
             FILE_SHA256,
-            DatasetRowSummary(10, 8, excluded_rows),
+            DatasetRowSummary(10, 8, excluded_rows, over_limit_rows),
             CREATED_AT,
             EXAMPLES_SHA256,
         )
@@ -279,6 +296,30 @@ def test_validate_resume_inputs_accepts_identical_inputs(
         ({}, [7, 2, 5], {}, "기록 4 행 / 현재 3 행"),
         ({}, SELECTED_ROW_NUMBERS, {"data_seed": 1}, "actual_config.data_seed"),
         ({}, SELECTED_ROW_NUMBERS, {"micro_batch_size": 4}, "micro_batch_size"),
+        (
+            {"include_over_limit_samples": False},
+            SELECTED_ROW_NUMBERS,
+            {},
+            "include_over_limit_samples: 기록 True / 현재 False",
+        ),
+        (
+            {"prompt_version": "v0"},
+            SELECTED_ROW_NUMBERS,
+            {},
+            "prompt_version: 기록 'v1' / 현재 'v0'",
+        ),
+        (
+            {"system_instruction_sha256": "0" * 64},
+            SELECTED_ROW_NUMBERS,
+            {},
+            "system_instruction_sha256",
+        ),
+        (
+            {},
+            SELECTED_ROW_NUMBERS,
+            {"training_max_length": 4097},
+            "actual_config.training_max_length: 기록 4096 / 현재 4097",
+        ),
     ],
 )
 def test_validate_resume_inputs_blocks_mismatch_without_touching_manifests(
@@ -364,62 +405,27 @@ def test_validate_resume_inputs_ignores_legacy_profile_keys_without_rewriting(
     assert read_manifest_bytes(run_dir) == manifest_bytes_before
 
 
-def test_validate_resume_inputs_accepts_soft_block_manifest_with_same_examples(
+def test_validate_resume_inputs_explains_previous_format_without_rewriting(
     run_directory: tuple[Path, ActualConfig],
 ) -> None:
     run_dir, actual_config = run_directory
     current_dataset_manifest = read_recorded_dataset_manifest(run_dir)
-    rewrite_as_soft_block_manifests(
-        run_dir,
-        SoftBlockManifestValues(
-            over_limit_rows=[
-                {"row_number": 3, "record_id": "q-3", "token_count": 5000}
-            ],
-            over_limit_included=False,
-            max_total_tokens=4096,
-            training_max_length=4096,
-        ),
-    )
-    manifest_bytes_before = read_manifest_bytes(run_dir)
-
-    validate_resume_inputs(
-        run_dir, current_dataset_manifest, SELECTED_ROW_NUMBERS, actual_config
-    )
-
-    assert "over_limit_rows" in read_recorded_dataset_manifest(run_dir)
-    assert read_manifest_bytes(run_dir) == manifest_bytes_before
-
-
-def test_validate_resume_inputs_explains_soft_block_rows_when_examples_differ(
-    run_directory: tuple[Path, ActualConfig],
-) -> None:
-    run_dir, actual_config = run_directory
-    current_dataset_manifest: DatasetManifest = {
-        **read_recorded_dataset_manifest(run_dir),
-        "training_examples_sha256": "f" * 64,
-    }
-    rewrite_as_soft_block_manifests(
-        run_dir,
-        SoftBlockManifestValues(
-            over_limit_rows=[
-                {"row_number": 7, "record_id": "q-7", "token_count": 5000}
-            ],
-            over_limit_included=True,
-            max_total_tokens=4096,
-            training_max_length=5000,
-        ),
-    )
+    rewrite_as_previous_format_manifests(run_dir)
     manifest_bytes_before = read_manifest_bytes(run_dir)
 
     with pytest.raises(ResumeMismatchError) as raised:
         validate_resume_inputs(
-            run_dir, current_dataset_manifest, [2, 5, 9], actual_config
+            run_dir, current_dataset_manifest, SELECTED_ROW_NUMBERS, actual_config
         )
 
-    assert "training_examples_sha256" in str(raised.value)
-    assert "selected_row_numbers" in str(raised.value)
-    assert "상한 4096 토큰을 넘는 1행(행 번호 [7])이 학습에 포함됐으나" in str(
-        raised.value
+    assert "over_limit_rows" not in read_recorded_dataset_manifest(run_dir)
+    assert all(
+        reason in str(raised.value)
+        for reason in (
+            "include_over_limit_samples: 기록 None / 현재 True",
+            "prompt_version: 기록 None / 현재 'v1'",
+            "system_instruction_sha256: 기록 None / 현재 '",
+            "actual_config.training_max_length: 기록 None / 현재 4096",
+        )
     )
-    assert "training_max_length" not in str(raised.value)
     assert read_manifest_bytes(run_dir) == manifest_bytes_before

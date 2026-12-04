@@ -4,7 +4,6 @@ import importlib.util
 import json
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -64,6 +63,22 @@ collect_ignore: list[str] = (
 SMOKE_SENTENCE = "당기 매출액은 전기 대비 12.5% 증가했다. "
 SMOKE_CONTEXT_REPEATS = (2, 3, 25, 4, 5, 6, 7, 8, 3)
 SMOKE_TOO_LONG_REPEATS = 60
+SMOKE_MAX_TOTAL_TOKENS = 2560
+SMOKE_RAG_ANSWER = json.dumps(
+    {
+        "status": "answered",
+        "answer": "전기 대비 12.5% 증가했다.",
+        "reason": "S1 에 증가율이 있다.",
+        "source_ids": ["S1"],
+    },
+    ensure_ascii=False,
+)
+DATASET_KEYS_ADDED_FOR_SOFT_BLOCK = (
+    "include_over_limit_samples",
+    "over_limit_rows",
+    "prompt_version",
+    "system_instruction_sha256",
+)
 
 
 def build_smoke_record(record_id: str, repeat: int) -> dict[str, str]:
@@ -71,33 +86,19 @@ def build_smoke_record(record_id: str, repeat: int) -> dict[str, str]:
         "id": record_id,
         "context": SMOKE_SENTENCE * repeat,
         "question": "당기 매출액 증가율은?",
-        "reference_answer": "전기 대비 12.5% 증가했다.",
+        "reference_answer": SMOKE_RAG_ANSWER,
     }
 
 
-@dataclass(frozen=True)
-class SoftBlockManifestValues:
-    over_limit_rows: list[dict[str, int | str | None]]
-    over_limit_included: bool
-    max_total_tokens: int
-    training_max_length: int
-
-
-def rewrite_as_soft_block_manifests(
-    run_dir: Path, soft_block_values: SoftBlockManifestValues
-) -> None:
+def rewrite_as_previous_format_manifests(run_dir: Path) -> None:
     dataset_manifest_path = run_dir / DATASET_MANIFEST_FILENAME
     run_manifest_path = run_dir / RUN_MANIFEST_FILENAME
     dataset_values = json.loads(dataset_manifest_path.read_text(encoding="utf-8"))
     run_values = json.loads(run_manifest_path.read_text(encoding="utf-8"))
-    dataset_values["max_total_tokens"] = soft_block_values.max_total_tokens
-    dataset_values["over_limit_rows"] = soft_block_values.over_limit_rows
-    dataset_values["over_limit_included"] = soft_block_values.over_limit_included
+    for dataset_key in DATASET_KEYS_ADDED_FOR_SOFT_BLOCK:
+        del dataset_values[dataset_key]
     for config_name in ("requested_config", "actual_config"):
-        run_values[config_name]["max_total_tokens"] = soft_block_values.max_total_tokens
-        run_values[config_name]["training_max_length"] = (
-            soft_block_values.training_max_length
-        )
+        del run_values[config_name]["training_max_length"]
     dataset_manifest_path.write_text(json.dumps(dataset_values), encoding="utf-8")
     run_manifest_path.write_text(json.dumps(run_values), encoding="utf-8")
 
@@ -177,8 +178,9 @@ def smoke_settings(tmp_path: Path, smoke_dataset_path: Path) -> SftRunSettings:
         dataset_path=str(smoke_dataset_path),
         dataset_type="raw_test",
         output_root=str(tmp_path / "runs"),
-        max_total_tokens=1024,
-        long_sample_min_tokens=500,
+        max_total_tokens=SMOKE_MAX_TOTAL_TOKENS,
+        include_over_limit_samples=False,
+        long_sample_min_tokens=2000,
         optimizer="adamw_torch",
         bf16=False,
         max_new_tokens=16,

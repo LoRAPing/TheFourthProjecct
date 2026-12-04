@@ -274,6 +274,7 @@ def fake_training(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         calls.loads.append(profile)
         return build_stub_session(tiny_lora_model_factory())
@@ -778,6 +779,7 @@ def test_run_profile_attempt_records_model_load_oom_once(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         loaded_profiles.append(profile)
         raise RuntimeError("CUDA out of memory while loading")
@@ -968,6 +970,7 @@ def test_smoke_flow_trains_stops_resumes_and_blocks_changed_selection_on_cpu(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         return build_stub_session(tiny_lora_model_factory())
 
@@ -1131,6 +1134,7 @@ def test_resume_run_blocks_mismatched_base_weights_before_training(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         session = build_stub_session(tiny_lora_model_factory())
         session.weight_identity = WeightIdentity("Qwen/Qwen3-14B", "b" * 40)
@@ -1194,6 +1198,7 @@ def test_resume_run_allows_unverified_base_weights_and_records_them(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         session = build_stub_session(tiny_lora_model_factory())
         session.weight_identity = WeightIdentity("Qwen/Qwen3-14B", None)

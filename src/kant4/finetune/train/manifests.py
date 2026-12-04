@@ -1,6 +1,3 @@
-"""dataset_manifest.json과 run_manifest.json을 읽고 씀.
-재개 시 파일·학습 예제 해시, 선택 행 순서, 설정이 기록과 같은지도 비교."""
-
 import json
 import os
 import tempfile
@@ -8,8 +5,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
+from kant4.rag.prompting import PROMPT_VERSION
+
+from .chat_tokenization import compute_system_instruction_sha256
 from .jsonl_source import REQUIRED_FIELDS, JsonObject, JsonValue, compute_file_sha256
 from .settings import ActualConfig, SftRunSettings
 
@@ -27,9 +27,12 @@ RESUME_DATASET_KEYS = (
     "dataset_type",
     "dataset_version",
     "field_mapping",
+    "include_over_limit_samples",
+    "prompt_version",
+    "system_instruction_sha256",
 )
 REMOVED_ACTUAL_CONFIG_KEYS = frozenset(
-    {"training_max_length", "profile_index", "profile_label", "profile_choice_reason"}
+    {"profile_index", "profile_label", "profile_choice_reason"}
 )
 QUANTIZATION_BIT_WIDTHS = {"nf4": "4bit", "int8": "8bit"}
 UNKNOWN_BIT_WIDTH = "비트 수 미상"
@@ -40,6 +43,13 @@ class ExcludedRow(TypedDict):
     record_id: str | None
     reason: str
     token_count: int | None
+
+
+class OverLimitRow(TypedDict):
+    row_number: int
+    record_id: str | None
+    token_count: int
+    included: bool
 
 
 class DatasetManifest(TypedDict):
@@ -57,6 +67,10 @@ class DatasetManifest(TypedDict):
     excluded_rows: list[ExcludedRow]
     required_fields: list[str]
     max_total_tokens: int
+    include_over_limit_samples: NotRequired[bool]
+    over_limit_rows: NotRequired[list[OverLimitRow]]
+    prompt_version: NotRequired[str]
+    system_instruction_sha256: NotRequired[str]
     created_at: str
 
 
@@ -116,6 +130,7 @@ class DatasetRowSummary:
     total_samples: int
     valid_samples: int
     excluded_rows: list[ExcludedRow]
+    over_limit_rows: list[OverLimitRow]
 
 
 def format_utc_timestamp(moment: datetime) -> str:
@@ -174,6 +189,10 @@ def build_dataset_manifest(
         excluded_rows=excluded_rows,
         required_fields=list(REQUIRED_FIELDS),
         max_total_tokens=settings.max_total_tokens,
+        include_over_limit_samples=settings.include_over_limit_samples,
+        over_limit_rows=row_summary.over_limit_rows,
+        prompt_version=PROMPT_VERSION,
+        system_instruction_sha256=compute_system_instruction_sha256(),
         created_at=format_utc_timestamp(created_at),
     )
 
@@ -255,25 +274,6 @@ def _describe_dataset_differences(
     ]
 
 
-def _describe_included_over_limit_rows(
-    recorded_dataset_manifest: Mapping[str, object],
-) -> str | None:
-    over_limit_rows = recorded_dataset_manifest.get("over_limit_rows")
-    if recorded_dataset_manifest.get("over_limit_included") is not True:
-        return None
-    if not isinstance(over_limit_rows, list) or not over_limit_rows:
-        return None
-    over_limit_row_numbers = [
-        over_limit_row.get("row_number")
-        for over_limit_row in cast(list[Mapping[str, object]], over_limit_rows)
-    ]
-    return (
-        f"저장 당시 상한 {recorded_dataset_manifest.get('max_total_tokens')} 토큰을 "
-        f"넘는 {len(over_limit_row_numbers)}행(행 번호 {over_limit_row_numbers})이 "
-        "학습에 포함됐으나 현재 전처리는 상한 초과 행을 제외한다"
-    )
-
-
 def _reject_changed_quantization(
     run_dir: str | Path,
     recorded_config: Mapping[str, object],
@@ -318,9 +318,6 @@ def validate_resume_inputs(
     differences.extend(
         _describe_config_differences(run_manifest["actual_config"], actual_config)
     )
-    over_limit_note = _describe_included_over_limit_rows(recorded_dataset_manifest)
-    if differences and over_limit_note is not None:
-        differences.append(over_limit_note)
     if differences:
         raise ResumeMismatchError(
             f"재개를 중단한다. {run_dir} 의 기록과 현재 입력이 다르다: "

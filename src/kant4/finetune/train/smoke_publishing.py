@@ -1,6 +1,3 @@
-"""목표 스텝을 완료했는지 확인하고 최종 어댑터와 토크나이저를 저장.
-로컬·Hub 재로드 결과를 실행 매니페스트에 남김"""
-
 from dataclasses import dataclass
 from typing import cast
 
@@ -46,10 +43,6 @@ from .smoke_pipeline import (
     record_pipeline_check,
 )
 
-HUB_SETTINGS_REQUIRED_MESSAGE = (
-    "설정 필요: settings.hub_repo_id 와 settings.hub_branch 를 채운 뒤 "
-    "이 셀을 실행한다."
-)
 RELOAD_STATUS_LABELS: dict[CheckStatus, str] = {
     "passed": "성공",
     "failed": "실패",
@@ -102,6 +95,13 @@ def judge_generation_status(generation: GenerationResult) -> CheckStatus:
     return "not_run" if generation["skip_reason"] else "failed"
 
 
+def judge_rag_json_status(generation: GenerationResult) -> CheckStatus:
+    rag_json_valid = generation["rag_json_valid"]
+    if rag_json_valid is None:
+        return "not_run"
+    return convert_passed_to_check_status(rag_json_valid)
+
+
 def read_trained_weight_identity(run_manifest: RunManifest) -> WeightIdentity:
     return WeightIdentity(
         run_manifest["weight_repo_id"], run_manifest["weight_revision"]
@@ -144,7 +144,6 @@ def save_final_adapter(
             "missing_files": cast(JsonValue, missing_files),
         },
     )
-    # print(f"최종 어댑터·토크나이저 저장: {run_paths.final_adapter_dir}")
     return str(run_paths.final_adapter_dir)
 
 
@@ -172,10 +171,15 @@ def verify_local_reload(
             "base_weights_restore_status": restore_status,
         },
     )
-    # print(
-    #     f"로컬 재로드 답변 ({generation_row.row_number}행): "
-    #     f"{reloaded.generation['answer_text']}"
-    # )
+    record_pipeline_check(
+        run_paths.run_manifest_path,
+        "local_reload_rag_json",
+        judge_rag_json_status(reloaded.generation),
+        {
+            "row_number": generation_row.row_number,
+            "rag_json_error": reloaded.generation["rag_json_error"],
+        },
+    )
     return reloaded.generation
 
 
@@ -219,7 +223,6 @@ def _upload_with_failure_record(
 
 def publish_to_hub(settings: SftRunSettings, run_paths: RunPaths) -> str | None:
     if not is_hub_target_configured(settings):
-        # print(HUB_SETTINGS_REQUIRED_MESSAGE)
         return None
     require_completed_run(run_paths, "Hub 업로드")
     configure_hub_timeout(settings.hub_timeout_seconds)
@@ -238,10 +241,6 @@ def publish_to_hub(settings: SftRunSettings, run_paths: RunPaths) -> str | None:
         run_paths.run_manifest_path,
         {"huggingface_commit_sha": commit_sha, "upload_status": "passed"},
     )
-    # print(
-    #     f"Hub 업로드 완료: {settings.hub_repo_id}@{settings.hub_branch} "
-    #     f"커밋 {commit_sha}"
-    # )
     return commit_sha
 
 
@@ -318,16 +317,22 @@ def _record_hub_reload(
         hub_reload_status,
         {**cast(dict[str, JsonValue], reloaded.generation), "commit_sha": commit_sha},
     )
-    summary_line = describe_reload_outcome(hub_reload_status, restore_status)
-    # print(f"Hub 커밋 {commit_sha} 재로드: {summary_line}")
-    # print(f"답변: {reloaded.generation['answer_text']}")
+    record_pipeline_check(
+        run_paths.run_manifest_path,
+        "hub_reload_rag_json",
+        judge_rag_json_status(reloaded.generation),
+        {
+            "commit_sha": commit_sha,
+            "rag_json_error": reloaded.generation["rag_json_error"],
+        },
+    )
     return HubReloadResult(
         commit_sha=commit_sha,
         hub_reload_status=hub_reload_status,
         base_weights_restore_status=restore_status,
         restored_weight_identity=reloaded.weight_identity,
         generation=reloaded.generation,
-        summary_line=summary_line,
+        summary_line=describe_reload_outcome(hub_reload_status, restore_status),
     )
 
 
@@ -335,7 +340,6 @@ def verify_hub_reload(
     settings: SftRunSettings, run_paths: RunPaths, prepared: PreparedData
 ) -> HubReloadResult | None:
     if not is_hub_target_configured(settings):
-        # print(HUB_SETTINGS_REQUIRED_MESSAGE)
         return None
     run_manifest = read_run_manifest(run_paths.run_manifest_path)
     repo_id, commit_sha = _read_uploaded_commit(run_manifest)

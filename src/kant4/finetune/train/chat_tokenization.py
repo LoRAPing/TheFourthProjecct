@@ -1,6 +1,3 @@
-"""학습 프롬프트를 만들고 입력을 토큰화합니다. 답변과 종료 토큰만 학습하도록 라벨을
-만들고, seed 기반 행 정렬·최장 샘플 우선 배치·학습 예제 해시도 처리."""
-
 import hashlib
 import json
 import random
@@ -8,24 +5,22 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol, TypedDict
 
+from kant4.rag.answering.validator import AnswerValidator
+from kant4.rag.context.assembler import SOURCE_ID_PREFIX
+from kant4.rag.prompting.answer_prompt import render_user_prompt
+from kant4.rag.prompting.instructions import SYSTEM_INSTRUCTION
+from kant4.shared_model.errors import OutputInvalidError
+from kant4.shared_model.types import ChatMessage, Chunk, ContextItem
+
 from .jsonl_source import QaRecord
 from .settings import SftRunSettings
 
 IGNORE_LABEL_ID = -100
 ENABLE_THINKING_TEMPLATE_KEYWORD = "enable_thinking"
-
-DISCLOSURE_QA_SYSTEM_INSTRUCTION = (
-    "당신은 금융 공시 문서를 읽고 질문에 답하는 도우미입니다. "
-    "주어진 공시 지문에 근거해서만 한국어로 답하세요. "
-    "지문에서 근거를 찾을 수 없으면 지문에서 확인할 수 없다고 답하세요."
-)
-
-DISCLOSURE_QA_USER_TEMPLATE = "[공시 지문]\n{context}\n\n[질문]\n{question}"
-
-
-class ChatMessage(TypedDict):
-    role: Literal["system", "user", "assistant"]
-    content: str
+TRAINING_CONTEXT_SOURCE_ID = f"{SOURCE_ID_PREFIX}1"
+TRAINING_CONTEXT_SOURCE = ""
+UNNAMED_TRAINING_CHUNK_ID = "training-context"
+UNNAMED_TRAINING_DOC_ID = "training-document"
 
 
 class ChatTokenizer(Protocol):
@@ -69,7 +64,7 @@ class PreparedRow:
 
 @dataclass(frozen=True)
 class ExcludedReason:
-    code: Literal["parse_error", "missing_fields", "empty_answer", "token_limit"]
+    code: Literal["parse_error", "missing_fields", "invalid_answer", "token_limit"]
     detail: str
     token_count: int | None = None
 
@@ -90,22 +85,59 @@ class GenerationBudget(TypedDict):
     skip_reason: str | None
 
 
-def build_disclosure_qa_user_message(context: str, question: str) -> str:
-    return DISCLOSURE_QA_USER_TEMPLATE.format(context=context, question=question)
+def compute_system_instruction_sha256() -> str:
+    return hashlib.sha256(SYSTEM_INSTRUCTION.encode("utf-8")).hexdigest()
 
 
-def build_chat_messages(
-    context: str, question: str, answer: str | None
-) -> list[ChatMessage]:
+def build_context_items(record: QaRecord) -> list[ContextItem]:
+    return [
+        ContextItem(
+            source_id=TRAINING_CONTEXT_SOURCE_ID,
+            chunk=Chunk(
+                chunk_id=record.record_id or UNNAMED_TRAINING_CHUNK_ID,
+                doc_id=record.doc_id or UNNAMED_TRAINING_DOC_ID,
+                source=TRAINING_CONTEXT_SOURCE,
+                text=record.context,
+            ),
+        )
+    ]
+
+
+def list_context_source_ids(record: QaRecord) -> list[str]:
+    return [context_item.source_id for context_item in build_context_items(record)]
+
+
+def build_chat_messages(record: QaRecord, answer: str | None) -> list[ChatMessage]:
     chat_messages = [
-        ChatMessage(role="system", content=DISCLOSURE_QA_SYSTEM_INSTRUCTION),
+        ChatMessage(role="system", content=SYSTEM_INSTRUCTION),
         ChatMessage(
-            role="user", content=build_disclosure_qa_user_message(context, question)
+            role="user",
+            content=render_user_prompt(record.question, build_context_items(record)),
         ),
     ]
     if answer is not None:
         chat_messages.append(ChatMessage(role="assistant", content=answer))
     return chat_messages
+
+
+def build_answer_target(record: QaRecord) -> str | ExcludedReason:
+    try:
+        validated_answer = AnswerValidator().validate_model_output(
+            record.reference_answer, list_context_source_ids(record)
+        )
+    except OutputInvalidError as error:
+        return ExcludedReason(code="invalid_answer", detail=error.message)
+    return json.dumps(validated_answer.model_dump(mode="json"), ensure_ascii=False)
+
+
+def _require_answer_target(record: QaRecord) -> str:
+    answer_target = build_answer_target(record)
+    if isinstance(answer_target, ExcludedReason):
+        raise ValueError(
+            f"정답이 RAG 응답 형식이 아니다({answer_target.detail}). "
+            "build_answer_target 를 통과한 행만 넘긴다."
+        )
+    return answer_target
 
 
 def _build_template_kwargs(
@@ -128,7 +160,7 @@ def _render_chat_text(
 ) -> str:
     rendered_text = tokenizer.apply_chat_template(
         [
-            {"role": chat_message["role"], "content": chat_message["content"]}
+            {"role": chat_message.role, "content": chat_message.content}
             for chat_message in chat_messages
         ],
         tokenize=False,
@@ -144,12 +176,12 @@ def _render_chat_text(
 
 
 def render_inference_prompt(
-    tokenizer: ChatTokenizer, context: str, question: str, enable_thinking: bool
+    tokenizer: ChatTokenizer, record: QaRecord, enable_thinking: bool
 ) -> InferencePrompt:
     template_kwargs = _build_template_kwargs(tokenizer, enable_thinking)
     prompt_text = _render_chat_text(
         tokenizer,
-        build_chat_messages(context, question, None),
+        build_chat_messages(record, None),
         True,
         template_kwargs,
     )
@@ -174,18 +206,19 @@ def resolve_end_of_turn_id(tokenizer: ChatTokenizer, end_of_turn_token: str) -> 
 def build_training_example(
     tokenizer: ChatTokenizer, record: QaRecord, settings: SftRunSettings
 ) -> TrainingExample | ExcludedReason:
-    prompt = render_inference_prompt(
-        tokenizer, record.context, record.question, settings.enable_thinking
-    )
-    answer_ids = tokenizer.encode(record.reference_answer, add_special_tokens=False)
-    if not answer_ids:
-        return ExcludedReason(code="empty_answer", detail="답변 토큰이 0개")
+    answer_target = build_answer_target(record)
+    if isinstance(answer_target, ExcludedReason):
+        return answer_target
+    prompt = render_inference_prompt(tokenizer, record, settings.enable_thinking)
     completion_ids = [
-        *answer_ids,
+        *tokenizer.encode(answer_target, add_special_tokens=False),
         resolve_end_of_turn_id(tokenizer, settings.end_of_turn_token),
     ]
     total_length = len(prompt.token_ids) + len(completion_ids)
-    if total_length > settings.max_total_tokens:
+    if (
+        total_length > settings.max_total_tokens
+        and not settings.include_over_limit_samples
+    ):
         return ExcludedReason(
             code="token_limit",
             detail=f"합산 {total_length} 토큰 > 상한 {settings.max_total_tokens}",
@@ -241,12 +274,10 @@ def verify_template_alignment(
     example: TrainingExample,
     settings: SftRunSettings,
 ) -> TemplateAlignmentReport:
-    prompt = render_inference_prompt(
-        tokenizer, record.context, record.question, settings.enable_thinking
-    )
+    prompt = render_inference_prompt(tokenizer, record, settings.enable_thinking)
     full_text = _render_chat_text(
         tokenizer,
-        build_chat_messages(record.context, record.question, record.reference_answer),
+        build_chat_messages(record, _require_answer_target(record)),
         False,
         _build_template_kwargs(tokenizer, settings.enable_thinking),
     )

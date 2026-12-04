@@ -1,6 +1,3 @@
-"""Unsloth로 기반 모델을 8bit로 로드하고 LoRA를 붙임. 모델·토크나이저 식별,
-학습 가능 파라미터 확인, GPU 메모리 해제"""
-
 import gc
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -8,7 +5,12 @@ from typing import Literal, Protocol, TypedDict
 
 import torch
 from peft import PeftModel
-from transformers import AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
+from transformers import (
+    AutoConfig,
+    AutoTokenizer,
+    PreTrainedModel,
+    PreTrainedTokenizerBase,
+)
 
 from .hub_publishing import COMMIT_SHA_PATTERN, configure_hub_timeout
 from .session_check import FreeVramReport, read_free_vram
@@ -140,16 +142,46 @@ def describe_quantization(model: ConfiguredModule) -> QuantizationReport:
     )
 
 
-def load_quantized_base_model(settings: SftRunSettings) -> LoadedBaseModel:
+def read_max_position_embeddings(settings: SftRunSettings) -> int:
+    model_config = AutoConfig.from_pretrained(
+        settings.model_id, revision=settings.model_revision
+    )
+    max_position_embeddings = getattr(model_config, "max_position_embeddings", None)
+    if not isinstance(max_position_embeddings, int):
+        raise ValueError(
+            f"{settings.model_id} 설정에서 max_position_embeddings 를 읽지 못했다"
+            f"({max_position_embeddings!r}). 학습 길이를 검증할 수 없어 로드를 "
+            "멈춘다. settings.model_id·model_revision 을 확인한다."
+        )
+    return max_position_embeddings
+
+
+def reject_unsupported_sequence_length(
+    settings: SftRunSettings, max_seq_length: int
+) -> None:
+    max_position_embeddings = read_max_position_embeddings(settings)
+    if max_seq_length > max_position_embeddings:
+        raise ValueError(
+            f"학습 길이 {max_seq_length} 토큰이 {settings.model_id} 의 "
+            f"max_position_embeddings {max_position_embeddings} 를 넘는다. "
+            "1번 설정 셀에서 include_over_limit_samples=False 로 "
+            "max_total_tokens 를 넘는 행을 제외한 뒤 다시 실행한다."
+        )
+
+
+def load_quantized_base_model(
+    settings: SftRunSettings, max_seq_length: int
+) -> LoadedBaseModel:
     from unsloth import FastLanguageModel
 
     configure_hub_timeout(settings.hub_timeout_seconds)
+    reject_unsupported_sequence_length(settings, max_seq_length)
     loaded_model: PreTrainedModel
     loader_tokenizer: PreTrainedTokenizerBase
     loaded_model, loader_tokenizer = FastLanguageModel.from_pretrained(
         model_name=settings.model_id,
         revision=settings.model_revision,
-        max_seq_length=settings.max_total_tokens,
+        max_seq_length=max_seq_length,
         dtype=torch.bfloat16 if settings.bf16 else None,
         load_in_8bit=True,
         load_in_4bit=False,
@@ -217,8 +249,9 @@ def load_training_session(
     settings: SftRunSettings,
     profile: TrainProfile,
     approved_tokenizer: PreTrainedTokenizerBase,
+    training_max_length: int,
 ) -> TrainingSession:
-    base_model = load_quantized_base_model(settings)
+    base_model = load_quantized_base_model(settings, training_max_length)
     if not verify_loader_tokenizer_matches(
         approved_tokenizer, base_model.loader_tokenizer
     ):

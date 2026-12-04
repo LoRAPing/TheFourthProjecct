@@ -1,7 +1,3 @@
-"""같은 데이터·seed·프로필에서 optimizer만 바꿔 각 실험을 실행하고,
-매니페스트와 비교 표를 만듬"""
-
-
 import dataclasses
 import logging
 from dataclasses import dataclass, field
@@ -233,7 +229,9 @@ def _build_empty_comparison(context: ComparisonContext) -> OptimizerComparison:
 def _build_wandb_target(
     context: ComparisonContext, experiment: OptimizerExperiment
 ) -> WandbRunTarget:
-    actual_config = build_actual_config(experiment.settings, context.profile)
+    actual_config = build_actual_config(
+        experiment.settings, context.profile, context.prepared.training_max_length
+    )
     return WandbRunTarget(
         project=context.settings.wandb_project,
         group=context.comparison_id,
@@ -319,6 +317,7 @@ def _run_experiment_trainer(
             ordered_rows=context.prepared.ordered_rows,
             collator=build_recording_collator(context.tokenizer),
             callbacks=[metrics_callback],
+            training_max_length=context.prepared.training_max_length,
         ),
         experiment.settings,
         context.profile,
@@ -478,7 +477,10 @@ def _execute_experiment(
 ) -> OptimizerExperimentResult:
     reset_peak_vram_stats()
     loaded_session = load_attempt_session(
-        experiment.settings, context.profile, context.tokenizer
+        experiment.settings,
+        context.profile,
+        context.tokenizer,
+        context.prepared.training_max_length,
     )
     if isinstance(loaded_session, AttemptFailure):
         return _build_untrained_result(

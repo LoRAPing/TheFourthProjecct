@@ -38,6 +38,7 @@ from kant4.finetune.train.smoke_publishing import (
     describe_reload_outcome,
     is_hub_target_configured,
     judge_generation_status,
+    judge_rag_json_status,
     publish_to_hub,
     read_trained_weight_identity,
     require_completed_run,
@@ -45,6 +46,7 @@ from kant4.finetune.train.smoke_publishing import (
     verify_hub_reload,
     verify_local_reload,
 )
+from tests.finetune.train.conftest import SMOKE_RAG_ANSWER
 from tests.finetune.train.fakes import (
     FakeBranch,
     FakeCommit,
@@ -70,7 +72,9 @@ def mark_run_completed(settings: SftRunSettings, run_paths: RunPaths) -> None:
 
 
 def build_generation(
-    answer_text: str | None, skip_reason: str | None = None
+    answer_text: str | None,
+    skip_reason: str | None = None,
+    rag_json_valid: bool | None = None,
 ) -> GenerationResult:
     return GenerationResult(
         record_id="q1",
@@ -80,6 +84,8 @@ def build_generation(
         generated_token_count=3 if answer_text else 0,
         stopped_by_end_token=True,
         answer_text=answer_text,
+        rag_json_valid=rag_json_valid,
+        rag_json_error="모델 출력이 형식을 어겼다" if rag_json_valid is False else None,
     )
 
 
@@ -212,6 +218,20 @@ def test_judge_generation_status_separates_skip_from_failure(
     assert judge_generation_status(generation) == expected
 
 
+@pytest.mark.parametrize(
+    ("generation", "expected"),
+    [
+        (build_generation(SMOKE_RAG_ANSWER, rag_json_valid=True), "passed"),
+        (build_generation("12.5% 증가", rag_json_valid=False), "failed"),
+        (build_generation(None, "출력 예산 부족"), "not_run"),
+    ],
+)
+def test_judge_rag_json_status_reads_validation_result(
+    generation: GenerationResult, expected: str
+) -> None:
+    assert judge_rag_json_status(generation) == expected
+
+
 def test_publish_and_hub_cells_skip_without_target(
     smoke_settings: SftRunSettings, started_run: tuple[PreparedData, RunPaths]
 ) -> None:
@@ -293,7 +313,8 @@ def patch_hub_reload_steps_recording_downloads(
         settings: SftRunSettings, adapter_dir: str | Path, record: QaRecord
     ) -> ReloadedGeneration:
         return ReloadedGeneration(
-            WeightIdentity("Qwen/Qwen3-14B", None), build_generation("12.5% 증가")
+            WeightIdentity("Qwen/Qwen3-14B", None),
+            build_generation(SMOKE_RAG_ANSWER, rag_json_valid=True),
         )
 
     monkeypatch.setattr(
@@ -333,6 +354,10 @@ def test_verify_hub_reload_records_reload_and_restore_separately(
         "unverified",
     )
     assert run_manifest["restored_weight_repo_id"] == "Qwen/Qwen3-14B"
+    assert run_manifest["pipeline_checks"]["hub_reload_rag_json"] == {
+        "status": "passed",
+        "detail": {"commit_sha": COMMIT_SHA, "rag_json_error": None},
+    }
     assert (
         reload_result.summary_line
         == "어댑터 재로드·생성 성공 / 동일 기반 가중치 복원 미확인"
@@ -363,7 +388,9 @@ def test_read_trained_weight_identity_reads_run_manifest(
 def patch_tiny_inference_loader_recording_models(
     monkeypatch: pytest.MonkeyPatch, tokenizer: PreTrainedTokenizerFast
 ) -> list[PeftModel]:
-    def load_tiny_base_model(settings: SftRunSettings) -> LoadedBaseModel:
+    def load_tiny_base_model(
+        settings: SftRunSettings, max_seq_length: int
+    ) -> LoadedBaseModel:
         return LoadedBaseModel(
             model=build_tiny_base_model(tokenizer),
             loader_tokenizer=tokenizer,
@@ -418,7 +445,14 @@ def test_save_and_local_reload_use_saved_adapter_and_tokenizer_on_cpu(
 
     pipeline_checks = read_run_manifest(run_paths.run_manifest_path)["pipeline_checks"]
     reload_detail = pipeline_checks["local_reload_generation"]["detail"]
+    rag_json_check = pipeline_checks["local_reload_rag_json"]
     assert final_adapter_dir == str(run_paths.final_adapter_dir)
+    assert generation["rag_json_valid"] is False
+    assert rag_json_check["status"] == "failed"
+    assert (
+        read_json_object_field(rag_json_check["detail"], "rag_json_error")
+        == (generation["rag_json_error"])
+    )
     assert pipeline_checks["final_adapter_saved"]["status"] == "passed"
     assert 1 <= generation["generated_token_count"] <= smoke_settings.max_new_tokens
     assert len(inference_models) == 1

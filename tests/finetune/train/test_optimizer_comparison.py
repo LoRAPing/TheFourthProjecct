@@ -176,6 +176,7 @@ def fake_comparison(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         calls.loads.append(profile)
         return build_stub_session(tiny_lora_model_factory())
@@ -407,6 +408,7 @@ def test_run_optimizer_comparison_records_model_load_oom_and_continues(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         load_result = load_results.pop(0)
         if isinstance(load_result, RuntimeError):
@@ -572,6 +574,7 @@ def test_optimizer_comparison_trains_tiny_model_and_counts_non_padding_tokens_on
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         return build_stub_session(tiny_lora_model_factory())
 
@@ -741,6 +744,7 @@ def test_run_optimizer_comparison_records_load_error_and_runs_next_optimizer(
         settings: SftRunSettings,
         profile: TrainProfile,
         tokenizer: PreTrainedTokenizerBase,
+        training_max_length: int,
     ) -> TrainingSession:
         load_result = load_results.pop(0)
         if isinstance(load_result, OSError):

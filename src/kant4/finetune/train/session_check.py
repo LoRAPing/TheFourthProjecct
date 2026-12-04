@@ -1,5 +1,3 @@
-"""GPU 종류, BF16 지원, 가용·최대 VRAM, 라이브러리 버전, 저장 공간과 재개 경로를 확인"""
-
 import importlib.metadata
 import platform
 import re

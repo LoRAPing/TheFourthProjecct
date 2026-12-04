@@ -56,6 +56,8 @@ def test_sft_run_settings_defaults_compare_two_optimizers_without_wandb() -> Non
     settings = SftRunSettings(dataset_path="x.jsonl", dataset_type="raw_test")
 
     assert settings.optimizer == "adamw_torch"
+    assert settings.run_name_prefix == "lora-sft"
+    assert settings.include_over_limit_samples is True
     assert settings.comparison_optimizers == ("adamw_torch", "adamw_8bit")
     assert (settings.comparison_steps, settings.report_to) == (25, "none")
     assert settings.wandb_api_key_secret_name == "WANDB_API_KEY"
@@ -79,7 +81,7 @@ def test_build_profile_record_round_trips_to_train_profile() -> None:
 def test_build_actual_config_records_profile_and_fixed_settings(
     sft_settings: SftRunSettings,
 ) -> None:
-    actual_config = build_actual_config(sft_settings, TrainProfile(4, 4, 64, 64))
+    actual_config = build_actual_config(sft_settings, TrainProfile(4, 4, 64, 64), 4097)
 
     assert actual_config["micro_batch_size"] == 4
     assert actual_config["gradient_accumulation_steps"] == 4
@@ -87,7 +89,7 @@ def test_build_actual_config_records_profile_and_fixed_settings(
     assert actual_config["lora_rank"] == actual_config["lora_alpha"] == 64
     assert actual_config["lora_target_modules"] == list(DEFAULT_LORA_TARGET_MODULES)
     assert actual_config["max_total_tokens"] == 4096
-    assert "training_max_length" not in actual_config
+    assert actual_config["training_max_length"] == 4097
     assert actual_config["learning_rate"] == 1e-4
     assert actual_config["lora_dropout"] == 0.0
     assert actual_config["quantization"] == "int8"
@@ -128,7 +130,9 @@ def test_build_actual_config_uses_resolved_tokenizer_source() -> None:
         dataset_path="x.jsonl", dataset_type="raw_test", model_revision="c" * 40
     )
 
-    actual_config = build_actual_config(settings, build_train_profile(settings))
+    actual_config = build_actual_config(
+        settings, build_train_profile(settings), settings.max_total_tokens
+    )
 
     assert (actual_config["tokenizer_id"], actual_config["tokenizer_revision"]) == (
         "unsloth/Qwen3-14B",

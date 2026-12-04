@@ -17,6 +17,7 @@ from transformers import (
 from trl.trainer.sft_trainer import SFTTrainer
 
 from kant4.finetune.train import sft_training
+from kant4.finetune.train.batch_verification import compare_examples_with_batch
 from kant4.finetune.train.chat_tokenization import PreparedRow, TrainingExample
 from kant4.finetune.train.jsonl_source import QaRecord
 from kant4.finetune.train.manifests import read_run_manifest
@@ -46,7 +47,13 @@ from kant4.finetune.train.sft_training import (
 )
 from kant4.finetune.train.smoke_pipeline import prepare_training_data, start_run
 from tests.finetune.train.fakes import FakeQwenTokenizer
-from tests.finetune.train.stack_builders import TINY_PAD_TOKEN, read_token_id
+from tests.finetune.train.stack_builders import (
+    TINY_END_OF_TURN_TOKEN,
+    TINY_PAD_TOKEN,
+    read_token_id,
+)
+
+OVER_LIMIT_LENGTH = 4097
 
 
 def build_prepared_row(
@@ -169,7 +176,9 @@ def test_build_sft_config_sets_trl_fields(
     monkeypatch.setattr(training_args, "is_torch_bf16_gpu_available", lambda: True)
     profile = TrainProfile(4, 4, 64, 64)
 
-    sft_config = build_sft_config(sft_settings, profile, tmp_path / "checkpoints")
+    sft_config = build_sft_config(
+        sft_settings, profile, tmp_path / "checkpoints", OVER_LIMIT_LENGTH
+    )
 
     assert (
         sft_config.per_device_train_batch_size,
@@ -191,7 +200,7 @@ def test_build_sft_config_sets_trl_fields(
     assert sft_config.train_sampling_strategy == "sequential"
     assert (sft_config.seed, sft_config.data_seed) == (3407, 3407)
     assert (sft_config.max_length, sft_config.packing, sft_config.padding_free) == (
-        4096,
+        OVER_LIMIT_LENGTH,
         False,
         False,
     )
@@ -210,7 +219,7 @@ def test_build_sft_config_applies_comparison_trainer_options(
     profile = TrainProfile(4, 4, 64, 64)
     comparison_options = SftTrainerOptions(
         report_to="wandb",
-        run_name="qlora-sft-adamw_torch-run",
+        run_name="lora-sft-adamw_torch-run",
         save_checkpoints=False,
         count_non_padding_tokens=True,
     )
@@ -219,13 +228,54 @@ def test_build_sft_config_applies_comparison_trainer_options(
         dataclasses.replace(sft_settings, bf16=False),
         profile,
         tmp_path / "checkpoints",
+        sft_settings.max_total_tokens,
         comparison_options,
     )
 
     assert sft_config.report_to == ["wandb"]
-    assert sft_config.run_name == "qlora-sft-adamw_torch-run"
+    assert sft_config.run_name == "lora-sft-adamw_torch-run"
     assert sft_config.save_strategy == "no"
     assert sft_config.include_num_input_tokens_seen == "non_padding"
+
+
+def test_build_sft_trainer_feeds_over_limit_example_without_truncation(
+    tmp_path: Path,
+    sft_settings: SftRunSettings,
+    tiny_chat_tokenizer: PreTrainedTokenizerFast,
+    tiny_lora_model_factory: Callable[[], PeftModel],
+) -> None:
+    end_of_turn_id = read_token_id(tiny_chat_tokenizer, TINY_END_OF_TURN_TOKEN)
+    over_limit_row = build_prepared_row(
+        1, [7] * (OVER_LIMIT_LENGTH - 1) + [end_of_turn_id], 4000
+    )
+    collator = build_recording_collator(tiny_chat_tokenizer)
+    trainer = build_sft_trainer(
+        SftTrainerParts(
+            model=tiny_lora_model_factory(),
+            tokenizer=tiny_chat_tokenizer,
+            ordered_rows=[over_limit_row],
+            collator=collator,
+            callbacks=[],
+            training_max_length=OVER_LIMIT_LENGTH,
+        ),
+        dataclasses.replace(sft_settings, bf16=False),
+        TrainProfile(1, 1, 2, 2),
+        tmp_path / "checkpoints",
+    )
+
+    first_batch = next(iter(trainer.get_train_dataloader()))
+
+    assert trainer.args.max_length == OVER_LIMIT_LENGTH
+    assert first_batch["input_ids"].shape[1] == OVER_LIMIT_LENGTH
+    assert collator.captured_batch is not None
+    comparisons = compare_examples_with_batch(
+        [over_limit_row.example],
+        collator.captured_batch,
+        end_of_turn_id,
+        OVER_LIMIT_LENGTH,
+    )
+    assert [comparison["passed"] for comparison in comparisons] == [True]
+    assert comparisons[0]["batch_token_count"] == OVER_LIMIT_LENGTH
 
 
 def test_build_training_dataset_keeps_only_token_columns_in_order() -> None:
@@ -372,6 +422,7 @@ def test_run_trainer_detects_nan_loss_from_real_trainer_on_cpu(
             ordered_rows=prepared.ordered_rows,
             collator=build_recording_collator(tiny_chat_tokenizer),
             callbacks=[],
+            training_max_length=prepared.training_max_length,
         ),
         nan_settings,
         TrainProfile(1, 16, 64, 64),

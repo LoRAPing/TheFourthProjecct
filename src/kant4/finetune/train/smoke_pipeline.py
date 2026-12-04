@@ -1,7 +1,5 @@
-"""스모크 실행의 순서를 연결. 전처리에서 4,096토큰 초과 행을 제외하고,
-선택한 프로필을 한 번 실행하며, 체크포인트가 있으면 저장 당시 설정으로 재개"""
-
 import dataclasses
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -44,6 +42,7 @@ from .manifests import (
     DatasetManifest,
     DatasetRowSummary,
     ExcludedRow,
+    OverLimitRow,
     PipelineCheck,
     ResumeMismatchError,
     ResumeRejectionCheck,
@@ -122,7 +121,8 @@ RESUME_PEAK_VRAM_BASIS_REUSED_MODEL = (
 OOM_SETTINGS_GUIDANCE = (
     "다시 시도하지 않고 끝낸다. 1번 설정 셀에서 micro_batch_size 를 줄이고 "
     "gradient_accumulation_steps 를 늘리거나(유효 배치 유지), "
-    "lora_rank·lora_alpha 를 낮춘 뒤 1~8번 셀을 다시 실행해 새 실행을 시작한다."
+    "lora_rank·lora_alpha 를 낮추거나, include_over_limit_samples=False 로 "
+    "max_total_tokens 를 넘는 행을 제외한 뒤 1~8번 셀을 다시 실행해 새 실행을 시작한다."
 )
 RESTART_GUIDANCE = "런타임을 다시 시작한 뒤 1~8번 셀을 실행한다."
 
@@ -147,6 +147,7 @@ class PreparedData:
     template_alignment: TemplateAlignmentReport
     end_of_turn_id: int
     longest_example_length: int
+    training_max_length: int
 
 
 @dataclass(frozen=True)
@@ -267,28 +268,48 @@ def split_source_rows(
         if isinstance(classified_row, PreparedRow):
             prepared_rows.append(classified_row)
         else:
-            # print(
-            #     f"제외: {classified_row['row_number']}행 "
-            #     f"id={classified_row['record_id']} "
-            #     f"사유={classified_row['reason']}"
-            # )
             excluded_rows.append(classified_row)
     return prepared_rows, excluded_rows
 
 
-# def _warn_about_small_or_short_data(
-#     settings: SftRunSettings, valid_count: int, longest_example_length: int
-# ) -> None:
-#     if valid_count < settings.min_valid_samples:
-#         print(
-#             f"경고: 유효 행 {valid_count}건 < 최소 {settings.min_valid_samples}건. "
-#             "마이크로배치 8 확인이 되지 않는다."
-#         )
-#     if longest_example_length < settings.long_sample_min_tokens:
-#         print(
-#             f"경고: 가장 긴 샘플 {longest_example_length} 토큰 < 기준 "
-#             f"{settings.long_sample_min_tokens} 토큰. 긴 배치 검증이 되지 않는다."
-#         )
+def _count_excluded_reasons(excluded_rows: Sequence[ExcludedRow]) -> dict[str, int]:
+    return dict(
+        Counter(
+            excluded_row["reason"].partition(":")[0] for excluded_row in excluded_rows
+        )
+    )
+
+
+def _list_over_limit_rows(
+    prepared_rows: Sequence[PreparedRow],
+    excluded_rows: Sequence[ExcludedRow],
+    selected_row_numbers: Sequence[int],
+    max_total_tokens: int,
+) -> list[OverLimitRow]:
+    selected_numbers = set(selected_row_numbers)
+    counted_rows = [
+        *(
+            (row.row_number, row.record.record_id, len(row.example.input_ids))
+            for row in prepared_rows
+        ),
+        *(
+            (row["row_number"], row["record_id"], token_count)
+            for row in excluded_rows
+            if (token_count := row["token_count"]) is not None
+        ),
+    ]
+    return [
+        OverLimitRow(
+            row_number=row_number,
+            record_id=record_id,
+            token_count=token_count,
+            included=row_number in selected_numbers,
+        )
+        for row_number, record_id, token_count in sorted(
+            counted_rows, key=lambda counted_row: counted_row[0]
+        )
+        if token_count > max_total_tokens
+    ]
 
 
 def prepare_training_data(
@@ -299,8 +320,9 @@ def prepare_training_data(
     prepared_rows, excluded_rows = split_source_rows(source_rows, tokenizer, settings)
     if not prepared_rows:
         raise ValueError(
-            f"{settings.dataset_path} 에 유효한 학습 행이 없다. "
-            "위에 출력한 제외 사유를 확인한다."
+            f"{settings.dataset_path} 에 유효한 학습 행이 없다. 제외 사유별 행 수: "
+            f"{_count_excluded_reasons(excluded_rows)}. reference_answer 가 "
+            "네 키 RAG 응답 JSON 문자열인지 확인한다."
         )
     ordered_rows = order_training_rows(
         prepared_rows, settings.data_seed, settings.max_train_samples
@@ -311,27 +333,33 @@ def prepare_training_data(
     if not template_alignment["passed"]:
         raise ValueError(f"학습·추론 템플릿 정렬 검사가 실패했다: {template_alignment}")
     longest_example_length = len(ordered_rows[0].example.input_ids)
-    # _warn_about_small_or_short_data(
-    #     settings, len(prepared_rows), longest_example_length
-    # )
+    selected_row_numbers = [prepared_row.row_number for prepared_row in ordered_rows]
+    row_summary = DatasetRowSummary(
+        total_samples=len(source_rows),
+        valid_samples=len(prepared_rows),
+        excluded_rows=excluded_rows,
+        over_limit_rows=_list_over_limit_rows(
+            prepared_rows,
+            excluded_rows,
+            selected_row_numbers,
+            settings.max_total_tokens,
+        ),
+    )
     return PreparedData(
         file_sha256=file_sha256,
         ordered_rows=ordered_rows,
-        selected_row_numbers=[prepared_row.row_number for prepared_row in ordered_rows],
+        selected_row_numbers=selected_row_numbers,
         dataset_manifest=build_dataset_manifest(
             settings,
             file_sha256,
-            DatasetRowSummary(
-                total_samples=len(source_rows),
-                valid_samples=len(prepared_rows),
-                excluded_rows=excluded_rows,
-            ),
+            row_summary,
             datetime.now(UTC),
             compute_training_examples_sha256(ordered_rows),
         ),
         template_alignment=template_alignment,
         end_of_turn_id=resolve_end_of_turn_id(tokenizer, settings.end_of_turn_token),
         longest_example_length=longest_example_length,
+        training_max_length=max(settings.max_total_tokens, longest_example_length),
     )
 
 
@@ -389,8 +417,12 @@ def build_initial_run_manifest(
         framework=FRAMEWORK_NAME,
         training_method=TRAINING_METHOD,
         quantization={},
-        requested_config=build_actual_config(settings, build_train_profile(settings)),
-        actual_config=build_actual_config(settings, profile),
+        requested_config=build_actual_config(
+            settings, build_train_profile(settings), prepared.training_max_length
+        ),
+        actual_config=build_actual_config(
+            settings, profile, prepared.training_max_length
+        ),
         environment=cast(JsonObject, environment),
         training_steps=None,
         peak_vram_gib=None,
@@ -435,10 +467,6 @@ def start_run(
         run_paths.run_manifest_path,
         build_initial_run_manifest(settings, prepared, profile, run_paths, environment),
     )
-    # print(
-    #     f"새 실행: {run_paths.run_dir} "
-    #     f"({choice.label}: {choice.profile}, 사유: {choice.reason})"
-    # )
     return run_paths
 
 
@@ -453,10 +481,15 @@ def _build_outcome_changes(outcome: TrainingOutcome | None) -> dict[str, JsonVal
 
 
 def load_attempt_session(
-    settings: SftRunSettings, profile: TrainProfile, tokenizer: PreTrainedTokenizerBase
+    settings: SftRunSettings,
+    profile: TrainProfile,
+    tokenizer: PreTrainedTokenizerBase,
+    training_max_length: int,
 ) -> TrainingSession | AttemptFailure:
     try:
-        loaded_session = load_training_session(settings, profile, tokenizer)
+        loaded_session = load_training_session(
+            settings, profile, tokenizer, training_max_length
+        )
     except RuntimeError as error:
         if not is_out_of_memory_error(error):
             raise
@@ -520,6 +553,7 @@ def _train_first_steps(
             ordered_rows=run_context.prepared.ordered_rows,
             collator=collator,
             callbacks=callbacks,
+            training_max_length=run_context.prepared.training_max_length,
         ),
         settings,
         run_context.profile,
@@ -561,7 +595,6 @@ def _record_batch_check(
     prepared: PreparedData,
     profile: TrainProfile,
     captured_batch: CapturedBatch | None,
-    max_total_tokens: int,
 ) -> None:
     if captured_batch is None:
         record_pipeline_check(
@@ -576,7 +609,7 @@ def _record_batch_check(
         [prepared_row.example for prepared_row in prepared.ordered_rows],
         captured_batch,
         prepared.end_of_turn_id,
-        max_total_tokens,
+        prepared.training_max_length,
     )
     batch_rows = len(captured_batch["input_ids"])
     record_pipeline_check(
@@ -653,7 +686,6 @@ def _finish_failed_attempt(
         f"{failure.error_summary} "
         f"/ peak reserved {peak_vram['peak_reserved_gib']} GiB ({peak_vram['basis']})"
     )
-    # print(message)
     return ProfileAttemptResult(
         status=failure.outcome,
         run_paths=run_paths,
@@ -690,11 +722,7 @@ def _finish_passed_attempt(
         cast(JsonValue, {**outcome, "profile": build_profile_record(profile)}),
     )
     _record_batch_check(
-        run_paths,
-        run_context.prepared,
-        profile,
-        first_steps.captured_batch,
-        settings.max_total_tokens,
+        run_paths, run_context.prepared, profile, first_steps.captured_batch
     )
     _record_checkpoint_check(run_paths, "checkpoint_saved", outcome["global_step"])
     message = (
@@ -703,7 +731,6 @@ def _finish_passed_attempt(
         f"loss {outcome['final_loss']}"
         f" / peak reserved {peak_vram['peak_reserved_gib']} GiB ({peak_vram['basis']})"
     )
-    # print(message)
     return message
 
 
@@ -711,7 +738,10 @@ def _execute_profile_attempt(run_context: TrainingRunContext) -> ProfileAttemptR
     run_paths = run_context.run_paths
     reset_peak_vram_stats()
     loaded_session = load_attempt_session(
-        run_context.settings, run_context.profile, run_context.tokenizer
+        run_context.settings,
+        run_context.profile,
+        run_context.tokenizer,
+        run_context.prepared.training_max_length,
     )
     if isinstance(loaded_session, AttemptFailure):
         peak_vram = read_peak_vram(ATTEMPT_PEAK_VRAM_BASIS)
@@ -849,6 +879,7 @@ def _continue_training(
             ordered_rows=run_context.prepared.ordered_rows,
             collator=build_recording_collator(run_context.tokenizer),
             callbacks=[TrainingProgressCallback(run_paths.run_manifest_path)],
+            training_max_length=run_context.prepared.training_max_length,
         ),
         run_context.settings,
         run_context.profile,
@@ -913,10 +944,6 @@ def _finish_resume(
     _record_checkpoint_check(
         run_paths, "final_checkpoint_saved", outcome["global_step"]
     )
-    # print(
-    #     f"재개 결과: global_step {outcome['global_step']} "
-    #     f"/ 목표 {settings.total_steps}"
-    # )
     return reached_total_steps
 
 
@@ -927,7 +954,10 @@ def _load_matching_resume_session(
 ) -> TrainingSession:
     if session is None:
         session = load_training_session(
-            run_context.settings, run_context.profile, run_context.tokenizer
+            run_context.settings,
+            run_context.profile,
+            run_context.tokenizer,
+            run_context.prepared.training_max_length,
         )
     recorded_identity = WeightIdentity(
         recorded_manifest["weight_repo_id"], recorded_manifest["weight_revision"]
@@ -960,7 +990,7 @@ def resume_run(
         run_paths.run_dir,
         prepared.dataset_manifest,
         prepared.selected_row_numbers,
-        build_actual_config(settings, profile),
+        build_actual_config(settings, profile, prepared.training_max_length),
     )
     reset_peak_vram_stats()
     peak_basis = (

@@ -3,10 +3,6 @@ from peft import LoraConfig, PeftModel, get_peft_model
 from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
 
-from kant4.finetune.train.chat_tokenization import (
-    DISCLOSURE_QA_SYSTEM_INSTRUCTION,
-    DISCLOSURE_QA_USER_TEMPLATE,
-)
 from kant4.finetune.train.model_setup import (
     QuantizationReport,
     TrainableParameterReport,
@@ -16,6 +12,7 @@ from kant4.finetune.train.session_check import (
     SessionReport,
     StorageStatus,
 )
+from kant4.rag.prompting.instructions import SYSTEM_INSTRUCTION
 
 TINY_PAD_TOKEN = "<|endoftext|>"
 TINY_END_OF_TURN_TOKEN = "<|im_end|>"
@@ -64,7 +61,7 @@ def build_tiny_chat_tokenizer() -> PreTrainedTokenizerFast:
         set(map(chr, range(32, 127)))
         | {"\n"}
         | set(map(chr, range(0xAC00, 0xD7A4)))
-        | set(DISCLOSURE_QA_SYSTEM_INSTRUCTION + DISCLOSURE_QA_USER_TEMPLATE)
+        | set(SYSTEM_INSTRUCTION)
     )
     vocabulary = {
         token: index for index, token in enumerate([*TINY_SPECIAL_TOKENS, *characters])

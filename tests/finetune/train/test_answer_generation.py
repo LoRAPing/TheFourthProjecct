@@ -1,4 +1,5 @@
 import dataclasses
+import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -14,6 +15,7 @@ from kant4.finetune.train.answer_generation import (
     GenerationResult,
     InferenceModel,
     choose_generation_row,
+    find_rag_json_error,
     generate_answer,
     generate_with_saved_adapter,
     load_adapter_for_inference,
@@ -28,7 +30,16 @@ from tests.finetune.train.stack_builders import (
     read_token_id,
 )
 
-RECORD = QaRecord("영업이익 1,234억 원", "영업이익은?", "1,234억 원", "q1", None)
+VALID_RAG_ANSWER = json.dumps(
+    {
+        "status": "answered",
+        "answer": "1,234억 원",
+        "reason": "S1 에 영업이익이 있다.",
+        "source_ids": ["S1"],
+    },
+    ensure_ascii=False,
+)
+RECORD = QaRecord("영업이익 1,234억 원", "영업이익은?", VALID_RAG_ANSWER, "q1", None)
 TRAINED_IDENTITY = WeightIdentity("Qwen/Qwen3-14B", None)
 FIXED_GENERATION = GenerationResult(
     record_id="q1",
@@ -38,6 +49,8 @@ FIXED_GENERATION = GenerationResult(
     generated_token_count=3,
     stopped_by_end_token=True,
     answer_text="모델 답변",
+    rag_json_valid=False,
+    rag_json_error="모델 출력이 형식을 어겼다 ((전체): json_invalid)",
 )
 
 
@@ -74,12 +87,51 @@ def test_choose_generation_row_picks_shortest_prompt() -> None:
         choose_generation_row([])
 
 
+def build_answer_model(
+    tokenizer: PreTrainedTokenizerFast, answer_text: str
+) -> FakeGenerationModel:
+    answer_ids = tokenizer.encode(answer_text, add_special_tokens=False)
+    end_of_turn_id = read_token_id(tokenizer, TINY_END_OF_TURN_TOKEN)
+    return FakeGenerationModel([*answer_ids, end_of_turn_id])
+
+
+@pytest.mark.parametrize(
+    ("answer_text", "expected_error"),
+    [
+        (VALID_RAG_ANSWER, None),
+        ("1,234억 원", "모델 출력이 형식을 어겼다"),
+        (VALID_RAG_ANSWER.replace('"S1"', '"S9"'), "이번 문맥에 없는 source_id: S9"),
+    ],
+)
+def test_find_rag_json_error_validates_against_rendered_source_ids(
+    answer_text: str, expected_error: str | None
+) -> None:
+    rag_json_error = find_rag_json_error(answer_text, RECORD)
+
+    if expected_error is None:
+        assert rag_json_error is None
+    else:
+        assert rag_json_error is not None
+        assert rag_json_error.startswith(expected_error)
+
+
+def test_generate_answer_marks_rag_json_answer_as_valid(
+    tiny_chat_tokenizer: PreTrainedTokenizerFast, sft_settings: SftRunSettings
+) -> None:
+    model = build_answer_model(tiny_chat_tokenizer, VALID_RAG_ANSWER)
+
+    generation = generate_answer(model, tiny_chat_tokenizer, RECORD, sft_settings)
+
+    assert generation["answer_text"] == VALID_RAG_ANSWER
+    assert (generation["rag_json_valid"], generation["rag_json_error"]) == (True, None)
+
+
 def test_generate_answer_decodes_only_new_tokens_within_budget(
     tiny_chat_tokenizer: PreTrainedTokenizerFast, sft_settings: SftRunSettings
 ) -> None:
     answer_ids = tiny_chat_tokenizer.encode("1,234억 원", add_special_tokens=False)
     end_of_turn_id = read_token_id(tiny_chat_tokenizer, TINY_END_OF_TURN_TOKEN)
-    model = FakeGenerationModel([*answer_ids, end_of_turn_id])
+    model = build_answer_model(tiny_chat_tokenizer, "1,234억 원")
 
     generation = generate_answer(model, tiny_chat_tokenizer, RECORD, sft_settings)
 
@@ -88,6 +140,9 @@ def test_generate_answer_decodes_only_new_tokens_within_budget(
     prompt_ids = generate_options["input_ids"]
     assert isinstance(prompt_ids, torch.Tensor)
     assert generation["answer_text"] == "1,234억 원"
+    assert generation["rag_json_valid"] is False
+    assert generation["rag_json_error"] is not None
+    assert "형식을 어겼다" in generation["rag_json_error"]
     assert generation["generated_token_count"] == len(answer_ids) + 1
     assert generation["stopped_by_end_token"] is True
     assert generate_options["max_new_tokens"] == generation["max_new_tokens"] == 512
@@ -109,6 +164,7 @@ def test_generate_answer_skips_call_when_budget_is_too_small(
     skip_reason = generation["skip_reason"]
     assert model.generate_options is None
     assert generation["answer_text"] is None
+    assert (generation["rag_json_valid"], generation["rag_json_error"]) == (None, None)
     assert skip_reason is not None
     assert "최소 64 토큰" in skip_reason
 
@@ -121,7 +177,10 @@ def patch_adapter_loaders_recording_calls(
 ) -> list[object]:
     calls: list[object] = []
 
-    def load_base_model(settings: SftRunSettings) -> LoadedBaseModel:
+    def load_base_model(
+        settings: SftRunSettings, max_seq_length: int
+    ) -> LoadedBaseModel:
+        calls.append(max_seq_length)
         return LoadedBaseModel(
             base_model, tokenizer, TRAINED_IDENTITY, QUANTIZATION_STUB
         )
@@ -172,6 +231,7 @@ def test_load_adapter_for_inference_applies_adapter_to_same_base_path(
     inference_model = load_adapter_for_inference(sft_settings, "final_adapter")
 
     assert calls == [
+        sft_settings.max_total_tokens,
         (base_model, "final_adapter", False),
         adapter_model,
         "final_adapter",

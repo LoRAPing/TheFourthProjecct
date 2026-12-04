@@ -1,5 +1,3 @@
-"""실행에 사용할 프로필 하나를 선택하고, OOM 예외를 판별하고, 실행 ID 제작"""
-
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal

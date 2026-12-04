@@ -1,6 +1,3 @@
-"""	JSONL을 읽고 원본 줄 번호를 붙임. 필드 이름을 변환하고 필수 필드를 검증하며,
-입력 파일의 SHA-256을 계산"""
-
 import hashlib
 import json
 from collections.abc import Mapping

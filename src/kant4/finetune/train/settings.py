@@ -1,5 +1,3 @@
-"""모델 ID, 학습률, 토큰 상한, LoRA 설정, 배치 프로필과 기본값을 정의"""
-
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal, TypedDict
@@ -46,7 +44,7 @@ class ProfileRecord(TypedDict):
 
 @dataclass(frozen=True, kw_only=True)
 class SftRunSettings:
-    run_name_prefix: str = "qlora-sft"
+    run_name_prefix: str = "lora-sft"
     dataset_path: str
     dataset_type: DatasetType
     dataset_version: str | None = None
@@ -59,6 +57,7 @@ class SftRunSettings:
     tokenizer_revision: str | None = None
     use_exact_model_name: bool = True
     max_total_tokens: int = 4096
+    include_over_limit_samples: bool = True
     learning_rate: float = 1e-4
     lora_dropout: float = 0.0
     lora_target_modules: tuple[str, ...] = DEFAULT_LORA_TARGET_MODULES
@@ -127,6 +126,7 @@ def resolve_tokenizer_source(settings: SftRunSettings) -> TokenizerSource:
 
 class ActualConfig(TypedDict):
     max_total_tokens: int
+    training_max_length: int
     micro_batch_size: int
     gradient_accumulation_steps: int
     target_effective_batch_size: int
@@ -171,11 +171,12 @@ def build_profile_record(profile: TrainProfile) -> ProfileRecord:
 
 
 def build_actual_config(
-    settings: SftRunSettings, profile: TrainProfile
+    settings: SftRunSettings, profile: TrainProfile, training_max_length: int
 ) -> ActualConfig:
     tokenizer_source = resolve_tokenizer_source(settings)
     return ActualConfig(
         max_total_tokens=settings.max_total_tokens,
+        training_max_length=training_max_length,
         micro_batch_size=profile.micro_batch_size,
         gradient_accumulation_steps=profile.gradient_accumulation_steps,
         target_effective_batch_size=profile.micro_batch_size

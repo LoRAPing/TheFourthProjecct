@@ -1,6 +1,3 @@
-"""배치 패딩을 담당하는 콜레이터와 TRL SFTTrainer를 구성. 실제 학습 실행, 
-지정 스텝에서 체크포인트를 저장한 뒤 중단하는 콜백, 재개할 체크포인트 선택"""
-
 import math
 import re
 import time
@@ -99,13 +96,8 @@ class TrainingProgressCallback(TrainerCallback):
         **kwargs: object,
     ) -> None:
         loss_value = (logs or {}).get("loss")
-        if loss_value is not None:
-            # print(
-            #     f"optimizer step {state.global_step}/{state.max_steps}  "
-            #     f"loss {loss_value:.4f}"
-            # )
-            if math.isfinite(loss_value):
-                self.last_finite_loss = float(loss_value)
+        if loss_value is not None and math.isfinite(loss_value):
+            self.last_finite_loss = float(loss_value)
 
     def on_save(
         self,
@@ -142,6 +134,7 @@ class SftTrainerParts:
     ordered_rows: Sequence[PreparedRow]
     collator: RecordingSeq2SeqCollator
     callbacks: Sequence[TrainerCallback]
+    training_max_length: int
 
 
 @dataclass(frozen=True)
@@ -178,6 +171,7 @@ def build_sft_config(
     settings: SftRunSettings,
     profile: TrainProfile,
     checkpoint_dir: str | Path,
+    training_max_length: int,
     trainer_options: SftTrainerOptions = SMOKE_TRAINER_OPTIONS,
 ) -> SFTConfig:
     return SFTConfig(
@@ -201,7 +195,7 @@ def build_sft_config(
         include_num_input_tokens_seen=(
             "non_padding" if trainer_options.count_non_padding_tokens else "no"
         ),
-        max_length=settings.max_total_tokens,
+        max_length=training_max_length,
         packing=False,
         padding_free=False,
         dataset_kwargs={"skip_prepare_dataset": True},
@@ -233,7 +227,13 @@ def build_sft_trainer(
 ) -> SFTTrainer:
     return SFTTrainer(
         model=trainer_parts.model,
-        args=build_sft_config(settings, profile, checkpoint_dir, trainer_options),
+        args=build_sft_config(
+            settings,
+            profile,
+            checkpoint_dir,
+            trainer_parts.training_max_length,
+            trainer_options,
+        ),
         data_collator=trainer_parts.collator,
         train_dataset=build_training_dataset(trainer_parts.ordered_rows),
         processing_class=trainer_parts.tokenizer,

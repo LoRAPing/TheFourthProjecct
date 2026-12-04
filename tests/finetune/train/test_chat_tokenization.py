@@ -1,16 +1,22 @@
+import dataclasses
+import hashlib
+import json
+
 import pytest
 
 from kant4.finetune.train.chat_tokenization import (
-    DISCLOSURE_QA_SYSTEM_INSTRUCTION,
     IGNORE_LABEL_ID,
     ExcludedReason,
     PreparedRow,
     TrainingExample,
+    build_answer_target,
     build_chat_messages,
-    build_disclosure_qa_user_message,
+    build_context_items,
     build_training_example,
     compute_generation_budget,
+    compute_system_instruction_sha256,
     compute_training_examples_sha256,
+    list_context_source_ids,
     order_training_rows,
     render_inference_prompt,
     resolve_end_of_turn_id,
@@ -18,18 +24,32 @@ from kant4.finetune.train.chat_tokenization import (
 )
 from kant4.finetune.train.jsonl_source import QaRecord
 from kant4.finetune.train.settings import SftRunSettings
+from kant4.rag.answering.validator import AnswerValidator
+from kant4.rag.prompting import AnswerPromptTemplate, extract_source_ids
+from kant4.rag.prompting.instructions import SYSTEM_INSTRUCTION
+from kant4.shared_model.types import ChatMessage
 from tests.finetune.train.fakes import FakeQwenTokenizer
 
 THINK_BLOCK_TOKEN_COUNT = 6
+RAG_ANSWER_FIELDS: dict[str, object] = {
+    "status": "answered",
+    "answer": "10억원입니다.",
+    "reason": "S1 에 매출이 있다.",
+    "source_ids": ["S1"],
+}
+
+
+def build_rag_answer(**changed_fields: object) -> str:
+    return json.dumps({**RAG_ANSWER_FIELDS, **changed_fields}, ensure_ascii=False)
 
 
 def build_record(
-    context: str = "매출은 10억원이다.", answer: str = "10억원입니다."
+    context: str = "매출은 10억원이다.", answer: str | None = None
 ) -> QaRecord:
     return QaRecord(
         context=context,
         question="매출은 얼마인가?",
-        reference_answer=answer,
+        reference_answer=build_rag_answer() if answer is None else answer,
         record_id="q-1",
         doc_id="d-1",
     )
@@ -43,27 +63,90 @@ def build_valid_example(
     return example
 
 
-def test_build_chat_messages_places_instruction_context_and_answer() -> None:
-    chat_messages = build_chat_messages("지문", "질문", "답변")
-
-    assert [message["role"] for message in chat_messages] == [
-        "system",
-        "user",
-        "assistant",
-    ]
-    assert chat_messages[0]["content"] == DISCLOSURE_QA_SYSTEM_INSTRUCTION
-    assert (
-        "지문" in chat_messages[1]["content"] and "질문" in chat_messages[1]["content"]
+def test_build_chat_messages_matches_serving_prompt_and_appends_answer() -> None:
+    record = build_record()
+    serving_messages = (
+        AnswerPromptTemplate()
+        .build_model_input(record.question, build_context_items(record))
+        .messages
     )
-    assert chat_messages[2]["content"] == "답변"
-    assert len(build_chat_messages("지문", "질문", None)) == 2
+
+    assert build_chat_messages(record, None) == serving_messages
+    assert build_chat_messages(record, "답변") == [
+        *serving_messages,
+        ChatMessage(role="assistant", content="답변"),
+    ]
+    assert serving_messages[0].content == SYSTEM_INSTRUCTION
+
+
+def test_build_context_items_renders_context_as_s1_without_invented_metadata() -> None:
+    record = dataclasses.replace(build_record(), record_id=None, doc_id="")
+
+    context_items = build_context_items(record)
+    user_prompt = build_chat_messages(record, None)[1].content
+
+    assert [item.source_id for item in context_items] == ["S1"]
+    assert context_items[0].chunk.source == ""
+    assert (context_items[0].chunk.title, context_items[0].chunk.pages) == (None, None)
+    assert "[S1] \n매출은 10억원이다." in user_prompt
+    assert extract_source_ids(user_prompt) == list_context_source_ids(record) == ["S1"]
+
+
+def test_build_answer_target_rewrites_validated_rag_json() -> None:
+    record = build_record(answer=json.dumps(RAG_ANSWER_FIELDS, separators=(",", ":")))
+
+    answer_target = build_answer_target(record)
+
+    assert answer_target == build_rag_answer()
+    assert isinstance(answer_target, str)
+    validated_answer = AnswerValidator().validate_model_output(
+        answer_target, extract_source_ids(build_chat_messages(record, None)[1].content)
+    )
+    assert validated_answer.source_ids == ["S1"]
+
+
+@pytest.mark.parametrize(
+    ("reference_answer", "expected_detail"),
+    [
+        ("10억원입니다.", "형식을 어겼다"),
+        (build_rag_answer(source_ids=["S2"]), "S2"),
+        (build_rag_answer(source_ids=[]), "형식을 어겼다"),
+        (build_rag_answer(extra="x"), "형식을 어겼다"),
+    ],
+)
+def test_build_answer_target_excludes_answers_failing_rag_validation(
+    reference_answer: str, expected_detail: str
+) -> None:
+    excluded = build_answer_target(build_record(answer=reference_answer))
+
+    assert isinstance(excluded, ExcludedReason)
+    assert excluded.code == "invalid_answer"
+    assert expected_detail in excluded.detail
+
+
+def test_build_training_example_excludes_invalid_answer_without_tokenizing(
+    fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
+) -> None:
+    excluded = build_training_example(
+        fake_tokenizer, build_record(answer="10억원입니다."), sft_settings
+    )
+
+    assert isinstance(excluded, ExcludedReason)
+    assert excluded.code == "invalid_answer"
+    assert fake_tokenizer.received_template_kwargs == []
+
+
+def test_compute_system_instruction_sha256_hashes_serving_instruction() -> None:
+    assert compute_system_instruction_sha256() == (
+        hashlib.sha256(SYSTEM_INSTRUCTION.encode("utf-8")).hexdigest()
+    )
 
 
 def test_render_inference_prompt_ends_with_empty_think_block(
     fake_tokenizer: FakeQwenTokenizer,
 ) -> None:
     prompt = render_inference_prompt(
-        fake_tokenizer, "지문", "질문", enable_thinking=False
+        fake_tokenizer, build_record(), enable_thinking=False
     )
 
     assert prompt.thinking_flag_applied is True
@@ -76,7 +159,7 @@ def test_render_inference_prompt_ends_with_empty_think_block(
 def test_render_inference_prompt_skips_flag_when_template_lacks_it() -> None:
     tokenizer = FakeQwenTokenizer(chat_template="{{ messages }}")
 
-    prompt = render_inference_prompt(tokenizer, "지문", "질문", enable_thinking=False)
+    prompt = render_inference_prompt(tokenizer, build_record(), enable_thinking=False)
 
     assert prompt.thinking_flag_applied is False
     assert tokenizer.received_template_kwargs == [{}]
@@ -98,9 +181,7 @@ def test_build_training_example_masks_everything_but_answer_and_end_token(
 
     example = build_valid_example(fake_tokenizer, record, sft_settings)
 
-    prompt = render_inference_prompt(
-        fake_tokenizer, record.context, record.question, False
-    )
+    prompt = render_inference_prompt(fake_tokenizer, record, False)
     assert example.input_ids[: example.prompt_length] == prompt.token_ids
     assert (
         example.labels[: example.prompt_length]
@@ -112,43 +193,66 @@ def test_build_training_example_masks_everything_but_answer_and_end_token(
     ) == ("<think>\n\n</think>\n\n")
     label_ids = example.labels[example.prompt_length :]
     assert IGNORE_LABEL_ID not in label_ids
-    assert fake_tokenizer.decode(label_ids) == "10억원입니다.<|im_end|>"
+    assert fake_tokenizer.decode(label_ids) == f"{build_rag_answer()}<|im_end|>"
     assert example.attention_mask == [1] * len(example.input_ids)
 
 
-def test_build_training_example_keeps_limit_and_excludes_one_token_over(
+def build_boundary_records(
+    tokenizer: FakeQwenTokenizer, settings: SftRunSettings
+) -> tuple[QaRecord, QaRecord]:
+    base_example = build_valid_example(tokenizer, build_record(context="가"), settings)
+    fitting_context = "가" * (
+        settings.max_total_tokens - len(base_example.input_ids) + 1
+    )
+    return (
+        build_record(context=fitting_context),
+        build_record(context=fitting_context + "가"),
+    )
+
+
+def test_build_training_example_keeps_limit_and_includes_one_token_over_by_default(
     fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
 ) -> None:
-    base_example = build_valid_example(
-        fake_tokenizer, build_record(context="가"), sft_settings
+    fitting_record, overflowing_record = build_boundary_records(
+        fake_tokenizer, sft_settings
     )
-    fitting_context = "가" * (
-        sft_settings.max_total_tokens - len(base_example.input_ids) + 1
+
+    fitting_example = build_valid_example(fake_tokenizer, fitting_record, sft_settings)
+    overflowing_example = build_valid_example(
+        fake_tokenizer, overflowing_record, sft_settings
+    )
+
+    assert sft_settings.include_over_limit_samples is True
+    assert len(fitting_example.input_ids) == sft_settings.max_total_tokens == 4096
+    assert len(overflowing_example.input_ids) == 4097
+    assert overflowing_example.attention_mask == [1] * 4097
+    assert fake_tokenizer.decode(
+        overflowing_example.labels[overflowing_example.prompt_length :]
+    ) == (f"{build_rag_answer()}<|im_end|>")
+
+
+def test_build_training_example_excludes_one_token_over_when_option_is_off(
+    fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
+) -> None:
+    strict_settings = dataclasses.replace(
+        sft_settings, include_over_limit_samples=False
+    )
+    fitting_record, overflowing_record = build_boundary_records(
+        fake_tokenizer, strict_settings
     )
 
     fitting_example = build_training_example(
-        fake_tokenizer, build_record(context=fitting_context), sft_settings
+        fake_tokenizer, fitting_record, strict_settings
     )
     overflowing_example = build_training_example(
-        fake_tokenizer, build_record(context=fitting_context + "가"), sft_settings
+        fake_tokenizer, overflowing_record, strict_settings
     )
 
     assert isinstance(fitting_example, TrainingExample)
-    assert len(fitting_example.input_ids) == sft_settings.max_total_tokens == 4096
-    assert fitting_example.attention_mask == [1] * 4096
+    assert len(fitting_example.input_ids) == 4096
     assert overflowing_example == ExcludedReason(
         code="token_limit", detail="합산 4097 토큰 > 상한 4096", token_count=4097
     )
-
-
-def test_build_training_example_excludes_empty_answer(
-    fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
-) -> None:
-    excluded = build_training_example(
-        fake_tokenizer, build_record(answer=""), sft_settings
-    )
-
-    assert excluded == ExcludedReason(code="empty_answer", detail="답변 토큰이 0개")
 
 
 def test_verify_template_alignment_passes_for_matching_template(
@@ -183,6 +287,17 @@ def test_verify_template_alignment_reports_first_mismatch(
     )
 
 
+def test_verify_template_alignment_rejects_record_with_invalid_answer(
+    fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
+) -> None:
+    example = build_valid_example(fake_tokenizer, build_record(), sft_settings)
+
+    with pytest.raises(ValueError, match="RAG 응답 형식이 아니다"):
+        verify_template_alignment(
+            fake_tokenizer, build_record(answer="평문"), example, sft_settings
+        )
+
+
 @pytest.mark.parametrize(
     ("prompt_length", "expected_max_new_tokens", "expect_skip"),
     [(100, 512, False), (4032, 64, False), (4048, 48, True), (4148, 0, True)],
@@ -197,18 +312,6 @@ def test_compute_generation_budget_limits_output_and_reports_skip(
 
     assert budget["max_new_tokens"] == expected_max_new_tokens
     assert (budget["skip_reason"] is not None) is expect_skip
-
-
-def test_system_instruction_asks_for_korean_answer_grounded_in_disclosure() -> None:
-    assert "공시 지문" in DISCLOSURE_QA_SYSTEM_INSTRUCTION
-    assert "한국어" in DISCLOSURE_QA_SYSTEM_INSTRUCTION
-
-
-def test_build_disclosure_qa_user_message_puts_context_before_question() -> None:
-    user_message = build_disclosure_qa_user_message("매출 {단위: 억원} 10", "매출은?")
-
-    assert "매출 {단위: 억원} 10" in user_message
-    assert user_message.index("매출 {단위") < user_message.index("매출은?")
 
 
 def build_prepared_row(row_number: int, token_count: int) -> PreparedRow:
