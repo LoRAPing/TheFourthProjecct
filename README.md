@@ -215,10 +215,11 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 | `SESSION_STORE` | `none` | `postgres`로 바꾸면 `DATABASE_URL` 필요. `none`이면 `/session`은 항상 404 |
 | `CACHE_ENABLED` / `SESSION_CACHE_ENABLED` | `false` | 답변 캐시 / 세션 조회 캐시. 기본 꺼짐 · 현재 사용하지 않음. 켜면 `REDIS_URL` 필요 |
 | `CHUNK_TARGET_TOKENS` / `CHUNK_MAX_TOKENS` | `400` / `512` | 청크를 합칠 때 노리는 크기와 넘으면 안 되는 한도(토큰). 목표는 한도 이하이며, 실제 한도는 임베더 `EMBEDDING_MAX_INPUT_TOKENS` 를 넘지 않도록 `min` 으로 줄어든다 |
-| `TOKENIZER_FILE` | 없음 | Qwen3 `tokenizer.json` 경로. 청크 한도(`CHUNK_MAX_TOKENS`) 기준 토큰 세기이고 특수 토큰은 세지 않는다. 없으면 임베더의 토큰 세기(목업은 단어 수)로 청크 크기를 잰다. 재순위 입력 길이 검사도 이 파일이 있으면 이것으로 센다 |
+| `TOKENIZER_FILE` | 없음 | Qwen3 `tokenizer.json` 경로. 청크 한도(`CHUNK_MAX_TOKENS`) 기준 토큰 세기이고 특수 토큰은 세지 않는다. 없으면 임베더의 토큰 세기(목업은 단어 수)로 청크 크기를 잰다. 재순위 입력 길이 검사도 이 파일이 있으면 이것으로 센다. 답변 프롬프트 토큰(문맥 예산)도 이 파일로 센다. 생성 전달기가 `fake` 일 때만 없어도 되고(공백 단어 수로 근사), `http` 인데 없으면 시작할 때 오류 |
 | `EMBEDDING_TOKENIZER_FILE` | 없음 | 임베딩 모델의 `tokenizer.json` 경로. 임베더 입력 한도(`EMBEDDING_MAX_INPUT_TOKENS`) 검사에는 접두 · 특수 토큰을 포함해 센다. `TOKENIZER_FILE` 이 없을 때 재순위 입력 길이 검사는 이 파일을 접두 · 특수 토큰 없이 센다. `EMBEDDING_TRANSPORT=http` 면 필수이고, 목업(`fake`)은 없으면 단어 수로 센다 |
 | `EMBEDDING_QUERY_PREFIX` / `EMBEDDING_DOCUMENT_PREFIX` | `query: ` / `passage: ` | 임베딩 입력 앞에 붙는 접두(e5용 기본값). 변수 자체를 안 적으면(줄이 없으면) 기본값이 붙고, 빈 값으로 적으면 접두가 없다(OpenAI 등. `.env.example` 의 빈 줄을 그대로 쓰면 접두 없음). 임베더 한도 검사에만 포함되고 재순위 입력 길이 검사에는 들어가지 않는다 |
 | `RERANK_MAX_INPUT_TOKENS` | `512` | 재순위 모델 입력(질문 + 청크 원문) 한도. 실행할 때마다 접두 · 특수 토큰 없이 센 값으로 검사한다 |
+| `CONTEXT_MAX_INPUT_TOKENS` / `CONTEXT_RESERVED_OUTPUT_TOKENS` | `4096` / `512` | 입력 + 출력 합계 한도(이름은 INPUT 이지만 합계 한도)와 출력 예약. 검색 문맥에 쓸 수 있는 토큰은 `합계 − 출력 예약 − (시스템 프롬프트 + 이전 턴 + 질문 + 문맥 헤더 + 채팅 템플릿 토큰)` 이다 |
 | `RETRIEVAL_MODE` / `RETRIEVAL_K` | `hybrid` / `5` | 기본 검색 방식과 가져올 청크 수 |
 | `RETRIEVAL_SCORE_THRESHOLD` | 없음 | 현재 미반영: 값을 읽기만 하고 검색에는 쓰이지 않습니다 |
 | `*_TRANSPORT` (`EMBEDDING` · `RERANK` · `GENERATION_BASE` · `GENERATION_TUNED` · `JUDGE`) | `fake` | 모델 호출 방식. 임베딩 · 생성(`GENERATION_BASE` · `GENERATION_TUNED`) · `JUDGE` 는 `http` 가 구현됨. 재순위는 `local` 이 구현됨(`http` 미구현). 생성 · 임베딩 · `JUDGE` 의 `local` 은 미구현 |
@@ -238,9 +239,9 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 - **청크 크기 기준.** `TOKENIZER_FILE` 이 있으면 청크는 두 기준을 모두 만족하도록 잘립니다. Qwen3 토큰이 `CHUNK_MAX_TOKENS` 이하이고, 임베더 토큰(문서 접두 · 특수 토큰 포함)이 `EMBEDDING_MAX_INPUT_TOKENS` 이하입니다. 하나라도 넘으면 더 잘게 나누고, 더 나눌 수 없는 문서는 그 문서만 실패 목록(`manifest.failures`, 단계 `chunk`)에 어느 기준을 넘었는지와 함께 남기고 색인에서 뺀 채 나머지 문서로 색인을 계속 만듭니다. 색인할 청크가 하나도 없을 때만 색인을 멈추고 기존 색인은 그대로 둡니다. 색인 CLI 는 끝에 `failures=<개수>` 와 문서별 `! 실패 <doc_id> [<단계>] <사유>` 줄을 출력하므로 재색인 뒤 이 줄을 읽어 빠진 문서를 확인합니다. `TOKENIZER_FILE` 이 없으면 임베더 토큰 하나로 재며 한도는 `min(CHUNK_MAX_TOKENS, EMBEDDING_MAX_INPUT_TOKENS)` 입니다. manifest 에는 실제로 쓴 청크 한도와 토크나이저 이름(`<이름>@<해시>`)이 남습니다. 크기 설정을 바꾸면 재색인합니다.
 - **재순위 입력 길이.** 재순위는 실행할 때마다 (질문 토큰 + 후보 청크 토큰)이 `RERANK_MAX_INPUT_TOKENS` 이하인지 검사하고, 넘는 후보가 있으면 모델을 부르지 않고 몇 번째 후보가 얼마나 넘었는지 알리며 `hybrid_rerank` 질문만 실패합니다(후보를 빼거나 자르지 않습니다). `naive` · `hybrid` 검색은 이 한도와 무관합니다. 재순위 모델에는 접두와 특수 토큰 없이 질문과 청크 원문만 들어가므로, 토큰도 그렇게 셉니다. `TOKENIZER_FILE` 이 있으면 그 토크나이저로, 없으면 `EMBEDDING_TOKENIZER_FILE` 토크나이저를 접두 · 특수 토큰 없이 쓰고, 둘 다 없는 목업은 단어 수로 셉니다. 질문은 `EMBEDDING_QUERY_PREFIX` 없이 원문만 셉니다.
 - **생성 Endpoint 콜드 스타트.** 유휴 Inference Endpoint 는 첫 요청에서 최대 약 5분 동안 503 을 냅니다. 전달기는 총 3회(1초 · 2초 대기, `Retry-After` 존중)만 시도하고 그래도 503 이면 오류로 끝냅니다. 시연 전에 한 번 호출해 Endpoint 를 깨워 둡니다.
-- **생성 토큰 한도.** 팀 Endpoint 는 입력 + 출력 합계 한도가 4,096 토큰(기본 2,048, 요청하면 4,096)이고, 넘으면 400 · 413 · 422 로 거부됩니다. 현재 문맥 토큰 예산(`CONTEXT_MAX_INPUT_TOKENS` 등)은 이 한도에 맞춰져 있지 않습니다.
+- **생성 토큰 한도.** 팀 Endpoint 는 입력 + 출력 합계 한도가 4,096 토큰(기본 2,048, 요청하면 4,096)이고, 넘으면 400 · 413 · 422 로 거부됩니다. 문맥 토큰 예산의 기본값(`CONTEXT_MAX_INPUT_TOKENS=4096`, `CONTEXT_RESERVED_OUTPUT_TOKENS=512`)이 이 한도에 맞춰져 있습니다.
 - **`RETRIEVAL_SCORE_THRESHOLD` 미반영.** 검색 방식마다 점수 척도가 달라 방식별로 정해야 합니다. 실제 임베딩 · 골든 데이터셋이 생긴 뒤에 정합니다.
-- **문맥 토큰 예산은 근사입니다.** 청크 본문의 공백 기준 토큰만 세고, 시스템 프롬프트 · 질문 · 헤더는 세지 않으며 생성 · 임베딩 모델의 토크나이저와 다를 수 있습니다. 실제 모델을 붙일 때 `ModelInput.token_count`로 최종 프롬프트를 검증하고 `Generator`에도 토큰 세기가 필요합니다.
+- **문맥 토큰 예산은 `TOKENIZER_FILE` 이 있을 때만 정확합니다.** 청크를 하나 더할 때마다 모델에 보낼 메시지 전체(시스템 · 되묻기 뒤의 이전 턴 · 질문 · 문맥)를 Qwen3 채팅 템플릿(`enable_thinking=false` 형태)으로 렌더링한 토큰 수를 `CONTEXT_MAX_INPUT_TOKENS − CONTEXT_RESERVED_OUTPUT_TOKENS` 와 견주어 담습니다. `fake` 전달기에서 `TOKENIZER_FILE` 이 없으면 공백 단어 수로 근사합니다. 질문과 프롬프트만으로 한도를 넘으면 `invalid_input` 오류로 답합니다.
 - **인증 없음.** `/userquery` · `/session/{session_id}`에 인증이 없고 세션 질문 · 답변은 원문으로 저장됩니다(3장 보안 주의).
 
 ## 폴더 구조

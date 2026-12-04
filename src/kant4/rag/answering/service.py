@@ -1,6 +1,5 @@
 import logging
 import time
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from kant4.rag.answering.citations import CitationMapper
@@ -14,8 +13,16 @@ from kant4.rag.answering.messages import (
 )
 from kant4.rag.answering.trace_closing import close_request_trace_without_raising
 from kant4.rag.answering.validator import AnswerValidator
-from kant4.rag.context import ContextAssembler
-from kant4.rag.prompting import PROMPT_VERSION, AnswerPromptTemplate
+from kant4.rag.context import (
+    AnswerMessagesBuilder,
+    AssembledContext,
+    ContextAssembler,
+)
+from kant4.rag.prompting import (
+    PROMPT_VERSION,
+    AnswerPromptTemplate,
+    build_answer_messages,
+)
 from kant4.shared_model.errors import ContractError
 from kant4.shared_model.interfaces import Generator, Retriever, TraceRecorder
 from kant4.shared_model.types import (
@@ -24,7 +31,6 @@ from kant4.shared_model.types import (
     ContextItem,
     ErrorCode,
     GenConfig,
-    ModelInput,
     QAResult,
     QueryMeta,
     QueryRequest,
@@ -149,22 +155,22 @@ class RagAnswerService:
             ctx.trace_id, retrieval_request, retrieval_result
         )
         assembled_context = self._context_assembler.assemble_context(
-            retrieval_result.chunks
+            select_answer_messages_builder(request), retrieval_result.chunks
         )
         if not assembled_context.items:
             return build_abstained_outcome()
         run.final_context = list(assembled_context.items)
-        return await self._generate_outcome(request, assembled_context.items, ctx, run)
+        return await self._generate_outcome(assembled_context, ctx, run)
 
     async def _generate_outcome(
         self,
-        request: QueryRequest,
-        context_items: Sequence[ContextItem],
+        assembled_context: AssembledContext,
         ctx: RequestContext,
         run: AnswerRun,
     ) -> AnswerOutcome:
-        model_input = build_model_input_for(
-            self._prompt_template, request, context_items
+        context_items = assembled_context.items
+        model_input = self._prompt_template.build_model_input_from_messages(
+            assembled_context.messages, context_items, assembled_context.token_count
         )
         self._trace_recorder.record_model_input(ctx.trace_id, model_input)
         model_response = await self._generator.generate_response(
@@ -224,16 +230,15 @@ def build_search_text(request: QueryRequest) -> str:
     return request.question
 
 
-def build_model_input_for(
-    prompt_template: AnswerPromptTemplate,
-    request: QueryRequest,
-    context_items: Sequence[ContextItem],
-) -> ModelInput:
+def select_answer_messages_builder(request: QueryRequest) -> AnswerMessagesBuilder:
     if isinstance(request, FollowUpQueryRequest):
-        return prompt_template.build_model_input(
-            request.pending_question, context_items, request.question
+        pending_question = request.pending_question
+        clarification_reply = request.question
+        return lambda context_items: build_answer_messages(
+            pending_question, context_items, clarification_reply
         )
-    return prompt_template.build_model_input(request.question, context_items)
+    question = request.question
+    return lambda context_items: build_answer_messages(question, context_items)
 
 
 def build_abstained_outcome() -> AnswerOutcome:

@@ -5,7 +5,6 @@ import threading
 import pytest
 
 from kant4.model_client.generation import TransportBackedGenerator
-from kant4.model_client.transports import count_whitespace_tokens
 from kant4.rag.answering import AnswerDefaults, CachingAnswerService, RagAnswerService
 from kant4.rag.context import ContextAssembler, TokenBudget
 from kant4.shared_model.errors import RetrievalError
@@ -21,6 +20,7 @@ from tests.rag.builders import (
     ServiceHarness,
     build_request_context,
     build_service_harness,
+    count_chunk_body_words,
 )
 from tests.rag.cache.builders import build_scope
 
@@ -67,7 +67,7 @@ def build_harness_with_recorder(recorder: RecordingTraceRecorder) -> ServiceHarn
         ),
         ContextAssembler(
             TokenBudget(DEFAULT_CONTEXT_TOKEN_LIMIT + 1, reserved_output_tokens=1),
-            count_whitespace_tokens,
+            count_chunk_body_words,
         ),
         recorder,
         AnswerDefaults(

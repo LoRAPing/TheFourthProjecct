@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -17,6 +18,7 @@ from kant4.rag.answering import AnswerDefaults, RagAnswerService
 from kant4.rag.assembly import create_indexer
 from kant4.rag.context import ContextAssembler, TokenBudget
 from kant4.rag.indexing import IndexStore, InMemoryIndexStore, RagIndexer
+from kant4.rag.prompting.instructions import CONTEXT_TAG
 from kant4.rag.retrieval import (
     Bm25Searcher,
     DenseSearcher,
@@ -25,6 +27,7 @@ from kant4.rag.retrieval import (
     RerankStep,
 )
 from kant4.shared_model.types import (
+    ChatMessage,
     Chunk,
     ErrorCode,
     GenConfig,
@@ -69,6 +72,9 @@ DEFAULT_TEST_MODE = RetrievalMode.HYBRID
 DEFAULT_CONTEXT_TOKEN_LIMIT = 1000
 GEN_MAX_NEW_TOKENS = 100
 SAMPLE_QUESTION = "가나전자 주식 소각 예정일은 언제인가요?"
+HARNESS_CONTEXT_SECTION_PATTERN = re.compile(
+    rf"\[{CONTEXT_TAG}\]\n(.*)\n\[/{CONTEXT_TAG}\]", re.DOTALL
+)
 MANIFEST_CREATED_AT = datetime(2026, 12, 1, tzinfo=UTC)
 STORE_VECTORS = [[1.0, 0.0], [0.0, 1.0]]
 
@@ -226,6 +232,7 @@ class RecordingTraceRecorder:
         self.calls: list[tuple[str, str | None]] = []
         self.failures: list[ErrorCode] = []
         self.closed_metas: list[QueryMeta] = []
+        self.model_inputs: list[ModelInput] = []
 
     def open_request_trace(self, request_id: str, question: str) -> str | None:
         self.calls.append(("open", None))
@@ -241,6 +248,7 @@ class RecordingTraceRecorder:
 
     def record_model_input(self, trace_id: str | None, model_input: ModelInput) -> None:
         self.calls.append(("model_input", trace_id))
+        self.model_inputs.append(model_input)
 
     def record_model_response(
         self, trace_id: str | None, model_ref: ModelRef, response: ModelResponse
@@ -339,6 +347,16 @@ class ServiceHarness:
     retriever: StubRetriever
 
 
+def count_chunk_body_words(messages: Sequence[ChatMessage]) -> int:
+    context_section = HARNESS_CONTEXT_SECTION_PATTERN.search(messages[-1].content)
+    if context_section is None or not context_section.group(1):
+        return 0
+    context_blocks = context_section.group(1).split("\n\n")
+    return sum(
+        count_whitespace_tokens(block.split("\n", 1)[1]) for block in context_blocks
+    )
+
+
 def build_service_harness(
     chunks: list[Chunk] | None = None,
     transport: ChatTransport | None = None,
@@ -364,7 +382,7 @@ def build_service_harness(
         ),
         ContextAssembler(
             TokenBudget(context_token_limit + 1, reserved_output_tokens=1),
-            count_whitespace_tokens,
+            count_chunk_body_words,
         ),
         recorder,
         AnswerDefaults(

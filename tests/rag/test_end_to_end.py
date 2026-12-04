@@ -8,6 +8,7 @@ from kant4.model_client.transports import (
     ChatReply,
     ChatTransport,
     FakeChatTransport,
+    count_whitespace_tokens,
 )
 from kant4.rag import assembly
 from kant4.rag.assembly import (
@@ -16,6 +17,7 @@ from kant4.rag.assembly import (
     create_indexer,
     create_retriever,
 )
+from kant4.rag.prompting import build_answer_messages, render_chat_template
 from kant4.shared_model.errors import IndexNotReadyError, IngestError
 from kant4.shared_model.interfaces import AnswerService, Generator, Retriever
 from kant4.shared_model.types import (
@@ -57,7 +59,12 @@ from tests.rag.conformance import (
 )
 
 QUESTION_ON_RETIREMENT_DATE = "소각 예정일은 언제인가요?"
-NO_CONTEXT_BUDGET = ContextSettings(max_input_tokens=2, reserved_output_tokens=1)
+QUESTION_ONLY_PROMPT_TOKENS = count_whitespace_tokens(
+    render_chat_template(build_answer_messages(SAMPLE_QUESTION, []))
+)
+NO_CONTEXT_BUDGET = ContextSettings(
+    max_input_tokens=QUESTION_ONLY_PROMPT_TOKENS + 2, reserved_output_tokens=1
+)
 RETRIEVAL_COUNT = 3
 DUPLICATE_BODY_DOC_ID = "마바화학_자기주식소각"
 FIRST_BODY_DOC_ID = "가나전자_주식소각결정"

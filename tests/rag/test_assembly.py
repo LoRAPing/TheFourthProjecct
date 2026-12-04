@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr
 
+from kant4.model_client.token_counting import clear_loaded_token_counters
 from kant4.model_client.transports import ChatRequest
 from kant4.rag import assembly
 from kant4.rag.answering import (
@@ -20,6 +21,8 @@ from kant4.rag.assembly import (
     create_indexer,
     create_retriever,
     create_session_service,
+    name_context_token_counter,
+    select_context_token_counter,
 )
 from kant4.rag.indexing import JsonFileIndexStore, QdrantIndexStore
 from kant4.rag.prompting import AnswerPromptTemplate
@@ -42,6 +45,7 @@ from kant4.shared_model.types import (
 )
 from kant4.util import (
     ChatModelSettings,
+    ChunkingSettings,
     ContextSettings,
     EmbeddingSettings,
     GenerationSettings,
@@ -56,6 +60,10 @@ from kant4.util import (
     TransportKind,
 )
 from tests.model_client.conformance import assert_generator_conforms
+from tests.model_client.token_counting.tokenizer_files import (
+    CHARACTER_PRE_TOKENIZER,
+    write_word_level_tokenizer_file,
+)
 from tests.rag.answering.clarification_support import (
     ScriptedDecisionTransport,
     build_detector,
@@ -74,6 +82,8 @@ from tests.rag.conformance import assert_qa_result_follows_contract
 from tests.rag.session.builders import LEAKED_DATABASE_URL
 from tests.rag.session.fakes import FakeSessionDatabase
 
+WORD_COUNT = 3
+CHARACTER_COUNT = 4
 MAX_INPUT = 500
 RESERVED = 100
 CONFIGURED_COUNT = 2
@@ -461,3 +471,69 @@ async def test_create_answer_service_clarifies_then_answers_the_reply_in_a_sessi
     assert first.response.answer == COMPANY_NAME_CLARIFICATION_MESSAGE
     assert second.response.status is AnswerStatus.ANSWERED
     assert fake_session_database.sessions[ASSEMBLY_SESSION_ID].turn_count == (TWO_TURNS)
+
+
+def test_context_settings_default_to_4096_total_and_512_output() -> None:
+    settings = ContextSettings()
+    assert (settings.max_input_tokens, settings.reserved_output_tokens) == (4096, 512)
+
+
+def test_select_context_token_counter_counts_words_for_fake_generation() -> None:
+    counter = select_context_token_counter(Settings(), ModelRole.BASE)
+    assert counter("하나 둘 셋") == WORD_COUNT
+
+
+@pytest.mark.parametrize("role", [ModelRole.BASE, ModelRole.TUNED])
+def test_select_context_token_counter_requires_tokenizer_file_for_http_generation(
+    role: ModelRole,
+) -> None:
+    http_endpoint = ModelEndpointSettings(
+        transport=TransportKind.HTTP, model_name="remote-x"
+    )
+    settings = Settings(
+        generation=GenerationSettings(
+            base=ChatModelSettings(endpoint=http_endpoint),
+            tuned=ChatModelSettings(endpoint=http_endpoint),
+        )
+    )
+    with pytest.raises(InvalidInputError, match="TOKENIZER_FILE"):
+        select_context_token_counter(settings, role)
+
+
+def test_select_context_token_counter_uses_tokenizer_file_when_given(
+    tmp_path: Path,
+) -> None:
+    clear_loaded_token_counters()
+    tokenizer_file = write_word_level_tokenizer_file(
+        tmp_path / "tokenizer.json", CHARACTER_PRE_TOKENIZER, []
+    )
+    settings = Settings(chunking=ChunkingSettings(tokenizer_file=tokenizer_file))
+    assert select_context_token_counter(settings, ModelRole.BASE)("abcd") == (
+        CHARACTER_COUNT
+    )
+    clear_loaded_token_counters()
+
+
+def test_name_context_token_counter_names_whitespace_or_tokenizer_file_label(
+    tmp_path: Path,
+) -> None:
+    clear_loaded_token_counters()
+    tokenizer_file = write_word_level_tokenizer_file(
+        tmp_path / "qwen3-tokenizer.json", CHARACTER_PRE_TOKENIZER, []
+    )
+    assert name_context_token_counter(Settings()) == "whitespace"
+    named = Settings(chunking=ChunkingSettings(tokenizer_file=tokenizer_file))
+    assert name_context_token_counter(named).startswith("qwen3-tokenizer.json@")
+    clear_loaded_token_counters()
+
+
+async def test_create_answer_service_keeps_context_under_the_default_budget(
+    tmp_path: Path,
+) -> None:
+    settings = build_test_settings(tmp_path)
+    retriever = create_retriever(settings, build_manifest_for_settings(settings))
+    service = create_answer_service(settings, retriever)
+    result = await service.answer_question(
+        build_query_request(), build_request_context()
+    )
+    assert result.final_context

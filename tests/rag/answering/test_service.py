@@ -1,12 +1,27 @@
 import logging
+from dataclasses import replace
 
 import pytest
 
-from kant4.model_client.transports import ChatReply, FakeChatTransport
+from kant4.model_client.generation import TransportBackedGenerator
+from kant4.model_client.transports import (
+    ChatReply,
+    FakeChatTransport,
+    count_whitespace_tokens,
+)
+from kant4.rag.answering import AnswerDefaults, RagAnswerService
+from kant4.rag.answering.follow_up import FollowUpQueryRequest
 from kant4.rag.answering.messages import (
     NO_EVIDENCE_ANSWER,
 )
-from kant4.rag.prompting import PROMPT_VERSION, extract_source_ids
+from kant4.rag.answering.service import select_answer_messages_builder
+from kant4.rag.context import ContextAssembler, PromptTokenCounter, TokenBudget
+from kant4.rag.prompting import (
+    PROMPT_VERSION,
+    build_answer_messages,
+    build_rendered_prompt_token_counter,
+    extract_source_ids,
+)
 from kant4.shared_model.errors import (
     IndexNotReadyError,
     InvalidInputError,
@@ -17,15 +32,18 @@ from kant4.shared_model.types import (
     AnswerStatus,
     Citation,
     ErrorCode,
+    GenConfig,
     ModelRef,
     ModelRole,
     RetrievalMode,
 )
+from tests.model_client.builders import TEST_TIMEOUT_SECONDS, build_chat_model_ref
 from tests.model_client.failing_transports import (
     ConnectionFailureChatTransport,
     TimeoutChatTransport,
 )
 from tests.rag.builders import (
+    DEFAULT_TEST_MODE,
     DEFAULT_TEST_RETRIEVAL_COUNT,
     GEN_MAX_NEW_TOKENS,
     SAMPLE_QUESTION,
@@ -44,6 +62,9 @@ from tests.rag.conformance import (
 
 TRACE_ID = "trace-9"
 INTERNAL_DETAIL = "internal-detail-4321"
+CLARIFICATION_REPLY = "가나전자요"
+CLARIFIED_MESSAGE_COUNT = 4
+FULL_PROMPT_TOKEN_LIMIT = 4000
 
 
 def build_transport(*replies: ChatReply) -> FakeChatTransport:
@@ -109,6 +130,92 @@ async def test_final_context_holds_only_chunks_that_fit_the_budget() -> None:
     sent_user_text = read_sent_user_text(harness)
     assert "doc-3#0" not in sent_user_text
     assert extract_source_ids(sent_user_text) == ["S1", "S2"]
+
+
+async def test_model_input_token_count_holds_the_assembled_token_count() -> None:
+    harness = build_service_harness(context_token_limit=8)
+    result = await harness.service.answer_question(
+        build_query_request(), build_request_context()
+    )
+    token_counts = [
+        model_input.token_count for model_input in harness.recorder.model_inputs
+    ]
+    assert token_counts == [
+        sum(count_whitespace_tokens(item.chunk.text) for item in result.final_context)
+    ]
+
+
+def test_select_answer_messages_builder_builds_messages_for_each_request_kind() -> None:
+    plain_builder = select_answer_messages_builder(build_query_request())
+    follow_up_builder = select_answer_messages_builder(
+        FollowUpQueryRequest(
+            question=CLARIFICATION_REPLY, pending_question=SAMPLE_QUESTION
+        )
+    )
+    assert plain_builder([]) == build_answer_messages(SAMPLE_QUESTION, [])
+    assert follow_up_builder([]) == build_answer_messages(
+        SAMPLE_QUESTION, [], CLARIFICATION_REPLY
+    )
+
+
+def build_full_prompt_harness(
+    count_prompt_tokens: PromptTokenCounter,
+    max_input_tokens: int = FULL_PROMPT_TOKEN_LIMIT,
+) -> ServiceHarness:
+    base_harness = build_service_harness()
+    service = RagAnswerService(
+        base_harness.retriever,
+        TransportBackedGenerator(
+            base_harness.transport, build_chat_model_ref(), TEST_TIMEOUT_SECONDS
+        ),
+        ContextAssembler(
+            TokenBudget(max_input_tokens, reserved_output_tokens=1),
+            count_prompt_tokens,
+        ),
+        base_harness.recorder,
+        AnswerDefaults(
+            retrieval_mode=DEFAULT_TEST_MODE,
+            retrieval_count=DEFAULT_TEST_RETRIEVAL_COUNT,
+            gen_config=GenConfig(do_sample=False, max_new_tokens=GEN_MAX_NEW_TOKENS),
+        ),
+    )
+    return replace(base_harness, service=service)
+
+
+async def test_follow_up_model_input_counts_every_turn_it_sends() -> None:
+    count_prompt_tokens = build_rendered_prompt_token_counter(count_whitespace_tokens)
+    harness = build_full_prompt_harness(count_prompt_tokens)
+    await harness.service.answer_question(
+        FollowUpQueryRequest(
+            question=CLARIFICATION_REPLY, pending_question=SAMPLE_QUESTION
+        ),
+        build_request_context(),
+    )
+    model_input = harness.recorder.model_inputs[0]
+    assert isinstance(harness.transport, FakeChatTransport)
+    sent_messages = harness.transport.received_requests[0].messages
+    assert [(message.role, message.content) for message in sent_messages] == [
+        (message.role, message.content) for message in model_input.messages
+    ]
+    assert len(model_input.messages) == CLARIFIED_MESSAGE_COUNT
+    assert model_input.token_count == count_prompt_tokens(model_input.messages)
+
+
+async def test_answer_question_reports_invalid_input_when_prompt_alone_is_over() -> (
+    None
+):
+    count_prompt_tokens = build_rendered_prompt_token_counter(count_whitespace_tokens)
+    question_only_tokens = count_prompt_tokens(
+        build_answer_messages(SAMPLE_QUESTION, [])
+    )
+    harness = build_full_prompt_harness(count_prompt_tokens, question_only_tokens)
+    result = await harness.service.answer_question(
+        build_query_request(), build_request_context()
+    )
+    assert result.response.status is AnswerStatus.ERROR
+    assert result.response.error_code is ErrorCode.INVALID_INPUT
+    assert isinstance(harness.transport, FakeChatTransport)
+    assert harness.transport.received_requests == []
 
 
 async def test_answer_question_sends_generation_settings_to_the_model() -> None:
