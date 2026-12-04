@@ -70,6 +70,7 @@ EMBEDDING_DIMENSION_NAME = "EMBEDDING_DIMENSION"
 EMBEDDING_MAX_INPUT_TOKENS_NAME = "EMBEDDING_MAX_INPUT_TOKENS"
 EMBEDDING_QUERY_PREFIX_NAME = "EMBEDDING_QUERY_PREFIX"
 EMBEDDING_DOCUMENT_PREFIX_NAME = "EMBEDDING_DOCUMENT_PREFIX"
+EMBEDDING_TOKENIZER_FILE_NAME = "EMBEDDING_TOKENIZER_FILE"
 RERANK_MAX_INPUT_TOKENS_NAME = "RERANK_MAX_INPUT_TOKENS"
 TUNED_BASE_MODEL_ID_NAME = "GENERATION_TUNED_BASE_MODEL_ID"
 TUNED_ADAPTER_COMMIT_SHA_NAME = "GENERATION_TUNED_ADAPTER_COMMIT_SHA"
@@ -138,9 +139,21 @@ def load_embedding_endpoint_settings(
     return endpoint
 
 
+def load_embedding_tokenizer_file(
+    reader: EnvironmentReader, endpoint: ModelEndpointSettings
+) -> Path | None:
+    tokenizer_file = reader.read_optional_text(EMBEDDING_TOKENIZER_FILE_NAME)
+    if tokenizer_file is None:
+        if endpoint.transport is TransportKind.HTTP:
+            raise SettingsError(EMBEDDING_TOKENIZER_FILE_NAME, "값이 필요하다")
+        return None
+    return Path(tokenizer_file)
+
+
 def load_embedding_settings(reader: EnvironmentReader) -> EmbeddingSettings:
+    endpoint = load_embedding_endpoint_settings(reader)
     return EmbeddingSettings(
-        endpoint=load_embedding_endpoint_settings(reader),
+        endpoint=endpoint,
         dimension=reader.read_int(
             EMBEDDING_DIMENSION_NAME, DEFAULT_EMBEDDING_DIMENSION, MIN_TOKEN_LIMIT
         ),
@@ -155,6 +168,7 @@ def load_embedding_settings(reader: EnvironmentReader) -> EmbeddingSettings:
         document_prefix=reader.read_text_allowing_empty(
             EMBEDDING_DOCUMENT_PREFIX_NAME, DEFAULT_EMBEDDING_DOCUMENT_PREFIX
         ),
+        tokenizer_file=load_embedding_tokenizer_file(reader, endpoint),
     )
 
 

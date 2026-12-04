@@ -109,6 +109,7 @@ def test_load_settings_reads_embedding_variables() -> None:
             "EMBEDDING_MAX_INPUT_TOKENS": str(SAMPLE_MAX_INPUT_TOKENS),
             "EMBEDDING_QUERY_PREFIX": "q: ",
             "EMBEDDING_DOCUMENT_PREFIX": "d: ",
+            "EMBEDDING_TOKENIZER_FILE": "models/embedding.json",
         }
     )
     embedding = settings.embedding

@@ -32,7 +32,8 @@ def read_token_counter(tokenizer_file: Path) -> Callable[[str], int]:
         )
         raise TokenizerLoadError(
             f"토크나이저 파일을 읽지 못했다: {tokenizer_file.name}. "
-            "TOKENIZER_FILE 경로와 tokenizer.json 형식을 확인한다"
+            "TOKENIZER_FILE · EMBEDDING_TOKENIZER_FILE 경로와 "
+            "tokenizer.json 형식을 확인한다"
         ) from error
     return build_token_counter(tokenizer)
 
