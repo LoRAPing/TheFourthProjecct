@@ -4,6 +4,7 @@ import re
 from collections.abc import Sequence
 
 from kant4.rag.prompting.instructions import (
+    COMPANY_NAME_CLARIFICATION_MESSAGE,
     CONTEXT_TAG,
     QUESTION_TAG,
     SYSTEM_INSTRUCTION,
@@ -51,13 +52,41 @@ def render_context_block(item: ContextItem) -> str:
     return f"{format_source_header(item)}\n{chunk_text}"
 
 
+def render_question_block(question: str) -> str:
+    question_text = neutralize_section_tags(question.strip())
+    return f"[{QUESTION_TAG}]\n{question_text}\n[/{QUESTION_TAG}]"
+
+
 def render_user_prompt(question: str, context_items: Sequence[ContextItem]) -> str:
     context_text = "\n\n".join(render_context_block(item) for item in context_items)
-    question_text = neutralize_section_tags(question.strip())
     return (
-        f"[{QUESTION_TAG}]\n{question_text}\n[/{QUESTION_TAG}]\n\n"
+        f"{render_question_block(question)}\n\n"
         f"[{CONTEXT_TAG}]\n{context_text}\n[/{CONTEXT_TAG}]"
     )
+
+
+def build_answer_messages(
+    question: str,
+    context_items: Sequence[ContextItem],
+    clarification_reply: str | None = None,
+) -> list[ChatMessage]:
+    system_message = ChatMessage(role="system", content=SYSTEM_INSTRUCTION)
+    if clarification_reply is None:
+        return [
+            system_message,
+            ChatMessage(
+                role="user", content=render_user_prompt(question, context_items)
+            ),
+        ]
+    return [
+        system_message,
+        ChatMessage(role="user", content=render_question_block(question)),
+        ChatMessage(role="assistant", content=COMPANY_NAME_CLARIFICATION_MESSAGE),
+        ChatMessage(
+            role="user",
+            content=render_user_prompt(clarification_reply, context_items),
+        ),
+    ]
 
 
 def calculate_input_hash(messages: Sequence[ChatMessage]) -> str:
@@ -78,12 +107,7 @@ class AnswerPromptTemplate:
     def build_model_input(
         self, question: str, context_items: Sequence[ContextItem]
     ) -> ModelInput:
-        messages = [
-            ChatMessage(role="system", content=SYSTEM_INSTRUCTION),
-            ChatMessage(
-                role="user", content=render_user_prompt(question, context_items)
-            ),
-        ]
+        messages = build_answer_messages(question, context_items)
         return ModelInput(
             messages=messages,
             chunks_used=[item.chunk.chunk_id for item in context_items],
