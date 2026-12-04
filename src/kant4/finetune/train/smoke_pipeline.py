@@ -17,7 +17,6 @@ from .batch_verification import (
 )
 from .chat_tokenization import (
     ChatTokenizer,
-    ExcludedReason,
     PreparedRow,
     TemplateAlignmentReport,
     build_training_example,
@@ -26,9 +25,13 @@ from .chat_tokenization import (
     resolve_end_of_turn_id,
     verify_template_alignment,
 )
+from .context_headers import count_context_header_origins
+from .conversation_turns import count_conversation_turns
+from .index_chunks import IndexChunkCatalog, load_index_chunk_catalog
 from .jsonl_source import (
     JsonObject,
     JsonValue,
+    QaRecord,
     SourceRow,
     build_qa_record,
     compute_file_sha256,
@@ -39,6 +42,7 @@ from .manifests import (
     DATASET_MANIFEST_FILENAME,
     RUN_MANIFEST_FILENAME,
     CheckStatus,
+    DatasetDigests,
     DatasetManifest,
     DatasetRowSummary,
     ExcludedRow,
@@ -70,6 +74,7 @@ from .oom_search import (
     build_run_id,
     is_out_of_memory_error,
 )
+from .row_exclusions import ExcludedReason
 from .session_check import (
     FreeVramReport,
     PeakVramReading,
@@ -100,6 +105,13 @@ from .sft_training import (
     run_trainer,
     summarize_exception,
 )
+from .source_checks import (
+    check_record_source,
+    count_source_statuses,
+    find_stage_source_exclusion,
+)
+from .source_statuses import SourceCheck, SourceStatusRow
+from .training_log import TRAINER_END_LOG_FILENAME, TrainerEndLogCallback
 
 FINAL_ADAPTER_DIRNAME = "final_adapter"
 HUB_DOWNLOAD_DIRNAME = "hub_download"
@@ -136,6 +148,7 @@ class RunPaths:
     checkpoint_dir: Path
     final_adapter_dir: Path
     hub_download_dir: Path
+    trainer_end_log_path: Path
 
 
 @dataclass(frozen=True)
@@ -199,6 +212,7 @@ def build_run_paths(run_dir: str | Path, output_root: str | Path) -> RunPaths:
         checkpoint_dir=run_root / CHECKPOINT_DIRNAME,
         final_adapter_dir=run_root / FINAL_ADAPTER_DIRNAME,
         hub_download_dir=run_root / HUB_DOWNLOAD_DIRNAME,
+        trainer_end_log_path=run_root / TRAINER_END_LOG_FILENAME,
     )
 
 
@@ -226,8 +240,51 @@ def record_pipeline_check(
     )
 
 
+def _build_excluded_row(
+    row_number: int,
+    record: QaRecord,
+    excluded_reason: ExcludedReason,
+    source_check: SourceCheck | None,
+) -> ExcludedRow:
+    excluded_row = ExcludedRow(
+        row_number=row_number,
+        record_id=record.record_id,
+        reason=f"{excluded_reason.code}: {excluded_reason.detail}",
+        token_count=excluded_reason.token_count,
+    )
+    if source_check is not None:
+        excluded_row["source"] = source_check.source
+        excluded_row["source_status"] = source_check.status
+    return excluded_row
+
+
+def _classify_qa_record(
+    row_number: int,
+    qa_record: QaRecord,
+    tokenizer: ChatTokenizer,
+    settings: SftRunSettings,
+    index_catalog: IndexChunkCatalog | None,
+) -> PreparedRow | ExcludedRow:
+    source_check = check_record_source(qa_record, index_catalog)
+    if isinstance(source_check, ExcludedReason):
+        return _build_excluded_row(row_number, qa_record, source_check, None)
+    checked_record = dataclasses.replace(qa_record, source_check=source_check)
+    stage_exclusion = find_stage_source_exclusion(source_check, settings.training_stage)
+    example = (
+        stage_exclusion
+        if stage_exclusion is not None
+        else build_training_example(tokenizer, checked_record, settings)
+    )
+    if isinstance(example, ExcludedReason):
+        return _build_excluded_row(row_number, checked_record, example, source_check)
+    return PreparedRow(row_number=row_number, record=checked_record, example=example)
+
+
 def _classify_source_row(
-    source_row: SourceRow, tokenizer: ChatTokenizer, settings: SftRunSettings
+    source_row: SourceRow,
+    tokenizer: ChatTokenizer,
+    settings: SftRunSettings,
+    index_catalog: IndexChunkCatalog | None,
 ) -> PreparedRow | ExcludedRow:
     if source_row.record is None:
         return ExcludedRow(
@@ -244,27 +301,27 @@ def _classify_source_row(
             reason=f"missing_fields: {missing_fields}",
             token_count=None,
         )
-    qa_record = build_qa_record(source_row.record)
-    example = build_training_example(tokenizer, qa_record, settings)
-    if isinstance(example, ExcludedReason):
-        return ExcludedRow(
-            row_number=source_row.row_number,
-            record_id=qa_record.record_id,
-            reason=f"{example.code}: {example.detail}",
-            token_count=example.token_count,
-        )
-    return PreparedRow(
-        row_number=source_row.row_number, record=qa_record, example=example
+    return _classify_qa_record(
+        source_row.row_number,
+        build_qa_record(source_row.record),
+        tokenizer,
+        settings,
+        index_catalog,
     )
 
 
 def split_source_rows(
-    source_rows: Sequence[SourceRow], tokenizer: ChatTokenizer, settings: SftRunSettings
+    source_rows: Sequence[SourceRow],
+    tokenizer: ChatTokenizer,
+    settings: SftRunSettings,
+    index_catalog: IndexChunkCatalog | None = None,
 ) -> tuple[list[PreparedRow], list[ExcludedRow]]:
     prepared_rows: list[PreparedRow] = []
     excluded_rows: list[ExcludedRow] = []
     for source_row in source_rows:
-        classified_row = _classify_source_row(source_row, tokenizer, settings)
+        classified_row = _classify_source_row(
+            source_row, tokenizer, settings, index_catalog
+        )
         if isinstance(classified_row, PreparedRow):
             prepared_rows.append(classified_row)
         else:
@@ -312,18 +369,86 @@ def _list_over_limit_rows(
     ]
 
 
+def _list_source_status_rows(
+    prepared_rows: Sequence[PreparedRow],
+    excluded_rows: Sequence[ExcludedRow],
+    selected_row_numbers: Sequence[int],
+) -> list[SourceStatusRow]:
+    selected_numbers = set(selected_row_numbers)
+    status_rows = [
+        SourceStatusRow(
+            row_number=prepared_row.row_number,
+            source=source_check.source,
+            status=source_check.status,
+            included=prepared_row.row_number in selected_numbers,
+        )
+        for prepared_row in prepared_rows
+        if (source_check := prepared_row.record.source_check) is not None
+    ]
+    status_rows.extend(
+        SourceStatusRow(
+            row_number=excluded_row["row_number"],
+            source=excluded_row["source"],
+            status=excluded_row["source_status"],
+            included=False,
+        )
+        for excluded_row in excluded_rows
+        if "source" in excluded_row and "source_status" in excluded_row
+    )
+    return sorted(status_rows, key=lambda status_row: status_row["row_number"])
+
+
+def summarize_dataset_rows(
+    source_rows: Sequence[SourceRow],
+    prepared_rows: Sequence[PreparedRow],
+    excluded_rows: list[ExcludedRow],
+    selected_row_numbers: Sequence[int],
+    max_total_tokens: int,
+) -> DatasetRowSummary:
+    prepared_records = [prepared_row.record for prepared_row in prepared_rows]
+    source_status_rows = _list_source_status_rows(
+        prepared_rows, excluded_rows, selected_row_numbers
+    )
+    return DatasetRowSummary(
+        total_samples=len(source_rows),
+        valid_samples=len(prepared_rows),
+        excluded_rows=excluded_rows,
+        over_limit_rows=_list_over_limit_rows(
+            prepared_rows, excluded_rows, selected_row_numbers, max_total_tokens
+        ),
+        conversation_turn_counts=count_conversation_turns(prepared_records),
+        context_header_origins=count_context_header_origins(prepared_records),
+        source_status_rows=source_status_rows,
+        source_status_counts=count_source_statuses(source_status_rows),
+    )
+
+
+def _require_prepared_rows(
+    settings: SftRunSettings,
+    prepared_rows: Sequence[PreparedRow],
+    excluded_rows: Sequence[ExcludedRow],
+) -> None:
+    if prepared_rows:
+        return
+    raise ValueError(
+        f"{settings.dataset_path} 에 유효한 학습 행이 없다. 제외 사유별 행 수: "
+        f"{_count_excluded_reasons(excluded_rows)}. 정답(answer 평문 또는 "
+        "reference_answer 세 키 RAG JSON), doc_id, source 또는 company·doc_type, "
+        "clarification 형식을 확인한다. training_stage='final' 이면 "
+        "index_chunks_path 색인의 chunk_id·source 와 맞는 행이 있는지도 확인한다."
+    )
+
+
 def prepare_training_data(
     settings: SftRunSettings, tokenizer: ChatTokenizer
 ) -> PreparedData:
+    index_catalog = load_index_chunk_catalog(settings)
     file_sha256 = compute_file_sha256(settings.dataset_path)
     source_rows = read_jsonl_rows(settings.dataset_path, settings.field_mapping)
-    prepared_rows, excluded_rows = split_source_rows(source_rows, tokenizer, settings)
-    if not prepared_rows:
-        raise ValueError(
-            f"{settings.dataset_path} 에 유효한 학습 행이 없다. 제외 사유별 행 수: "
-            f"{_count_excluded_reasons(excluded_rows)}. reference_answer 가 "
-            "세 키(status·answer·source_ids) RAG 응답 JSON 문자열인지 확인한다."
-        )
+    prepared_rows, excluded_rows = split_source_rows(
+        source_rows, tokenizer, settings, index_catalog
+    )
+    _require_prepared_rows(settings, prepared_rows, excluded_rows)
     ordered_rows = order_training_rows(
         prepared_rows, settings.data_seed, settings.max_train_samples
     )
@@ -334,16 +459,12 @@ def prepare_training_data(
         raise ValueError(f"학습·추론 템플릿 정렬 검사가 실패했다: {template_alignment}")
     longest_example_length = len(ordered_rows[0].example.input_ids)
     selected_row_numbers = [prepared_row.row_number for prepared_row in ordered_rows]
-    row_summary = DatasetRowSummary(
-        total_samples=len(source_rows),
-        valid_samples=len(prepared_rows),
-        excluded_rows=excluded_rows,
-        over_limit_rows=_list_over_limit_rows(
-            prepared_rows,
-            excluded_rows,
-            selected_row_numbers,
-            settings.max_total_tokens,
-        ),
+    row_summary = summarize_dataset_rows(
+        source_rows,
+        prepared_rows,
+        excluded_rows,
+        selected_row_numbers,
+        settings.max_total_tokens,
     )
     return PreparedData(
         file_sha256=file_sha256,
@@ -351,10 +472,15 @@ def prepare_training_data(
         selected_row_numbers=selected_row_numbers,
         dataset_manifest=build_dataset_manifest(
             settings,
-            file_sha256,
+            DatasetDigests(
+                file_sha256=file_sha256,
+                training_examples_sha256=compute_training_examples_sha256(ordered_rows),
+                index_chunks_file=(
+                    None if index_catalog is None else index_catalog.source_file
+                ),
+            ),
             row_summary,
             datetime.now(UTC),
-            compute_training_examples_sha256(ordered_rows),
         ),
         template_alignment=template_alignment,
         end_of_turn_id=resolve_end_of_turn_id(tokenizer, settings.end_of_turn_token),
@@ -539,7 +665,8 @@ def _train_first_steps(
     run_paths = run_context.run_paths
     collator = build_recording_collator(run_context.tokenizer)
     callbacks: list[TrainerCallback] = [
-        TrainingProgressCallback(run_paths.run_manifest_path)
+        TrainingProgressCallback(run_paths.run_manifest_path),
+        TrainerEndLogCallback(run_paths.trainer_end_log_path),
     ]
     if settings.stop_after_checkpoint_step is not None:
         callbacks.append(
@@ -878,7 +1005,10 @@ def _continue_training(
             tokenizer=run_context.tokenizer,
             ordered_rows=run_context.prepared.ordered_rows,
             collator=build_recording_collator(run_context.tokenizer),
-            callbacks=[TrainingProgressCallback(run_paths.run_manifest_path)],
+            callbacks=[
+                TrainingProgressCallback(run_paths.run_manifest_path),
+                TrainerEndLogCallback(run_paths.trainer_end_log_path),
+            ],
             training_max_length=run_context.prepared.training_max_length,
         ),
         run_context.settings,

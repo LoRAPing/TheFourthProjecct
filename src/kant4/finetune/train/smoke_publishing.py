@@ -1,4 +1,6 @@
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import cast
 
 from huggingface_hub import HfApi
@@ -16,9 +18,10 @@ from .hub_publishing import (
     find_missing_final_model_files,
     read_hub_token,
     redact_secret,
-    upload_final_model,
+    upload_folder_as_one_commit,
     verify_private_repo_branch,
 )
+from .hub_staging import HUB_UPLOAD_PATTERNS, StagedHubFolder, stage_hub_folder
 from .jsonl_source import JsonValue
 from .manifests import (
     CheckStatus,
@@ -57,8 +60,24 @@ RESTORE_STATUS_LABELS: dict[RestoreStatus, str] = {
 }
 
 
+HUB_TARGET_SETTING_NAMES = ("hub_repo_id", "hub_branch")
+HUB_STAGING_DIR_PREFIX = "hub-staging-"
+
+
 class IncompleteRunExportError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class HubSkipped:
+    reason: str
+
+
+@dataclass(frozen=True)
+class HubPublishResult:
+    commit_sha: str
+    published_files: list[str]
+    training_log_source: str
 
 
 @dataclass(frozen=True)
@@ -71,12 +90,27 @@ class HubReloadResult:
     summary_line: str
 
 
+def list_missing_hub_target_settings(settings: SftRunSettings) -> list[str]:
+    hub_target_values = {
+        "hub_repo_id": settings.hub_repo_id,
+        "hub_branch": settings.hub_branch,
+    }
+    return [
+        setting_name
+        for setting_name in HUB_TARGET_SETTING_NAMES
+        if not (hub_target_values[setting_name] or "").strip()
+    ]
+
+
 def is_hub_target_configured(settings: SftRunSettings) -> bool:
-    return bool(
-        settings.hub_repo_id
-        and settings.hub_repo_id.strip()
-        and settings.hub_branch
-        and settings.hub_branch.strip()
+    return not list_missing_hub_target_settings(settings)
+
+
+def describe_hub_skip_reason(settings: SftRunSettings, action: str) -> str:
+    missing_names = "·".join(list_missing_hub_target_settings(settings))
+    return (
+        f"1번 설정 셀의 {missing_names} 가 비어 있어 {action} 을 건너뛴다. "
+        "비공개 저장소와 브랜치를 적은 뒤 이 셀을 다시 실행한다."
     )
 
 
@@ -183,47 +217,76 @@ def verify_local_reload(
     return reloaded.generation
 
 
-def _upload_with_failure_record(
-    settings: SftRunSettings, run_paths: RunPaths, hub_token: str
-) -> str:
+def _record_upload_failure(
+    run_paths: RunPaths, upload_stage: str, error: Exception, hub_token: str
+) -> None:
+    update_run_manifest(run_paths.run_manifest_path, {"upload_status": "failed"})
+    record_pipeline_check(
+        run_paths.run_manifest_path,
+        "hub_upload",
+        "failed",
+        {
+            "failure_stage": upload_stage,
+            "error": redact_secret(summarize_exception(error), hub_token),
+        },
+    )
+
+
+def _upload_staged_folder(
+    settings: SftRunSettings, run_paths: RunPaths, hub_token: str, staging_dir: Path
+) -> tuple[StagedHubFolder, bool, str]:
     repo_id = str(settings.hub_repo_id)
     branch = str(settings.hub_branch)
-    upload_stage = "verify_target"
+    upload_stage = "stage_files"
     try:
+        staged_folder = stage_hub_folder(run_paths, staging_dir)
+        upload_stage = "verify_target"
         hub_api = HfApi(token=hub_token)
         target_report = verify_private_repo_branch(hub_api, repo_id, branch)
         upload_stage = "upload"
-        commit_sha = upload_final_model(
+        commit_sha = upload_folder_as_one_commit(
             hub_api,
-            repo_id,
-            branch,
-            run_paths.final_adapter_dir,
-            f"{run_paths.run_id} 최종 어댑터·토크나이저",
+            target_report,
+            staged_folder.folder_path,
+            HUB_UPLOAD_PATTERNS,
+            f"{run_paths.run_id} 최종 어댑터·토크나이저·매니페스트·학습 로그",
         )
     except Exception as error:
-        update_run_manifest(run_paths.run_manifest_path, {"upload_status": "failed"})
-        record_pipeline_check(
-            run_paths.run_manifest_path,
-            "hub_upload",
-            "failed",
-            {
-                "failure_stage": upload_stage,
-                "error": redact_secret(summarize_exception(error), hub_token),
-            },
-        )
+        _record_upload_failure(run_paths, upload_stage, error, hub_token)
         raise
+    return staged_folder, target_report.branch_created, commit_sha
+
+
+def _upload_with_failure_record(
+    settings: SftRunSettings, run_paths: RunPaths, hub_token: str
+) -> HubPublishResult:
+    with tempfile.TemporaryDirectory(prefix=HUB_STAGING_DIR_PREFIX) as staging_root:
+        staged_folder, branch_created, commit_sha = _upload_staged_folder(
+            settings, run_paths, hub_token, Path(staging_root)
+        )
     record_pipeline_check(
         run_paths.run_manifest_path,
         "hub_upload",
         "passed",
-        {"branch_created": target_report.branch_created, "commit_sha": commit_sha},
+        {
+            "branch_created": branch_created,
+            "commit_sha": commit_sha,
+            "published_files": cast(JsonValue, staged_folder.file_names),
+            "training_log_source": staged_folder.training_log_source,
+        },
     )
-    return commit_sha
+    return HubPublishResult(
+        commit_sha=commit_sha,
+        published_files=staged_folder.file_names,
+        training_log_source=staged_folder.training_log_source,
+    )
 
 
-def publish_to_hub(settings: SftRunSettings, run_paths: RunPaths) -> str | None:
+def publish_to_hub(
+    settings: SftRunSettings, run_paths: RunPaths
+) -> HubPublishResult | HubSkipped:
     if not is_hub_target_configured(settings):
-        return None
+        return HubSkipped(reason=describe_hub_skip_reason(settings, "Hub 게시"))
     require_completed_run(run_paths, "Hub 업로드")
     configure_hub_timeout(settings.hub_timeout_seconds)
     hub_token = read_hub_token(settings.hub_token_secret_name)
@@ -236,12 +299,15 @@ def publish_to_hub(settings: SftRunSettings, run_paths: RunPaths) -> str | None:
             "upload_status": "not_run",
         },
     )
-    commit_sha = _upload_with_failure_record(settings, run_paths, hub_token)
+    publish_result = _upload_with_failure_record(settings, run_paths, hub_token)
     update_run_manifest(
         run_paths.run_manifest_path,
-        {"huggingface_commit_sha": commit_sha, "upload_status": "passed"},
+        {
+            "huggingface_commit_sha": publish_result.commit_sha,
+            "upload_status": "passed",
+        },
     )
-    return commit_sha
+    return publish_result
 
 
 def _read_uploaded_commit(run_manifest: RunManifest) -> tuple[str, str]:
@@ -338,9 +404,9 @@ def _record_hub_reload(
 
 def verify_hub_reload(
     settings: SftRunSettings, run_paths: RunPaths, prepared: PreparedData
-) -> HubReloadResult | None:
+) -> HubReloadResult | HubSkipped:
     if not is_hub_target_configured(settings):
-        return None
+        return HubSkipped(reason=describe_hub_skip_reason(settings, "Hub 재로드"))
     run_manifest = read_run_manifest(run_paths.run_manifest_path)
     repo_id, commit_sha = _read_uploaded_commit(run_manifest)
     configure_hub_timeout(settings.hub_timeout_seconds)

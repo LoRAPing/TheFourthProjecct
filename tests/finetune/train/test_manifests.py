@@ -7,9 +7,16 @@ from typing import TypedDict
 import pytest
 
 from kant4.finetune.train.chat_tokenization import compute_system_instruction_sha256
+from kant4.finetune.train.context_headers import ContextHeaderOriginCounts
+from kant4.finetune.train.conversation_turns import (
+    ConversationTurnCounts,
+    compute_clarification_message_sha256,
+)
+from kant4.finetune.train.index_chunks import IndexChunksFile
 from kant4.finetune.train.manifests import (
     DATASET_MANIFEST_FILENAME,
     RUN_MANIFEST_FILENAME,
+    DatasetDigests,
     DatasetManifest,
     DatasetRowSummary,
     ExcludedRow,
@@ -28,9 +35,11 @@ from kant4.finetune.train.manifests import (
 from kant4.finetune.train.settings import (
     ActualConfig,
     SftRunSettings,
+    TrainingStage,
     build_actual_config,
     build_train_profile,
 )
+from kant4.finetune.train.source_statuses import SourceStatusCounts, SourceStatusRow
 from kant4.rag.prompting import PROMPT_VERSION
 from tests.finetune.train.conftest import (
     add_legacy_profile_keys,
@@ -41,6 +50,47 @@ CREATED_AT = datetime(2026, 12, 2, 12, 0, tzinfo=timezone(timedelta(hours=9)))
 FILE_SHA256 = "a" * 64
 EXAMPLES_SHA256 = "e" * 64
 SELECTED_ROW_NUMBERS = [7, 2, 5, 9]
+TURN_COUNTS = ConversationTurnCounts(three_turn_rows=5, five_turn_rows=3)
+HEADER_ORIGINS = ContextHeaderOriginCounts(
+    source_from_row=1,
+    source_from_company_doc_type=7,
+    source_from_index_chunk=0,
+    title_from_row=0,
+    title_from_heading=5,
+    title_from_index_chunk=0,
+    title_missing=3,
+    pages_from_row=0,
+    pages_from_index_chunk=0,
+    pages_missing=8,
+)
+SOURCE_STATUS_ROWS = [
+    SourceStatusRow(
+        row_number=2,
+        source="가나전자_사업보고서.md",
+        status="index_source",
+        included=True,
+    ),
+    SourceStatusRow(
+        row_number=3,
+        source="다라해운_사업보고서.md",
+        status="derived_unconfirmed",
+        included=False,
+    ),
+]
+SOURCE_STATUS_COUNTS = SourceStatusCounts(
+    index_chunk_id=0, index_source=1, row_unconfirmed=0, derived_unconfirmed=1
+)
+DIGESTS = DatasetDigests(
+    file_sha256=FILE_SHA256,
+    training_examples_sha256=EXAMPLES_SHA256,
+    index_chunks_file=None,
+)
+INDEX_CHUNKS_FILE = IndexChunksFile(
+    path="/content/drive/MyDrive/index/findart.json",
+    file_name="findart.json",
+    file_sha256="d" * 64,
+    chunk_count=42,
+)
 
 
 class ActualConfigChanges(TypedDict, total=False):
@@ -58,6 +108,27 @@ class DatasetManifestChanges(TypedDict, total=False):
     include_over_limit_samples: bool
     prompt_version: str
     system_instruction_sha256: str
+    clarification_message_sha256: str
+    training_stage: TrainingStage
+    index_chunks_sha256: str | None
+
+
+def build_row_summary(
+    total_samples: int,
+    valid_samples: int,
+    excluded_rows: list[ExcludedRow],
+    over_limit_rows: list[OverLimitRow],
+) -> DatasetRowSummary:
+    return DatasetRowSummary(
+        total_samples=total_samples,
+        valid_samples=valid_samples,
+        excluded_rows=excluded_rows,
+        over_limit_rows=over_limit_rows,
+        conversation_turn_counts=TURN_COUNTS,
+        context_header_origins=HEADER_ORIGINS,
+        source_status_rows=SOURCE_STATUS_ROWS,
+        source_status_counts=SOURCE_STATUS_COUNTS,
+    )
 
 
 def build_run_manifest(
@@ -108,17 +179,14 @@ def run_directory(
     )
     dataset_manifest = build_dataset_manifest(
         sft_settings,
-        FILE_SHA256,
-        DatasetRowSummary(
-            total_samples=5,
-            valid_samples=4,
-            excluded_rows=[
-                ExcludedRow(row_number=3, record_id=None, reason="x", token_count=None)
-            ],
-            over_limit_rows=[],
+        DIGESTS,
+        build_row_summary(
+            5,
+            4,
+            [ExcludedRow(row_number=3, record_id=None, reason="x", token_count=None)],
+            [],
         ),
         CREATED_AT,
-        EXAMPLES_SHA256,
     )
     write_json_atomically(tmp_path / DATASET_MANIFEST_FILENAME, dataset_manifest)
     write_json_atomically(
@@ -190,10 +258,9 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
     )
     dataset_manifest = build_dataset_manifest(
         mapped_settings,
-        FILE_SHA256,
-        DatasetRowSummary(9, 8, excluded_rows, over_limit_rows),
+        DIGESTS,
+        build_row_summary(9, 8, excluded_rows, over_limit_rows),
         CREATED_AT,
-        EXAMPLES_SHA256,
     )
 
     assert dataset_manifest["dataset_name"] == "FinDartBench"
@@ -203,7 +270,7 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
     assert dataset_manifest["required_fields"] == [
         "context",
         "question",
-        "reference_answer",
+        "answer|reference_answer",
     ]
     assert dataset_manifest["created_at"] == "2026-12-02T03:00:00+00:00"
     assert dataset_manifest["field_mapping"] == {"answer": "reference_answer"}
@@ -215,6 +282,55 @@ def test_build_dataset_manifest_records_counts_and_checks_total(
     assert dataset_manifest.get("system_instruction_sha256") == (
         compute_system_instruction_sha256()
     )
+
+
+def test_build_dataset_manifest_records_dialog_and_header_counts(
+    sft_settings: SftRunSettings,
+) -> None:
+    dataset_manifest = build_dataset_manifest(
+        sft_settings, DIGESTS, build_row_summary(8, 8, [], []), CREATED_AT
+    )
+
+    assert dataset_manifest.get("clarification_message_sha256") == (
+        compute_clarification_message_sha256()
+    )
+    assert dataset_manifest.get("conversation_turn_counts") == TURN_COUNTS
+    assert dataset_manifest.get("context_header_origins") == HEADER_ORIGINS
+
+
+def test_build_dataset_manifest_records_stage_index_file_and_source_statuses(
+    sft_settings: SftRunSettings,
+) -> None:
+    final_settings = dataclasses.replace(
+        sft_settings,
+        training_stage="final",
+        index_chunks_path=INDEX_CHUNKS_FILE.path,
+    )
+
+    smoke_manifest = build_dataset_manifest(
+        sft_settings, DIGESTS, build_row_summary(8, 8, [], []), CREATED_AT
+    )
+    final_manifest = build_dataset_manifest(
+        final_settings,
+        dataclasses.replace(DIGESTS, index_chunks_file=INDEX_CHUNKS_FILE),
+        build_row_summary(8, 8, [], []),
+        CREATED_AT,
+    )
+
+    assert smoke_manifest.get("training_stage") == "smoke"
+    assert [
+        smoke_manifest.get("index_chunks_path"),
+        smoke_manifest.get("index_chunks_file_name"),
+        smoke_manifest.get("index_chunks_sha256"),
+        smoke_manifest.get("index_chunk_count"),
+    ] == [None, None, None, None]
+    assert final_manifest.get("training_stage") == "final"
+    assert final_manifest.get("index_chunks_path") == INDEX_CHUNKS_FILE.path
+    assert final_manifest.get("index_chunks_file_name") == "findart.json"
+    assert final_manifest.get("index_chunks_sha256") == "d" * 64
+    assert final_manifest.get("index_chunk_count") == 42
+    assert final_manifest.get("source_status_rows") == SOURCE_STATUS_ROWS
+    assert final_manifest.get("source_status_counts") == SOURCE_STATUS_COUNTS
 
 
 def test_build_dataset_manifest_rejects_counts_not_matching_total(
@@ -232,10 +348,9 @@ def test_build_dataset_manifest_rejects_counts_not_matching_total(
     with pytest.raises(ValueError, match="전체 10"):
         build_dataset_manifest(
             sft_settings,
-            FILE_SHA256,
-            DatasetRowSummary(10, 8, excluded_rows, []),
+            DIGESTS,
+            build_row_summary(10, 8, excluded_rows, []),
             CREATED_AT,
-            EXAMPLES_SHA256,
         )
 
 
@@ -329,10 +444,28 @@ def test_validate_resume_inputs_accepts_identical_inputs(
             "system_instruction_sha256",
         ),
         (
+            {"clarification_message_sha256": "0" * 64},
+            SELECTED_ROW_NUMBERS,
+            {},
+            "clarification_message_sha256: 기록 '",
+        ),
+        (
             {},
             SELECTED_ROW_NUMBERS,
             {"training_max_length": 4097},
             "actual_config.training_max_length: 기록 4096 / 현재 4097",
+        ),
+        (
+            {"training_stage": "final"},
+            SELECTED_ROW_NUMBERS,
+            {},
+            "training_stage: 기록 'smoke' / 현재 'final'",
+        ),
+        (
+            {"index_chunks_sha256": "d" * 64},
+            SELECTED_ROW_NUMBERS,
+            {},
+            "index_chunks_sha256: 기록 None / 현재 'ddd",
         ),
     ],
 )

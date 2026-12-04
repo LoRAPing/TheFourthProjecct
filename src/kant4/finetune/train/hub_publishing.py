@@ -136,18 +136,19 @@ def find_missing_final_model_files(final_dir: str | Path) -> list[str]:
     ]
 
 
-def upload_final_model(
-    api: HubApi, repo_id: str, branch: str, final_dir: str | Path, commit_message: str
+def upload_folder_as_one_commit(
+    api: HubApi,
+    target: HubTargetReport,
+    folder_path: str | Path,
+    allow_patterns: Sequence[str],
+    commit_message: str,
 ) -> str:
-    missing_files = find_missing_final_model_files(final_dir)
-    if missing_files:
-        raise FileNotFoundError(f"{final_dir} 에 업로드할 파일이 없다: {missing_files}")
     uploaded_commit = api.upload_folder(
-        repo_id=repo_id,
-        folder_path=str(final_dir),
-        revision=branch,
+        repo_id=target.repo_id,
+        folder_path=str(folder_path),
+        revision=target.branch,
         commit_message=commit_message,
-        allow_patterns=list(FINAL_MODEL_UPLOAD_PATTERNS),
+        allow_patterns=list(allow_patterns),
     )
     if not COMMIT_SHA_PATTERN.fullmatch(uploaded_commit.oid):
         raise ValueError(

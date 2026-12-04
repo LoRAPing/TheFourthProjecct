@@ -18,10 +18,14 @@ from trl.trainer.sft_trainer import SFTTrainer
 
 from kant4.finetune.train import (
     chat_tokenization,
+    context_headers,
+    conversation_turns,
     manifests,
     sft_training,
     smoke_pipeline,
 )
+from kant4.finetune.train.chat_tokenization import PreparedRow, build_chat_messages
+from kant4.finetune.train.index_chunks import IndexChunksReadError
 from kant4.finetune.train.jsonl_source import (
     JsonValue,
     compute_file_sha256,
@@ -48,6 +52,7 @@ from kant4.finetune.train.session_check import (
 )
 from kant4.finetune.train.settings import (
     SftRunSettings,
+    TrainingStage,
     TrainProfile,
     build_actual_config,
     build_profile_record,
@@ -77,16 +82,31 @@ from kant4.finetune.train.smoke_pipeline import (
     run_profile_attempt,
     split_source_rows,
     start_run,
+    summarize_dataset_rows,
     verify_resume_rejection,
 )
-from kant4.rag.prompting import PROMPT_VERSION
+from kant4.finetune.train.source_checks import describe_unconfirmed_source_rows
+from kant4.finetune.train.training_log import (
+    TRAINER_END_LOG_SOURCE,
+    build_training_log,
+    read_trainer_end_log_entries,
+)
+from kant4.rag.prompting import PROMPT_VERSION, AnswerPromptTemplate, answer_prompt
 from kant4.rag.prompting.instructions import SYSTEM_INSTRUCTION
+from kant4.shared_model.types import Chunk, ContextItem
 from tests.finetune.train.conftest import (
+    DIALOG_EXCLUDED_REASON_CODES,
+    DIALOG_VALID_ROW_NUMBERS,
     SMOKE_CONTEXT_REPEATS,
+    SMOKE_SENTENCE,
+    SMOKE_SOURCE,
     add_legacy_profile_keys,
+    build_index_chunk,
+    build_plain_record,
     build_run_dir_at_fixed_time,
     build_smoke_record,
     rewrite_as_previous_format_manifests,
+    write_index_chunks_file,
 )
 from tests.finetune.train.fakes import FakeQwenTokenizer
 from tests.finetune.train.stack_builders import QUANTIZATION_STUB, TRAINABLE_STUB
@@ -123,6 +143,48 @@ ALT_RAG_ANSWER = json.dumps(
     ensure_ascii=False,
 )
 TOO_LONG_ROW_NUMBER = 7
+BY_ID_CONTEXT = "### II. 사업의 내용\n당사는 반도체를 만든다."
+BY_TEXT_CONTEXT = "당사는 해운업을 영위한다.\n선박 12척을 운용한다."
+INDEX_BY_ID_CHUNK = build_index_chunk(
+    "가나전자_사업보고서.md", 2, BY_ID_CONTEXT, "II. 사업의 내용", (12, 13)
+)
+INDEX_BY_TEXT_CHUNK = build_index_chunk(
+    "다라해운_사업보고서.md", 0, BY_TEXT_CONTEXT, "1. 회사의 개요"
+)
+INDEX_OTHER_TEXT_CHUNK = build_index_chunk("다라해운_사업보고서.md", 1, "### 3. 기타")
+SOURCE_POLICY_RECORDS: list[dict[str, JsonValue]] = [
+    {
+        **build_plain_record("by-id", "가나전자", "정정사업보고서", BY_ID_CONTEXT),
+        "chunk_id": INDEX_BY_ID_CHUNK.chunk_id,
+    },
+    build_plain_record("by-text", "다라해운", "사업보고서", f"\n{BY_TEXT_CONTEXT}  "),
+    build_plain_record(
+        "other-text", "다라해운", "사업보고서", "### 2. 주요 제품\n컨테이너 운송"
+    ),
+    build_plain_record("unknown", "마바화학", "사업보고서", SMOKE_SENTENCE),
+    {
+        **build_plain_record("unknown-id", "마바화학", "사업보고서", SMOKE_SENTENCE),
+        "chunk_id": "없는문서#0",
+    },
+    {
+        **build_plain_record("row-source", "사바물산", "사업보고서", SMOKE_SENTENCE),
+        "source": "사바물산_감사보고서.md",
+    },
+]
+SOURCE_POLICY_STATUSES = [
+    (1, "가나전자_사업보고서.md", "index_chunk_id"),
+    (2, "다라해운_사업보고서.md", "index_source"),
+    (3, "다라해운_사업보고서.md", "index_source"),
+    (4, "마바화학_사업보고서.md", "derived_unconfirmed"),
+    (5, "마바화학_사업보고서.md", "derived_unconfirmed"),
+    (6, "사바물산_감사보고서.md", "row_unconfirmed"),
+]
+SOURCE_POLICY_STATUS_COUNTS = {
+    "index_chunk_id": 1,
+    "index_source": 2,
+    "row_unconfirmed": 1,
+    "derived_unconfirmed": 2,
+}
 CHANGED_SYSTEM_INSTRUCTION = SYSTEM_INSTRUCTION[::-1]
 CHANGED_PROMPT_VERSION = "v-changed"
 
@@ -338,6 +400,9 @@ def test_build_run_paths_follows_run_layout(tmp_path: Path) -> None:
     assert run_paths.checkpoint_dir.name == "checkpoints"
     assert run_paths.final_adapter_dir.name == "final_adapter"
     assert run_paths.hub_download_dir.name == "hub_download"
+    assert run_paths.trainer_end_log_path == (
+        tmp_path / "run-1" / "trainer_end_log_history.json"
+    )
 
 
 def test_build_profile_run_label_and_check_status_helpers() -> None:
@@ -373,6 +438,48 @@ def test_split_source_rows_keeps_valid_rows_and_reports_reasons(
     ]
 
 
+def test_summarize_dataset_rows_counts_turns_and_header_origins_of_valid_rows(
+    smoke_settings: SftRunSettings,
+    dialog_dataset_path: Path,
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
+    source_rows = read_jsonl_rows(dialog_dataset_path, {})
+    prepared_rows, excluded_rows = split_source_rows(
+        source_rows, fake_tokenizer, smoke_settings
+    )
+
+    row_summary = summarize_dataset_rows(
+        source_rows,
+        prepared_rows,
+        excluded_rows,
+        [prepared_row.row_number for prepared_row in prepared_rows],
+        smoke_settings.max_total_tokens,
+    )
+
+    assert (row_summary.total_samples, row_summary.valid_samples) == (
+        len(source_rows),
+        len(DIALOG_VALID_ROW_NUMBERS),
+    )
+    assert row_summary.excluded_rows == excluded_rows
+    assert row_summary.over_limit_rows == []
+    assert row_summary.conversation_turn_counts == {
+        "three_turn_rows": 2,
+        "five_turn_rows": 2,
+    }
+    assert row_summary.context_header_origins == {
+        "source_from_row": 1,
+        "source_from_company_doc_type": 3,
+        "source_from_index_chunk": 0,
+        "title_from_row": 1,
+        "title_from_heading": 2,
+        "title_from_index_chunk": 0,
+        "title_missing": 1,
+        "pages_from_row": 1,
+        "pages_from_index_chunk": 0,
+        "pages_missing": 3,
+    }
+
+
 def test_prepare_training_data_orders_rows_and_builds_dataset_manifest(
     smoke_dataset_path: Path, prepared: PreparedData
 ) -> None:
@@ -395,6 +502,158 @@ def test_prepare_training_data_orders_rows_and_builds_dataset_manifest(
         prepared.ordered_rows[0].example.input_ids
     )
     assert prepared.end_of_turn_id == 2
+    assert manifest.get("conversation_turn_counts") == {
+        "three_turn_rows": 9,
+        "five_turn_rows": 0,
+    }
+    assert manifest.get("context_header_origins") == {
+        "source_from_row": 0,
+        "source_from_company_doc_type": 9,
+        "source_from_index_chunk": 0,
+        "title_from_row": 0,
+        "title_from_heading": 0,
+        "title_from_index_chunk": 0,
+        "title_missing": 9,
+        "pages_from_row": 0,
+        "pages_from_index_chunk": 0,
+        "pages_missing": 9,
+    }
+
+
+def build_dialog_settings(
+    smoke_settings: SftRunSettings, dialog_dataset_path: Path
+) -> SftRunSettings:
+    return dataclasses.replace(smoke_settings, dataset_path=str(dialog_dataset_path))
+
+
+def test_prepare_training_data_builds_three_and_five_turn_rows_from_plain_answers(
+    smoke_settings: SftRunSettings,
+    dialog_dataset_path: Path,
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
+    dialog_prepared = prepare_training_data(
+        build_dialog_settings(smoke_settings, dialog_dataset_path), fake_tokenizer
+    )
+
+    manifest = dialog_prepared.dataset_manifest
+    prepared_by_number = {
+        prepared_row.row_number: prepared_row
+        for prepared_row in dialog_prepared.ordered_rows
+    }
+    asked_example = prepared_by_number[2].example
+    assert sorted(dialog_prepared.selected_row_numbers) == DIALOG_VALID_ROW_NUMBERS
+    assert [
+        excluded_row["reason"].partition(":")[0]
+        for excluded_row in manifest["excluded_rows"]
+    ] == DIALOG_EXCLUDED_REASON_CODES
+    assert manifest.get("conversation_turn_counts") == {
+        "three_turn_rows": 2,
+        "five_turn_rows": 2,
+    }
+    assert manifest.get("context_header_origins") == {
+        "source_from_row": 1,
+        "source_from_company_doc_type": 3,
+        "source_from_index_chunk": 0,
+        "title_from_row": 1,
+        "title_from_heading": 2,
+        "title_from_index_chunk": 0,
+        "title_missing": 1,
+        "pages_from_row": 1,
+        "pages_from_index_chunk": 0,
+        "pages_missing": 3,
+    }
+    assert json.loads(
+        fake_tokenizer.decode(
+            asked_example.labels[asked_example.prompt_length :]
+        ).removesuffix("<|im_end|>")
+    ) == {
+        "status": "answered",
+        "answer": "다라해운 공시에 따르면 확인되는 값입니다.",
+        "source_ids": ["S1"],
+    }
+
+
+def change_clarification_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    changed_message = "어느 회사의 공시인지 알려 주세요."
+    monkeypatch.setattr(
+        answer_prompt, "COMPANY_NAME_CLARIFICATION_MESSAGE", changed_message
+    )
+    monkeypatch.setattr(
+        conversation_turns, "COMPANY_NAME_CLARIFICATION_MESSAGE", changed_message
+    )
+
+
+def change_source_file_name_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(context_headers, "SOURCE_NAME_SEPARATOR", "-")
+
+
+def build_cited_plain_answer_payload(
+    answer_text: str, source_id: str
+) -> dict[str, JsonValue]:
+    return {
+        "status": "answered",
+        "answer": f"{answer_text} ({source_id})",
+        "source_ids": [source_id],
+    }
+
+
+def change_plain_answer_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        chat_tokenization,
+        "build_plain_answer_payload",
+        build_cited_plain_answer_payload,
+    )
+
+
+@dataclass(frozen=True)
+class ExampleRuleChange:
+    apply: Callable[[pytest.MonkeyPatch], None]
+    expected_reasons: tuple[str, ...]
+
+
+@pytest.fixture
+def dialog_inputs(
+    search_inputs: SearchInputs, dialog_dataset_path: Path
+) -> SearchInputs:
+    return rebuild_search_inputs(
+        search_inputs,
+        build_dialog_settings(search_inputs.settings, dialog_dataset_path),
+    )
+
+
+@pytest.mark.parametrize(
+    "rule_change",
+    [
+        ExampleRuleChange(
+            change_clarification_message,
+            ("clarification_message_sha256", "training_examples_sha256"),
+        ),
+        ExampleRuleChange(change_source_file_name_rule, ("training_examples_sha256",)),
+        ExampleRuleChange(
+            change_plain_answer_conversion, ("training_examples_sha256",)
+        ),
+    ],
+    ids=["clarification_message", "source_file_name", "plain_answer_conversion"],
+)
+def test_resume_run_blocks_when_dialog_header_or_conversion_rule_changes(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_training: FakeTrainingCalls,
+    dialog_inputs: SearchInputs,
+    rule_change: ExampleRuleChange,
+) -> None:
+    run_paths = run_passed_attempt_with_checkpoint(fake_training, dialog_inputs)
+    manifest_bytes_before = read_manifest_bytes(run_paths)
+    rule_change.apply(monkeypatch)
+    changed_inputs = rebuild_search_inputs(dialog_inputs, dialog_inputs.settings)
+
+    with pytest.raises(ResumeMismatchError) as raised:
+        resume_from_run_dir(changed_inputs, run_paths)
+
+    assert str(raised.value).startswith("재개를 중단한다.")
+    for expected_reason in rule_change.expected_reasons:
+        assert expected_reason in str(raised.value)
+    assert fake_training.resume_checkpoints == [None]
+    assert read_manifest_bytes(run_paths) == manifest_bytes_before
 
 
 def write_boundary_dataset(
@@ -491,6 +750,8 @@ def test_prepare_training_data_excludes_4097_token_row_when_option_is_off(
             "record_id": "over",
             "reason": "token_limit: 합산 4097 토큰 > 상한 4096",
             "token_count": 4097,
+            "source": SMOKE_SOURCE,
+            "source_status": "derived_unconfirmed",
         }
     ]
     assert manifest.get("include_over_limit_samples") is False
@@ -1048,6 +1309,26 @@ def assert_reordered_resume_blocked_without_manifest_change(
     assert json.loads(manifest_text_after)["training_steps"] == 3
 
 
+def assert_training_log_keeps_steps_before_and_after_resume(
+    run_paths: smoke_pipeline.RunPaths,
+) -> None:
+    checkpoint_log = build_training_log(
+        run_paths.checkpoint_dir, 3, run_paths.trainer_end_log_path
+    )
+    trainer_end_entries = read_trainer_end_log_entries(run_paths.trainer_end_log_path)
+    (run_paths.checkpoint_dir / "checkpoint-3" / "trainer_state.json").unlink()
+    fallback_log = build_training_log(
+        run_paths.checkpoint_dir, 3, run_paths.trainer_end_log_path
+    )
+
+    assert checkpoint_log["source"] == "checkpoints/checkpoint-3/trainer_state.json"
+    assert [entry["step"] for entry in checkpoint_log["entries"]] == [1, 2, 3]
+    assert all(entry["loss"] is not None for entry in checkpoint_log["entries"])
+    assert trainer_end_entries == checkpoint_log["entries"]
+    assert fallback_log["source"] == TRAINER_END_LOG_SOURCE
+    assert fallback_log["entries"] == checkpoint_log["entries"]
+
+
 def test_smoke_flow_trains_stops_resumes_and_blocks_changed_selection_on_cpu(
     monkeypatch: pytest.MonkeyPatch,
     smoke_settings: SftRunSettings,
@@ -1095,6 +1376,7 @@ def test_smoke_flow_trains_stops_resumes_and_blocks_changed_selection_on_cpu(
         session_report_stub,
         resume_result.run_paths.run_dir,
     )
+    assert_training_log_keeps_steps_before_and_after_resume(resume_result.run_paths)
 
 
 @pytest.mark.parametrize(
@@ -1502,6 +1784,7 @@ def test_resume_run_blocks_when_serving_prompt_changes(
     monkeypatch.setattr(
         chat_tokenization, "SYSTEM_INSTRUCTION", CHANGED_SYSTEM_INSTRUCTION
     )
+    monkeypatch.setattr(answer_prompt, "SYSTEM_INSTRUCTION", CHANGED_SYSTEM_INSTRUCTION)
     monkeypatch.setattr(manifests, "PROMPT_VERSION", CHANGED_PROMPT_VERSION)
     changed_prompt_inputs = dataclasses.replace(
         search_inputs,
@@ -1525,3 +1808,382 @@ def test_resume_run_blocks_when_serving_prompt_changes(
     assert "selected_row_numbers" not in str(raised.value)
     assert fake_training.resume_checkpoints == [None]
     assert read_manifest_bytes(run_paths) == manifest_bytes_before
+
+
+@dataclass(frozen=True)
+class SourcePolicyPaths:
+    dataset_path: Path
+    index_path: Path
+
+
+@pytest.fixture
+def source_policy_paths(tmp_path: Path) -> SourcePolicyPaths:
+    dataset_path = tmp_path / "source_policy.jsonl"
+    dataset_path.write_text(
+        "".join(
+            json.dumps(record, ensure_ascii=False) + "\n"
+            for record in SOURCE_POLICY_RECORDS
+        ),
+        encoding="utf-8",
+    )
+    return SourcePolicyPaths(
+        dataset_path=dataset_path,
+        index_path=write_index_chunks_file(
+            tmp_path / "findart.json",
+            [INDEX_BY_ID_CHUNK, INDEX_BY_TEXT_CHUNK, INDEX_OTHER_TEXT_CHUNK],
+        ),
+    )
+
+
+def prepare_source_policy_data(
+    smoke_settings: SftRunSettings,
+    source_policy_paths: SourcePolicyPaths,
+    fake_tokenizer: FakeQwenTokenizer,
+    training_stage: TrainingStage,
+) -> PreparedData:
+    return prepare_training_data(
+        dataclasses.replace(
+            smoke_settings,
+            dataset_path=str(source_policy_paths.dataset_path),
+            training_stage=training_stage,
+            index_chunks_path=str(source_policy_paths.index_path),
+        ),
+        fake_tokenizer,
+    )
+
+
+def list_source_statuses(
+    dataset_manifest: manifests.DatasetManifest,
+) -> list[tuple[JsonValue, ...]]:
+    return [
+        (status_row["row_number"], status_row["source"], status_row["status"])
+        for status_row in dataset_manifest.get("source_status_rows", [])
+    ]
+
+
+def list_included_row_numbers(dataset_manifest: manifests.DatasetManifest) -> list[int]:
+    return [
+        status_row["row_number"]
+        for status_row in dataset_manifest.get("source_status_rows", [])
+        if status_row["included"]
+    ]
+
+
+def find_prepared_row(prepared_data: PreparedData, row_number: int) -> PreparedRow:
+    return next(
+        prepared_row
+        for prepared_row in prepared_data.ordered_rows
+        if prepared_row.row_number == row_number
+    )
+
+
+def render_last_user_prompt(prepared_row: PreparedRow) -> str:
+    return build_chat_messages(prepared_row.record, None)[-1].content
+
+
+def render_serving_user_prompt(question: str, index_chunk: Chunk) -> str:
+    serving_input = AnswerPromptTemplate().build_model_input(
+        question, [ContextItem(source_id="S1", chunk=index_chunk)]
+    )
+    return serving_input.messages[-1].content
+
+
+def find_s1_header_line(user_prompt: str) -> str:
+    return next(line for line in user_prompt.splitlines() if line.startswith("[S1] "))
+
+
+def test_prepare_training_data_records_rule_file_names_as_unconfirmed_by_default(
+    prepared: PreparedData,
+) -> None:
+    manifest = prepared.dataset_manifest
+    valid_row_numbers = sorted(prepared.selected_row_numbers)
+
+    assert manifest.get("training_stage") == "smoke"
+    assert manifest.get("index_chunks_path") is None
+    assert manifest.get("index_chunks_sha256") is None
+    assert list_source_statuses(manifest) == [
+        (row_number, SMOKE_SOURCE, "derived_unconfirmed")
+        for row_number in sorted([*valid_row_numbers, TOO_LONG_ROW_NUMBER])
+    ]
+    assert list_included_row_numbers(manifest) == valid_row_numbers
+    assert manifest.get("source_status_counts") == {
+        "index_chunk_id": 0,
+        "index_source": 0,
+        "row_unconfirmed": 0,
+        "derived_unconfirmed": 10,
+    }
+    assert describe_unconfirmed_source_rows(manifest) == "미확인 파일명 9행"
+
+
+def test_prepare_training_data_in_smoke_compares_index_and_keeps_unconfirmed_rows(
+    smoke_settings: SftRunSettings,
+    source_policy_paths: SourcePolicyPaths,
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
+    smoke_prepared = prepare_source_policy_data(
+        smoke_settings, source_policy_paths, fake_tokenizer, "smoke"
+    )
+
+    manifest = smoke_prepared.dataset_manifest
+    assert sorted(smoke_prepared.selected_row_numbers) == [1, 2, 3, 4, 5, 6]
+    assert manifest["excluded_rows"] == []
+    assert list_source_statuses(manifest) == SOURCE_POLICY_STATUSES
+    assert list_included_row_numbers(manifest) == [1, 2, 3, 4, 5, 6]
+    assert manifest.get("source_status_counts") == SOURCE_POLICY_STATUS_COUNTS
+    assert describe_unconfirmed_source_rows(manifest) == "미확인 파일명 3행"
+
+
+def test_prepare_training_data_in_final_renders_index_header_like_serving(
+    smoke_settings: SftRunSettings,
+    source_policy_paths: SourcePolicyPaths,
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
+    final_prepared = prepare_source_policy_data(
+        smoke_settings, source_policy_paths, fake_tokenizer, "final"
+    )
+
+    by_id_row = find_prepared_row(final_prepared, 1)
+    by_id_prompt = render_last_user_prompt(by_id_row)
+    serving_prompt = render_serving_user_prompt(
+        by_id_row.record.question, INDEX_BY_ID_CHUNK
+    )
+    assert by_id_prompt == serving_prompt
+    assert find_s1_header_line(by_id_prompt) == (
+        "[S1] 가나전자_사업보고서.md II. 사업의 내용 p.12-13"
+    )
+    assert find_s1_header_line(
+        render_last_user_prompt(find_prepared_row(final_prepared, 2))
+    ) == ("[S1] 다라해운_사업보고서.md 1. 회사의 개요")
+    assert find_s1_header_line(
+        render_last_user_prompt(find_prepared_row(final_prepared, 3))
+    ) == ("[S1] 다라해운_사업보고서.md 2. 주요 제품")
+    assert json.loads(
+        fake_tokenizer.decode(
+            by_id_row.example.labels[by_id_row.example.prompt_length :]
+        ).removesuffix("<|im_end|>")
+    ) == {
+        "status": "answered",
+        "answer": "가나전자 공시에 따르면 확인되는 값입니다.",
+        "source_ids": ["S1"],
+    }
+    assert final_prepared.dataset_manifest.get("context_header_origins") == {
+        "source_from_row": 0,
+        "source_from_company_doc_type": 1,
+        "source_from_index_chunk": 2,
+        "title_from_row": 0,
+        "title_from_heading": 1,
+        "title_from_index_chunk": 2,
+        "title_missing": 0,
+        "pages_from_row": 0,
+        "pages_from_index_chunk": 1,
+        "pages_missing": 2,
+    }
+
+
+def test_prepare_training_data_in_final_excludes_unconfirmed_sources_with_reason(
+    smoke_settings: SftRunSettings,
+    source_policy_paths: SourcePolicyPaths,
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
+    final_prepared = prepare_source_policy_data(
+        smoke_settings, source_policy_paths, fake_tokenizer, "final"
+    )
+
+    manifest = final_prepared.dataset_manifest
+    excluded_reasons = [
+        excluded_row["reason"] for excluded_row in manifest["excluded_rows"]
+    ]
+    assert sorted(final_prepared.selected_row_numbers) == [1, 2, 3]
+    assert [
+        excluded_row["row_number"] for excluded_row in manifest["excluded_rows"]
+    ] == [
+        4,
+        5,
+        6,
+    ]
+    assert all(
+        reason.startswith("unconfirmed_source: 최종 학습은 색인에서 확인한 출처만")
+        for reason in excluded_reasons
+    )
+    assert "'마바화학_사업보고서.md' 가 색인 findart.json" in excluded_reasons[0]
+    assert "chunk_id '없는문서#0' 가 색인 findart.json 에 없고" in excluded_reasons[1]
+    assert "'사바물산_감사보고서.md'" in excluded_reasons[2]
+    assert list_source_statuses(manifest) == SOURCE_POLICY_STATUSES
+    assert list_included_row_numbers(manifest) == [1, 2, 3]
+    assert manifest.get("source_status_counts") == SOURCE_POLICY_STATUS_COUNTS
+    assert manifest.get("training_stage") == "final"
+    assert manifest.get("index_chunks_path") == str(source_policy_paths.index_path)
+    assert manifest.get("index_chunks_file_name") == "findart.json"
+    assert manifest.get("index_chunks_sha256") == compute_file_sha256(
+        source_policy_paths.index_path
+    )
+    assert manifest.get("index_chunk_count") == 3
+    assert describe_unconfirmed_source_rows(manifest) is None
+
+
+def build_chunk_id_policy_records() -> list[dict[str, JsonValue]]:
+    chunk_id_only_record = {
+        key: value
+        for key, value in build_plain_record(
+            "id-only", "가나전자", "사업보고서", BY_ID_CONTEXT
+        ).items()
+        if key not in {"company", "doc_type"}
+    }
+    return [
+        {**chunk_id_only_record, "chunk_id": INDEX_BY_ID_CHUNK.chunk_id},
+        {
+            **build_plain_record("slash", "가나전자", "정정/사업보고서", BY_ID_CONTEXT),
+            "chunk_id": INDEX_BY_ID_CHUNK.chunk_id,
+        },
+        {
+            **build_plain_record("slash-unknown", "가나전자", "정정/사업보고서", "x"),
+            "chunk_id": "없는문서#0",
+        },
+    ]
+
+
+def test_prepare_training_data_in_final_keeps_chunk_id_rows_without_valid_file_names(
+    tmp_path: Path,
+    smoke_settings: SftRunSettings,
+    source_policy_paths: SourcePolicyPaths,
+    fake_tokenizer: FakeQwenTokenizer,
+) -> None:
+    chunk_id_records = build_chunk_id_policy_records()
+    dataset_path = tmp_path / "chunk_id_rows.jsonl"
+    dataset_path.write_text(
+        "".join(
+            json.dumps(record, ensure_ascii=False) + "\n" for record in chunk_id_records
+        ),
+        encoding="utf-8",
+    )
+
+    final_prepared = prepare_source_policy_data(
+        smoke_settings,
+        dataclasses.replace(source_policy_paths, dataset_path=dataset_path),
+        fake_tokenizer,
+        "final",
+    )
+
+    manifest = final_prepared.dataset_manifest
+    assert sorted(final_prepared.selected_row_numbers) == [1, 2]
+    assert list_source_statuses(manifest) == [
+        (1, "가나전자_사업보고서.md", "index_chunk_id"),
+        (2, "가나전자_사업보고서.md", "index_chunk_id"),
+    ]
+    for row_number in (1, 2):
+        assert find_s1_header_line(
+            render_last_user_prompt(find_prepared_row(final_prepared, row_number))
+        ) == ("[S1] 가나전자_사업보고서.md II. 사업의 내용 p.12-13")
+    assert [
+        (excluded_row["row_number"], excluded_row["reason"].partition(":")[0])
+        for excluded_row in manifest["excluded_rows"]
+    ] == [(3, "unconfirmed_source")]
+    assert "경로 구분자" in manifest["excluded_rows"][0]["reason"]
+
+
+def test_final_stage_without_index_stops_before_data_preparation(
+    smoke_settings: SftRunSettings,
+) -> None:
+    with pytest.raises(ValueError, match="index_chunks_path"):
+        dataclasses.replace(smoke_settings, training_stage="final")
+
+
+def test_prepare_training_data_stops_on_unreadable_index_before_reading_rows(
+    tmp_path: Path, smoke_settings: SftRunSettings, fake_tokenizer: FakeQwenTokenizer
+) -> None:
+    unreadable_settings = dataclasses.replace(
+        smoke_settings,
+        dataset_path=str(tmp_path / "없는데이터.jsonl"),
+        training_stage="final",
+        index_chunks_path=str(tmp_path / "없는색인.json"),
+    )
+
+    with pytest.raises(IndexChunksReadError, match="없는색인"):
+        prepare_training_data(unreadable_settings, fake_tokenizer)
+
+
+def build_indexed_smoke_settings(
+    settings: SftRunSettings, index_path: Path, chunks: list[Chunk]
+) -> SftRunSettings:
+    return dataclasses.replace(
+        settings,
+        index_chunks_path=str(write_index_chunks_file(index_path, chunks)),
+    )
+
+
+def resume_with_changed_settings(
+    fake_training: FakeTrainingCalls,
+    indexed_inputs: SearchInputs,
+    changed_settings: SftRunSettings,
+) -> str:
+    run_paths = run_passed_attempt_with_checkpoint(fake_training, indexed_inputs)
+    manifest_bytes_before = read_manifest_bytes(run_paths)
+    changed_inputs = rebuild_search_inputs(indexed_inputs, changed_settings)
+
+    with pytest.raises(ResumeMismatchError) as raised:
+        resume_from_run_dir(changed_inputs, run_paths)
+
+    assert changed_inputs.prepared.selected_row_numbers == (
+        indexed_inputs.prepared.selected_row_numbers
+    )
+    assert fake_training.resume_checkpoints == [None]
+    assert read_manifest_bytes(run_paths) == manifest_bytes_before
+    return str(raised.value)
+
+
+@pytest.fixture
+def indexed_inputs(tmp_path: Path, search_inputs: SearchInputs) -> SearchInputs:
+    return rebuild_search_inputs(
+        search_inputs,
+        build_indexed_smoke_settings(
+            search_inputs.settings,
+            tmp_path / "index_v1.json",
+            [build_index_chunk(SMOKE_SOURCE, 0, "### 다른 본문")],
+        ),
+    )
+
+
+def test_resume_run_blocks_when_training_stage_changes(
+    fake_training: FakeTrainingCalls, indexed_inputs: SearchInputs
+) -> None:
+    final_settings = dataclasses.replace(
+        indexed_inputs.settings, training_stage="final"
+    )
+
+    message = resume_with_changed_settings(
+        fake_training, indexed_inputs, final_settings
+    )
+
+    assert message.startswith("재개를 중단한다.")
+    assert "training_stage: 기록 'smoke' / 현재 'final'" in message
+    assert "training_examples_sha256" not in message
+
+
+def test_resume_run_blocks_when_index_file_changes(
+    tmp_path: Path, fake_training: FakeTrainingCalls, indexed_inputs: SearchInputs
+) -> None:
+    recorded_sha256 = indexed_inputs.prepared.dataset_manifest.get(
+        "index_chunks_sha256"
+    )
+    changed_index_path = tmp_path / "index_v2.json"
+    changed_settings = build_indexed_smoke_settings(
+        indexed_inputs.settings,
+        changed_index_path,
+        [
+            build_index_chunk(SMOKE_SOURCE, 0, "### 다른 본문"),
+            build_index_chunk("다라해운_사업보고서.md", 0, "### 새 문서"),
+        ],
+    )
+    changed_sha256 = compute_file_sha256(changed_index_path)
+
+    message = resume_with_changed_settings(
+        fake_training, indexed_inputs, changed_settings
+    )
+
+    assert recorded_sha256 is not None
+    assert recorded_sha256 != changed_sha256
+    assert (
+        f"index_chunks_sha256: 기록 {recorded_sha256!r} / 현재 {changed_sha256!r}"
+        in message
+    )
+    assert "training_stage" not in message

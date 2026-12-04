@@ -8,12 +8,13 @@ from huggingface_hub.utils._http import default_client_factory
 from kant4.finetune.train import hub_publishing
 from kant4.finetune.train.hub_publishing import (
     FINAL_MODEL_UPLOAD_PATTERNS,
+    HubTargetReport,
     configure_hub_timeout,
     download_model_snapshot,
     find_missing_final_model_files,
     read_hub_token,
     redact_secret,
-    upload_final_model,
+    upload_folder_as_one_commit,
     verify_private_repo_branch,
 )
 from tests.finetune.train.fakes import (
@@ -113,13 +114,22 @@ def test_verify_private_repo_branch_creates_only_missing_branch() -> None:
     )
 
 
-def test_upload_final_model_uploads_allowed_files_in_one_commit(
+UPLOAD_TARGET = HubTargetReport(
+    repo_id="team/model", branch="smoke", branch_created=False
+)
+
+
+def test_upload_folder_as_one_commit_uploads_allowed_files_in_one_call(
     final_model_dir: Path,
 ) -> None:
     hub_api = FakeHubApi()
 
-    commit_sha = upload_final_model(
-        hub_api, "team/model", "smoke", final_model_dir, "smoke run"
+    commit_sha = upload_folder_as_one_commit(
+        hub_api,
+        UPLOAD_TARGET,
+        final_model_dir,
+        (*FINAL_MODEL_UPLOAD_PATTERNS, "run_manifest.json"),
+        "smoke run",
     )
 
     assert commit_sha == COMMIT_SHA
@@ -128,18 +138,20 @@ def test_upload_final_model_uploads_allowed_files_in_one_commit(
         "folder_path": str(final_model_dir),
         "revision": "smoke",
         "commit_message": "smoke run",
-        "allow_patterns": list(FINAL_MODEL_UPLOAD_PATTERNS),
+        "allow_patterns": [*FINAL_MODEL_UPLOAD_PATTERNS, "run_manifest.json"],
     }
 
 
-def test_upload_final_model_rejects_missing_files_and_bad_commit_sha(
-    tmp_path: Path, final_model_dir: Path
+def test_upload_folder_as_one_commit_rejects_bad_commit_sha(
+    final_model_dir: Path,
 ) -> None:
-    with pytest.raises(FileNotFoundError, match=r"adapter_model\.safetensors"):
-        upload_final_model(FakeHubApi(), "team/model", "smoke", tmp_path / "empty", "m")
     with pytest.raises(ValueError, match="40자리"):
-        upload_final_model(
-            FakeHubApi(commit_oid="abc"), "team/model", "smoke", final_model_dir, "m"
+        upload_folder_as_one_commit(
+            FakeHubApi(commit_oid="abc"),
+            UPLOAD_TARGET,
+            final_model_dir,
+            FINAL_MODEL_UPLOAD_PATTERNS,
+            "m",
         )
 
 

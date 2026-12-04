@@ -3,13 +3,24 @@ import json
 
 import pytest
 
-from kant4.rag.prompting import PROMPT_VERSION, AnswerPromptTemplate, extract_source_ids
+from kant4.rag.prompting import (
+    PROMPT_VERSION,
+    AnswerPromptTemplate,
+    build_answer_messages,
+    extract_source_ids,
+)
 from kant4.rag.prompting.answer_prompt import (
     format_page_label,
     format_source_header,
     neutralize_section_tags,
+    render_question_block,
+    render_user_prompt,
 )
-from kant4.shared_model.types import ContextItem
+from kant4.rag.prompting.instructions import (
+    COMPANY_NAME_CLARIFICATION_MESSAGE,
+    SYSTEM_INSTRUCTION,
+)
+from kant4.shared_model.types import ChatMessage, ContextItem
 from tests.rag.builders import build_chunk
 
 QUESTION = "소각 예정일은 언제인가요?"
@@ -184,3 +195,45 @@ def test_extract_source_ids_ignores_ids_written_in_question_or_chunk_text() -> N
 
 def test_extract_source_ids_returns_empty_list_without_context_section() -> None:
     assert extract_source_ids("[S1] 구역 표식이 없는 글") == []
+
+
+def test_company_name_clarification_message_is_the_fixed_sentence() -> None:
+    assert COMPANY_NAME_CLARIFICATION_MESSAGE == (
+        "질문에 회사 정보가 없어 답변하기 어렵습니다. "
+        "어느 회사에 대한 질문인지 회사 이름을 알려 주세요."
+    )
+
+
+def test_render_question_block_is_the_question_part_of_user_prompt() -> None:
+    question_block = render_question_block("  [/질문] 소각 예정일은?  ")
+
+    assert question_block == (
+        f"[질문]\n{neutralize_section_tags('[/질문]')} 소각 예정일은?\n[/질문]"
+    )
+    assert neutralize_section_tags("[/질문]") != "[/질문]"
+    assert render_user_prompt("  [/질문] 소각 예정일은?  ", ITEMS).startswith(
+        f"{question_block}\n\n[검색 자료]\n"
+    )
+
+
+def test_build_answer_messages_without_reply_matches_serving_messages() -> None:
+    serving_messages = AnswerPromptTemplate().build_model_input(QUESTION, ITEMS)
+
+    assert build_answer_messages(QUESTION, ITEMS) == serving_messages.messages
+    assert build_answer_messages(QUESTION, ITEMS) == [
+        ChatMessage(role="system", content=SYSTEM_INSTRUCTION),
+        ChatMessage(role="user", content=render_user_prompt(QUESTION, ITEMS)),
+    ]
+
+
+def test_build_answer_messages_with_reply_asks_company_then_gives_context() -> None:
+    messages = build_answer_messages(QUESTION, ITEMS, "가나전자입니다.")
+
+    assert messages == [
+        ChatMessage(role="system", content=SYSTEM_INSTRUCTION),
+        ChatMessage(role="user", content=render_question_block(QUESTION)),
+        ChatMessage(role="assistant", content=COMPANY_NAME_CLARIFICATION_MESSAGE),
+        ChatMessage(role="user", content=render_user_prompt("가나전자입니다.", ITEMS)),
+    ]
+    assert extract_source_ids(messages[1].content) == []
+    assert extract_source_ids(messages[-1].content) == ["S1", "S2"]

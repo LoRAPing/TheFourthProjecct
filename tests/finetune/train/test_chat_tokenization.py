@@ -6,36 +6,53 @@ import pytest
 
 from kant4.finetune.train.chat_tokenization import (
     IGNORE_LABEL_ID,
-    ExcludedReason,
     PreparedRow,
     TrainingExample,
     build_answer_target,
     build_chat_messages,
-    build_context_items,
+    build_plain_answer_payload,
+    build_prompt_messages,
     build_training_example,
     compute_generation_budget,
     compute_system_instruction_sha256,
     compute_training_examples_sha256,
+    convert_plain_answer_target,
+    is_json_like_answer,
     list_context_source_ids,
     order_training_rows,
     render_inference_prompt,
+    require_prompt_messages,
     resolve_end_of_turn_id,
+    validate_answer_target,
     verify_template_alignment,
 )
-from kant4.finetune.train.jsonl_source import QaRecord
+from kant4.finetune.train.context_headers import build_context_items
+from kant4.finetune.train.jsonl_source import JsonValue, QaRecord
+from kant4.finetune.train.row_exclusions import ExcludedReason
 from kant4.finetune.train.settings import SftRunSettings
 from kant4.rag.answering.validator import AnswerValidator
 from kant4.rag.prompting import AnswerPromptTemplate, extract_source_ids
-from kant4.rag.prompting.instructions import SYSTEM_INSTRUCTION
-from kant4.shared_model.types import ChatMessage
+from kant4.rag.prompting.answer_prompt import render_question_block
+from kant4.rag.prompting.instructions import (
+    COMPANY_NAME_CLARIFICATION_MESSAGE,
+    SYSTEM_INSTRUCTION,
+)
+from kant4.shared_model.types import ChatMessage, ContextItem
 from tests.finetune.train.fakes import FakeQwenTokenizer
 
 THINK_BLOCK_TOKEN_COUNT = 6
+PLAIN_ANSWER = "10억원입니다."
+CLARIFICATION_REPLY = "가나전자입니다."
 RAG_ANSWER_FIELDS: dict[str, object] = {
     "status": "answered",
-    "answer": "10억원입니다.",
+    "answer": PLAIN_ANSWER,
     "source_ids": ["S1"],
 }
+VALID_CLARIFICATION: dict[str, JsonValue] = {
+    "assistant": COMPANY_NAME_CLARIFICATION_MESSAGE,
+    "user_reply": CLARIFICATION_REPLY,
+}
+BROKEN_JSON_ANSWER = '{"status": "answered", "answer": "10억'
 
 
 def build_rag_answer(**changed_fields: object) -> str:
@@ -43,7 +60,9 @@ def build_rag_answer(**changed_fields: object) -> str:
 
 
 def build_record(
-    context: str = "매출은 10억원이다.", answer: str | None = None
+    context: str = "매출은 10억원이다.",
+    answer: str | None = None,
+    clarification: JsonValue = None,
 ) -> QaRecord:
     return QaRecord(
         context=context,
@@ -51,7 +70,16 @@ def build_record(
         reference_answer=build_rag_answer() if answer is None else answer,
         record_id="q-1",
         doc_id="d-1",
+        company="가나전자",
+        doc_type="사업보고서",
+        clarification=clarification,
     )
+
+
+def require_context_items(record: QaRecord) -> list[ContextItem]:
+    context_items = build_context_items(record)
+    assert not isinstance(context_items, ExcludedReason)
+    return context_items
 
 
 def build_valid_example(
@@ -66,7 +94,7 @@ def test_build_chat_messages_matches_serving_prompt_and_appends_answer() -> None
     record = build_record()
     serving_messages = (
         AnswerPromptTemplate()
-        .build_model_input(record.question, build_context_items(record))
+        .build_model_input(record.question, require_context_items(record))
         .messages
     )
 
@@ -78,17 +106,58 @@ def test_build_chat_messages_matches_serving_prompt_and_appends_answer() -> None
     assert serving_messages[0].content == SYSTEM_INSTRUCTION
 
 
-def test_build_context_items_renders_context_as_s1_without_invented_metadata() -> None:
-    record = dataclasses.replace(build_record(), record_id=None, doc_id="")
+def test_build_chat_messages_builds_five_turns_for_clarified_record() -> None:
+    record = build_record(clarification=VALID_CLARIFICATION)
+    serving_reply_messages = AnswerPromptTemplate().build_model_input(
+        CLARIFICATION_REPLY, require_context_items(record)
+    )
 
-    context_items = build_context_items(record)
-    user_prompt = build_chat_messages(record, None)[1].content
+    chat_messages = build_chat_messages(record, "답변")
 
-    assert [item.source_id for item in context_items] == ["S1"]
-    assert context_items[0].chunk.source == ""
-    assert (context_items[0].chunk.title, context_items[0].chunk.pages) == (None, None)
-    assert "[S1] \n매출은 10억원이다." in user_prompt
-    assert extract_source_ids(user_prompt) == list_context_source_ids(record) == ["S1"]
+    assert [chat_message.role for chat_message in chat_messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert chat_messages[1].content == render_question_block(record.question)
+    assert chat_messages[2].content == COMPANY_NAME_CLARIFICATION_MESSAGE
+    assert chat_messages[3] == serving_reply_messages.messages[1]
+    assert extract_source_ids(chat_messages[1].content) == []
+    assert list_context_source_ids(record) == ["S1"]
+
+
+@pytest.mark.parametrize(
+    ("clarification", "expected_detail"),
+    [
+        ({"assistant": "회사를 알려 주세요.", "user_reply": "가나전자"}, "고정"),
+        (
+            {"assistant": COMPANY_NAME_CLARIFICATION_MESSAGE, "user_reply": " "},
+            "비어 있지 않은",
+        ),
+        ("가나전자", "두 키만"),
+    ],
+)
+def test_build_prompt_messages_excludes_invalid_clarification(
+    clarification: JsonValue, expected_detail: str
+) -> None:
+    excluded = build_prompt_messages(build_record(clarification=clarification))
+
+    assert isinstance(excluded, ExcludedReason)
+    assert excluded.code == "invalid_clarification"
+    assert expected_detail in excluded.detail
+
+
+def test_require_prompt_messages_raises_for_unconfirmed_source() -> None:
+    record = dataclasses.replace(build_record(), company=None)
+
+    excluded = build_prompt_messages(record)
+
+    assert isinstance(excluded, ExcludedReason)
+    assert excluded.code == "unconfirmed_source"
+    with pytest.raises(ValueError, match="unconfirmed_source"):
+        require_prompt_messages(record)
 
 
 def test_build_answer_target_rewrites_validated_rag_json() -> None:
@@ -99,7 +168,7 @@ def test_build_answer_target_rewrites_validated_rag_json() -> None:
     assert answer_target == build_rag_answer()
     assert isinstance(answer_target, str)
     rendered_source_ids = extract_source_ids(
-        build_chat_messages(record, None)[1].content
+        build_chat_messages(record, None)[-1].content
     )
     validated_answer = AnswerValidator().validate_model_output(
         answer_target, rendered_source_ids
@@ -108,14 +177,107 @@ def test_build_answer_target_rewrites_validated_rag_json() -> None:
     assert validated_answer.source_ids == rendered_source_ids == ["S1"]
 
 
+def test_build_plain_answer_payload_marks_answered_with_one_source() -> None:
+    assert build_plain_answer_payload(PLAIN_ANSWER, "S1") == RAG_ANSWER_FIELDS
+
+
+@pytest.mark.parametrize(
+    ("answer_text", "expected"),
+    [
+        (build_rag_answer(), True),
+        ("[1, 2]", True),
+        (f"```json\n{build_rag_answer()}\n```", True),
+        ('"status": "answered"', True),
+        ('설명입니다. "reason" : "S1"', True),
+        (PLAIN_ANSWER, False),
+        ('"보통주"는 120,000주입니다.', False),
+        ("**거래 기간**: 2024년", False),
+    ],
+)
+def test_is_json_like_answer_flags_json_objects_fences_and_answer_keys(
+    answer_text: str, expected: bool
+) -> None:
+    assert is_json_like_answer(answer_text) is expected
+
+
+def test_validate_answer_target_rewrites_json_or_returns_invalid_answer() -> None:
+    compact_answer = json.dumps(RAG_ANSWER_FIELDS, separators=(",", ":"))
+
+    excluded = validate_answer_target(compact_answer, ["S2"])
+
+    assert validate_answer_target(compact_answer, ["S1"]) == build_rag_answer()
+    assert isinstance(excluded, ExcludedReason)
+    assert excluded.code == "invalid_answer"
+
+
+def test_convert_plain_answer_target_needs_one_rendered_source() -> None:
+    record = build_record(answer=PLAIN_ANSWER)
+
+    two_sources = convert_plain_answer_target(record, PLAIN_ANSWER, ["S1", "S2"])
+
+    assert convert_plain_answer_target(record, PLAIN_ANSWER, ["S1"]) == (
+        build_rag_answer()
+    )
+    assert isinstance(two_sources, ExcludedReason)
+    assert two_sources.code == "missing_evidence"
+    assert "하나가 아니다" in two_sources.detail
+
+
+@pytest.mark.parametrize("clarification", [None, VALID_CLARIFICATION])
+def test_build_answer_target_converts_plain_answer_to_rendered_source(
+    clarification: JsonValue,
+) -> None:
+    record = build_record(answer=f"  {PLAIN_ANSWER}\n", clarification=clarification)
+
+    answer_target = build_answer_target(record)
+
+    rendered_source_ids = extract_source_ids(
+        build_chat_messages(record, None)[-1].content
+    )
+    assert rendered_source_ids == ["S1"]
+    assert answer_target == build_rag_answer(source_ids=rendered_source_ids)
+    assert isinstance(answer_target, str)
+    assert AnswerValidator().validate_model_output(
+        answer_target, rendered_source_ids
+    ).answer == (PLAIN_ANSWER)
+
+
+@pytest.mark.parametrize("doc_id", [None, "", "  "])
+def test_build_answer_target_excludes_plain_answer_without_document_id(
+    doc_id: str | None,
+) -> None:
+    record = dataclasses.replace(build_record(answer=PLAIN_ANSWER), doc_id=doc_id)
+
+    excluded = build_answer_target(record)
+
+    assert isinstance(excluded, ExcludedReason)
+    assert excluded.code == "missing_evidence"
+    assert "doc_id" in excluded.detail
+
+
+def test_build_answer_target_excludes_plain_answer_with_unconfirmed_source() -> None:
+    record = dataclasses.replace(
+        build_record(answer=PLAIN_ANSWER), doc_type="정정/사업보고서"
+    )
+
+    excluded = build_answer_target(record)
+
+    assert isinstance(excluded, ExcludedReason)
+    assert excluded.code == "unconfirmed_source"
+
+
 @pytest.mark.parametrize(
     ("reference_answer", "expected_detail"),
     [
-        ("10억원입니다.", "형식을 어겼다"),
+        (BROKEN_JSON_ANSWER, "json_invalid"),
+        ("[1, 2]", "형식을 어겼다"),
         (build_rag_answer(source_ids=["S2"]), "S2"),
         (build_rag_answer(source_ids=[]), "형식을 어겼다"),
         (build_rag_answer(extra="x"), "형식을 어겼다"),
         (build_rag_answer(reason="S1 에 매출이 있다."), "reason"),
+        (f"```json\n{build_rag_answer()}\n```", "json_invalid"),
+        ('"status": "answered", "answer": "10억원입니다."', "json_invalid"),
+        ('답변: {"answer": "10억원", "reason": "S1"}', "json_invalid"),
     ],
 )
 def test_build_answer_target_excludes_answers_failing_rag_validation(
@@ -132,7 +294,7 @@ def test_build_training_example_excludes_invalid_answer_without_tokenizing(
     fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
 ) -> None:
     excluded = build_training_example(
-        fake_tokenizer, build_record(answer="10억원입니다."), sft_settings
+        fake_tokenizer, build_record(answer=BROKEN_JSON_ANSWER), sft_settings
     )
 
     assert isinstance(excluded, ExcludedReason)
@@ -204,24 +366,54 @@ def test_build_training_example_masks_everything_but_answer_and_end_token(
     assert example.attention_mask == [1] * len(example.input_ids)
 
 
+def test_build_training_example_masks_clarification_turns_and_trains_final_json(
+    fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
+) -> None:
+    record = build_record(answer=PLAIN_ANSWER, clarification=VALID_CLARIFICATION)
+
+    example = build_valid_example(fake_tokenizer, record, sft_settings)
+
+    prompt_text = fake_tokenizer.decode(example.input_ids[: example.prompt_length])
+    label_ids = example.labels[example.prompt_length :]
+    assert (
+        example.labels[: example.prompt_length]
+        == [IGNORE_LABEL_ID] * example.prompt_length
+    )
+    assert (
+        f"<|im_start|>assistant\n{COMPANY_NAME_CLARIFICATION_MESSAGE}<|im_end|>\n"
+        f"<|im_start|>user\n[질문]\n{CLARIFICATION_REPLY}\n[/질문]"
+    ) in prompt_text
+    assert prompt_text.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+    assert IGNORE_LABEL_ID not in label_ids
+    assert fake_tokenizer.decode(label_ids) == f"{build_rag_answer()}<|im_end|>"
+    assert example.input_ids[example.prompt_length :] == label_ids
+
+
 def build_boundary_records(
-    tokenizer: FakeQwenTokenizer, settings: SftRunSettings
+    tokenizer: FakeQwenTokenizer,
+    settings: SftRunSettings,
+    clarification: JsonValue,
 ) -> tuple[QaRecord, QaRecord]:
-    base_example = build_valid_example(tokenizer, build_record(context="가"), settings)
+    base_example = build_valid_example(
+        tokenizer, build_record(context="가", clarification=clarification), settings
+    )
     fitting_context = "가" * (
         settings.max_total_tokens - len(base_example.input_ids) + 1
     )
     return (
-        build_record(context=fitting_context),
-        build_record(context=fitting_context + "가"),
+        build_record(context=fitting_context, clarification=clarification),
+        build_record(context=fitting_context + "가", clarification=clarification),
     )
 
 
+@pytest.mark.parametrize("clarification", [None, VALID_CLARIFICATION])
 def test_build_training_example_keeps_limit_and_includes_one_token_over_by_default(
-    fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
+    fake_tokenizer: FakeQwenTokenizer,
+    sft_settings: SftRunSettings,
+    clarification: JsonValue,
 ) -> None:
     fitting_record, overflowing_record = build_boundary_records(
-        fake_tokenizer, sft_settings
+        fake_tokenizer, sft_settings, clarification
     )
 
     fitting_example = build_valid_example(fake_tokenizer, fitting_record, sft_settings)
@@ -238,14 +430,17 @@ def test_build_training_example_keeps_limit_and_includes_one_token_over_by_defau
     ) == (f"{build_rag_answer()}<|im_end|>")
 
 
+@pytest.mark.parametrize("clarification", [None, VALID_CLARIFICATION])
 def test_build_training_example_excludes_one_token_over_when_option_is_off(
-    fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
+    fake_tokenizer: FakeQwenTokenizer,
+    sft_settings: SftRunSettings,
+    clarification: JsonValue,
 ) -> None:
     strict_settings = dataclasses.replace(
         sft_settings, include_over_limit_samples=False
     )
     fitting_record, overflowing_record = build_boundary_records(
-        fake_tokenizer, strict_settings
+        fake_tokenizer, strict_settings, clarification
     )
 
     fitting_example = build_training_example(
@@ -262,10 +457,13 @@ def test_build_training_example_excludes_one_token_over_when_option_is_off(
     )
 
 
+@pytest.mark.parametrize("clarification", [None, VALID_CLARIFICATION])
 def test_verify_template_alignment_passes_for_matching_template(
-    fake_tokenizer: FakeQwenTokenizer, sft_settings: SftRunSettings
+    fake_tokenizer: FakeQwenTokenizer,
+    sft_settings: SftRunSettings,
+    clarification: JsonValue,
 ) -> None:
-    record = build_record()
+    record = build_record(clarification=clarification)
     example = build_valid_example(fake_tokenizer, record, sft_settings)
 
     report = verify_template_alignment(fake_tokenizer, record, example, sft_settings)
@@ -301,7 +499,10 @@ def test_verify_template_alignment_rejects_record_with_invalid_answer(
 
     with pytest.raises(ValueError, match="RAG 응답 형식이 아니다"):
         verify_template_alignment(
-            fake_tokenizer, build_record(answer="평문"), example, sft_settings
+            fake_tokenizer,
+            build_record(answer=BROKEN_JSON_ANSWER),
+            example,
+            sft_settings,
         )
 
 

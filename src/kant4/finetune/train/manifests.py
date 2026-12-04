@@ -10,8 +10,15 @@ from typing import Literal, NotRequired, TypedDict, cast
 from kant4.rag.prompting import PROMPT_VERSION
 
 from .chat_tokenization import compute_system_instruction_sha256
+from .context_headers import ContextHeaderOriginCounts
+from .conversation_turns import (
+    ConversationTurnCounts,
+    compute_clarification_message_sha256,
+)
+from .index_chunks import IndexChunksFile
 from .jsonl_source import REQUIRED_FIELDS, JsonObject, JsonValue, compute_file_sha256
-from .settings import ActualConfig, SftRunSettings
+from .settings import ActualConfig, SftRunSettings, TrainingStage
+from .source_statuses import SourceStatus, SourceStatusCounts, SourceStatusRow
 
 DATASET_MANIFEST_FILENAME = "dataset_manifest.json"
 RUN_MANIFEST_FILENAME = "run_manifest.json"
@@ -30,6 +37,9 @@ RESUME_DATASET_KEYS = (
     "include_over_limit_samples",
     "prompt_version",
     "system_instruction_sha256",
+    "clarification_message_sha256",
+    "training_stage",
+    "index_chunks_sha256",
 )
 REMOVED_ACTUAL_CONFIG_KEYS = frozenset(
     {"profile_index", "profile_label", "profile_choice_reason"}
@@ -43,6 +53,8 @@ class ExcludedRow(TypedDict):
     record_id: str | None
     reason: str
     token_count: int | None
+    source: NotRequired[str]
+    source_status: NotRequired[SourceStatus]
 
 
 class OverLimitRow(TypedDict):
@@ -71,6 +83,16 @@ class DatasetManifest(TypedDict):
     over_limit_rows: NotRequired[list[OverLimitRow]]
     prompt_version: NotRequired[str]
     system_instruction_sha256: NotRequired[str]
+    clarification_message_sha256: NotRequired[str]
+    conversation_turn_counts: NotRequired[ConversationTurnCounts]
+    context_header_origins: NotRequired[ContextHeaderOriginCounts]
+    training_stage: NotRequired[TrainingStage]
+    index_chunks_path: NotRequired[str | None]
+    index_chunks_file_name: NotRequired[str | None]
+    index_chunks_sha256: NotRequired[str | None]
+    index_chunk_count: NotRequired[int | None]
+    source_status_counts: NotRequired[SourceStatusCounts]
+    source_status_rows: NotRequired[list[SourceStatusRow]]
     created_at: str
 
 
@@ -131,6 +153,17 @@ class DatasetRowSummary:
     valid_samples: int
     excluded_rows: list[ExcludedRow]
     over_limit_rows: list[OverLimitRow]
+    conversation_turn_counts: ConversationTurnCounts
+    context_header_origins: ContextHeaderOriginCounts
+    source_status_rows: list[SourceStatusRow]
+    source_status_counts: SourceStatusCounts
+
+
+@dataclass(frozen=True)
+class DatasetDigests:
+    file_sha256: str
+    training_examples_sha256: str
+    index_chunks_file: IndexChunksFile | None
 
 
 def format_utc_timestamp(moment: datetime) -> str:
@@ -159,40 +192,58 @@ def write_json_atomically(
         raise
 
 
+def _require_matching_row_counts(row_summary: DatasetRowSummary) -> None:
+    excluded_count = len(row_summary.excluded_rows)
+    if row_summary.total_samples != row_summary.valid_samples + excluded_count:
+        raise ValueError(
+            f"전체 {row_summary.total_samples} 건 != 유효 {row_summary.valid_samples}"
+            f" 건 + 제외 {excluded_count} 건. 행 집계 단계를 확인한다."
+        )
+
+
 def build_dataset_manifest(
     settings: SftRunSettings,
-    file_sha256: str,
+    digests: DatasetDigests,
     row_summary: DatasetRowSummary,
     created_at: datetime,
-    training_examples_sha256: str,
 ) -> DatasetManifest:
-    total_samples = row_summary.total_samples
-    valid_samples = row_summary.valid_samples
-    excluded_rows = row_summary.excluded_rows
-    if total_samples != valid_samples + len(excluded_rows):
-        raise ValueError(
-            f"전체 {total_samples} 건 != 유효 {valid_samples} 건 + "
-            f"제외 {len(excluded_rows)} 건. 행 집계 단계를 확인한다."
-        )
+    _require_matching_row_counts(row_summary)
+    index_chunks_file = digests.index_chunks_file
     return DatasetManifest(
         dataset_name=DATASET_NAME,
         dataset_source=DATASET_SOURCE,
         dataset_version=settings.dataset_version,
         dataset_type=settings.dataset_type,
         source_path=settings.dataset_path,
-        file_sha256=file_sha256,
+        file_sha256=digests.file_sha256,
         field_mapping=dict(settings.field_mapping),
-        training_examples_sha256=training_examples_sha256,
-        total_samples=total_samples,
-        valid_samples=valid_samples,
-        excluded_samples=len(excluded_rows),
-        excluded_rows=excluded_rows,
+        training_examples_sha256=digests.training_examples_sha256,
+        total_samples=row_summary.total_samples,
+        valid_samples=row_summary.valid_samples,
+        excluded_samples=len(row_summary.excluded_rows),
+        excluded_rows=row_summary.excluded_rows,
         required_fields=list(REQUIRED_FIELDS),
         max_total_tokens=settings.max_total_tokens,
         include_over_limit_samples=settings.include_over_limit_samples,
         over_limit_rows=row_summary.over_limit_rows,
         prompt_version=PROMPT_VERSION,
         system_instruction_sha256=compute_system_instruction_sha256(),
+        clarification_message_sha256=compute_clarification_message_sha256(),
+        conversation_turn_counts=row_summary.conversation_turn_counts,
+        context_header_origins=row_summary.context_header_origins,
+        training_stage=settings.training_stage,
+        index_chunks_path=None if index_chunks_file is None else index_chunks_file.path,
+        index_chunks_file_name=(
+            None if index_chunks_file is None else index_chunks_file.file_name
+        ),
+        index_chunks_sha256=(
+            None if index_chunks_file is None else index_chunks_file.file_sha256
+        ),
+        index_chunk_count=(
+            None if index_chunks_file is None else index_chunks_file.chunk_count
+        ),
+        source_status_counts=row_summary.source_status_counts,
+        source_status_rows=row_summary.source_status_rows,
         created_at=format_utc_timestamp(created_at),
     )
 

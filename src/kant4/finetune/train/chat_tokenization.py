@@ -1,26 +1,29 @@
 import hashlib
 import json
 import random
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol, TypedDict
+from typing import Protocol, TypedDict
 
 from kant4.rag.answering.validator import AnswerValidator
-from kant4.rag.context.assembler import SOURCE_ID_PREFIX
-from kant4.rag.prompting.answer_prompt import render_user_prompt
+from kant4.rag.prompting import build_answer_messages, extract_source_ids
 from kant4.rag.prompting.instructions import SYSTEM_INSTRUCTION
 from kant4.shared_model.errors import OutputInvalidError
-from kant4.shared_model.types import ChatMessage, Chunk, ContextItem
+from kant4.shared_model.types import AnswerStatus, ChatMessage
 
-from .jsonl_source import QaRecord
+from .context_headers import build_context_items
+from .conversation_turns import find_clarification_problem, read_clarification_reply
+from .jsonl_source import JsonValue, QaRecord
+from .row_exclusions import ExcludedReason
 from .settings import SftRunSettings
 
 IGNORE_LABEL_ID = -100
 ENABLE_THINKING_TEMPLATE_KEYWORD = "enable_thinking"
-TRAINING_CONTEXT_SOURCE_ID = f"{SOURCE_ID_PREFIX}1"
-TRAINING_CONTEXT_SOURCE = ""
-UNNAMED_TRAINING_CHUNK_ID = "training-context"
-UNNAMED_TRAINING_DOC_ID = "training-document"
+JSON_ANSWER_PREFIXES = ("{", "[")
+CODE_FENCE_PREFIX = "```"
+RAG_ANSWER_KEY_PATTERN = re.compile(r'"(?:status|answer|source_ids|reason)"\s*:')
+PLAIN_ANSWER_SOURCE_COUNT = 1
 
 
 class ChatTokenizer(Protocol):
@@ -62,13 +65,6 @@ class PreparedRow:
     example: TrainingExample
 
 
-@dataclass(frozen=True)
-class ExcludedReason:
-    code: Literal["invalid_answer", "token_limit"]
-    detail: str
-    token_count: int | None = None
-
-
 class TemplateAlignmentReport(TypedDict):
     passed: bool
     prompt_matches_inference: bool
@@ -89,45 +85,107 @@ def compute_system_instruction_sha256() -> str:
     return hashlib.sha256(SYSTEM_INSTRUCTION.encode("utf-8")).hexdigest()
 
 
-def build_context_items(record: QaRecord) -> list[ContextItem]:
-    return [
-        ContextItem(
-            source_id=TRAINING_CONTEXT_SOURCE_ID,
-            chunk=Chunk(
-                chunk_id=record.record_id or UNNAMED_TRAINING_CHUNK_ID,
-                doc_id=record.doc_id or UNNAMED_TRAINING_DOC_ID,
-                source=TRAINING_CONTEXT_SOURCE,
-                text=record.context,
-            ),
+def build_prompt_messages(record: QaRecord) -> list[ChatMessage] | ExcludedReason:
+    context_items = build_context_items(record)
+    if isinstance(context_items, ExcludedReason):
+        return context_items
+    clarification_problem = find_clarification_problem(record.clarification)
+    if clarification_problem is not None:
+        return ExcludedReason(
+            code="invalid_clarification", detail=clarification_problem
         )
-    ]
+    return build_answer_messages(
+        record.question,
+        context_items,
+        read_clarification_reply(record.clarification),
+    )
+
+
+def require_prompt_messages(record: QaRecord) -> list[ChatMessage]:
+    prompt_messages = build_prompt_messages(record)
+    if isinstance(prompt_messages, ExcludedReason):
+        raise ValueError(
+            f"학습 대화를 조립할 수 없는 행이다({prompt_messages.code}: "
+            f"{prompt_messages.detail}). 데이터 준비를 통과한 행만 넘긴다."
+        )
+    return prompt_messages
 
 
 def list_context_source_ids(record: QaRecord) -> list[str]:
-    return [context_item.source_id for context_item in build_context_items(record)]
+    return extract_source_ids(require_prompt_messages(record)[-1].content)
 
 
 def build_chat_messages(record: QaRecord, answer: str | None) -> list[ChatMessage]:
-    chat_messages = [
-        ChatMessage(role="system", content=SYSTEM_INSTRUCTION),
-        ChatMessage(
-            role="user",
-            content=render_user_prompt(record.question, build_context_items(record)),
-        ),
-    ]
+    chat_messages = require_prompt_messages(record)
     if answer is not None:
         chat_messages.append(ChatMessage(role="assistant", content=answer))
     return chat_messages
 
 
-def build_answer_target(record: QaRecord) -> str | ExcludedReason:
+def validate_answer_target(
+    answer_json: str, rendered_source_ids: Sequence[str]
+) -> str | ExcludedReason:
     try:
         validated_answer = AnswerValidator().validate_model_output(
-            record.reference_answer, list_context_source_ids(record)
+            answer_json, rendered_source_ids
         )
     except OutputInvalidError as error:
         return ExcludedReason(code="invalid_answer", detail=error.message)
     return json.dumps(validated_answer.model_dump(mode="json"), ensure_ascii=False)
+
+
+def build_plain_answer_payload(
+    answer_text: str, source_id: str
+) -> dict[str, JsonValue]:
+    return {
+        "status": AnswerStatus.ANSWERED.value,
+        "answer": answer_text,
+        "source_ids": [source_id],
+    }
+
+
+def convert_plain_answer_target(
+    record: QaRecord, answer_text: str, rendered_source_ids: Sequence[str]
+) -> str | ExcludedReason:
+    if not record.context.strip() or not (record.doc_id and record.doc_id.strip()):
+        return ExcludedReason(
+            code="missing_evidence",
+            detail=(
+                "평문 정답의 근거를 확인할 수 없다: "
+                "context 와 doc_id 가 모두 있어야 한다"
+            ),
+        )
+    if len(rendered_source_ids) != PLAIN_ANSWER_SOURCE_COUNT:
+        return ExcludedReason(
+            code="missing_evidence",
+            detail=(
+                f"평문 정답을 붙일 출처가 하나가 아니다: {list(rendered_source_ids)}"
+            ),
+        )
+    plain_answer_payload = build_plain_answer_payload(
+        answer_text, rendered_source_ids[0]
+    )
+    return validate_answer_target(
+        json.dumps(plain_answer_payload, ensure_ascii=False), rendered_source_ids
+    )
+
+
+def is_json_like_answer(answer_text: str) -> bool:
+    return (
+        answer_text.startswith((*JSON_ANSWER_PREFIXES, CODE_FENCE_PREFIX))
+        or RAG_ANSWER_KEY_PATTERN.search(answer_text) is not None
+    )
+
+
+def build_answer_target(record: QaRecord) -> str | ExcludedReason:
+    prompt_messages = build_prompt_messages(record)
+    if isinstance(prompt_messages, ExcludedReason):
+        return prompt_messages
+    rendered_source_ids = extract_source_ids(prompt_messages[-1].content)
+    answer_text = record.reference_answer.strip()
+    if is_json_like_answer(answer_text):
+        return validate_answer_target(answer_text, rendered_source_ids)
+    return convert_plain_answer_target(record, answer_text, rendered_source_ids)
 
 
 def _require_answer_target(record: QaRecord) -> str:

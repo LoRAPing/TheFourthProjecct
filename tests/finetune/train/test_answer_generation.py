@@ -38,7 +38,15 @@ VALID_RAG_ANSWER = json.dumps(
     },
     ensure_ascii=False,
 )
-RECORD = QaRecord("영업이익 1,234억 원", "영업이익은?", VALID_RAG_ANSWER, "q1", None)
+RECORD = QaRecord(
+    "영업이익 1,234억 원",
+    "영업이익은?",
+    VALID_RAG_ANSWER,
+    "q1",
+    None,
+    company="가나전자",
+    doc_type="사업보고서",
+)
 TRAINED_IDENTITY = WeightIdentity("Qwen/Qwen3-14B", None)
 FIXED_GENERATION = GenerationResult(
     record_id="q1",
