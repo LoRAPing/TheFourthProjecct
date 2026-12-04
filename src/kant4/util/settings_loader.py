@@ -1,6 +1,7 @@
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
@@ -65,7 +66,6 @@ RERANK_PREFIX = "RERANK"
 GENERATION_BASE_PREFIX = "GENERATION_BASE"
 GENERATION_TUNED_PREFIX = "GENERATION_TUNED"
 JUDGE_PREFIX = "JUDGE"
-EMBEDDING_API_CREDENTIAL_NAME = "EMBEDDING_API_TOKEN"
 EMBEDDING_DIMENSION_NAME = "EMBEDDING_DIMENSION"
 EMBEDDING_MAX_INPUT_TOKENS_NAME = "EMBEDDING_MAX_INPUT_TOKENS"
 EMBEDDING_QUERY_PREFIX_NAME = "EMBEDDING_QUERY_PREFIX"
@@ -127,14 +127,40 @@ def load_endpoint_settings(
     )
 
 
+def require_http_api_token(endpoint: ModelEndpointSettings, prefix: str) -> None:
+    if endpoint.transport is TransportKind.HTTP and endpoint.api_token is None:
+        raise SettingsError(f"{prefix}_API_TOKEN", "값이 필요하다")
+
+
+def check_endpoint_base_address(name: str, base_url: str | None) -> None:
+    if base_url is None:
+        return
+    parts = urlsplit(base_url)
+    if parts.scheme != "https":
+        raise SettingsError(name, "https:// 로 시작하는 주소여야 한다")
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise SettingsError(name, "경로 · 쿼리 없이 Endpoint 기본 주소만 적는다")
+    if parts.username is not None or parts.password is not None:
+        raise SettingsError(name, "계정 정보 없이 Endpoint 기본 주소만 적는다")
+
+
 def load_embedding_endpoint_settings(
     reader: EnvironmentReader,
 ) -> ModelEndpointSettings:
     endpoint = load_endpoint_settings(
         reader, EMBEDDING_PREFIX, DEFAULT_EMBEDDING_MODEL_NAME
     )
-    if endpoint.transport is TransportKind.HTTP and endpoint.api_token is None:
-        raise SettingsError(EMBEDDING_API_CREDENTIAL_NAME, "값이 필요하다")
+    require_http_api_token(endpoint, EMBEDDING_PREFIX)
+    return endpoint
+
+
+def load_chat_endpoint_settings(
+    reader: EnvironmentReader, prefix: str, default_model_name: str
+) -> ModelEndpointSettings:
+    endpoint = load_endpoint_settings(reader, prefix, default_model_name)
+    if endpoint.transport is TransportKind.HTTP:
+        check_endpoint_base_address(f"{prefix}_BASE_URL", endpoint.base_url)
+    require_http_api_token(endpoint, prefix)
     return endpoint
 
 
@@ -175,13 +201,13 @@ def load_chat_model_settings(
     reader: EnvironmentReader, prefix: str, default_model_name: str
 ) -> ChatModelSettings:
     return ChatModelSettings(
-        endpoint=load_endpoint_settings(reader, prefix, default_model_name)
+        endpoint=load_chat_endpoint_settings(reader, prefix, default_model_name)
     )
 
 
 def load_tuned_model_settings(reader: EnvironmentReader) -> ChatModelSettings:
     return ChatModelSettings(
-        endpoint=load_endpoint_settings(
+        endpoint=load_chat_endpoint_settings(
             reader, GENERATION_TUNED_PREFIX, DEFAULT_TUNED_MODEL_NAME
         ),
         base_model_id=reader.read_optional_text(TUNED_BASE_MODEL_ID_NAME),

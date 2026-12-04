@@ -21,10 +21,12 @@ from kant4.model_client.transports import (
     HttpEmbeddingTransport,
     translate_transport_errors,
 )
-from kant4.model_client.transports.http_embedding import (
+from kant4.model_client.transports.http_attempt import (
     MAX_ATTEMPTS,
-    MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST,
     MAX_RETRY_DELAY_SECONDS,
+)
+from kant4.model_client.transports.http_embedding import (
+    MAX_ESTIMATED_TOKENS_PER_HTTP_REQUEST,
     MAX_TEXTS_PER_HTTP_REQUEST,
     estimate_token_count_by_utf8_byte_length,
     split_texts_into_batches,

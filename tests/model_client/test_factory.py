@@ -17,6 +17,7 @@ from kant4.model_client.transports import (
     FakeChatTransport,
     FakeEmbeddingTransport,
     FakeRerankTransport,
+    HttpChatTransport,
     HttpEmbeddingTransport,
     RerankTransport,
     build_echo_reply,
@@ -41,6 +42,7 @@ from tests.model_client.conformance import (
 from tests.shared_model.factories import build_gen_config, build_model_input
 
 UNIMPLEMENTED_KINDS = [TransportKind.HTTP, TransportKind.LOCAL]
+UNIMPLEMENTED_CHAT_KINDS = [TransportKind.LOCAL]
 CUSTOM_TIMEOUT_SECONDS = 3.5
 CUSTOM_DIMENSION = 8
 CUSTOM_MAX_INPUT_TOKENS = 40
@@ -285,7 +287,7 @@ def test_create_reranker_rejects_unimplemented_transport(kind: TransportKind) ->
         create_reranker(settings)
 
 
-@pytest.mark.parametrize("kind", UNIMPLEMENTED_KINDS)
+@pytest.mark.parametrize("kind", UNIMPLEMENTED_CHAT_KINDS)
 @pytest.mark.parametrize("role", [ModelRole.BASE, ModelRole.TUNED])
 def test_create_generator_rejects_unimplemented_transport(
     kind: TransportKind, role: ModelRole
@@ -298,7 +300,7 @@ def test_create_generator_rejects_unimplemented_transport(
         create_generator(Settings(generation=generation), role)
 
 
-@pytest.mark.parametrize("kind", UNIMPLEMENTED_KINDS)
+@pytest.mark.parametrize("kind", UNIMPLEMENTED_CHAT_KINDS)
 def test_create_judge_rejects_unimplemented_transport(kind: TransportKind) -> None:
     settings = Settings(judge=build_chat_settings("judge-model", kind))
     with pytest.raises(InvalidInputError, match="미구현 전달 방식"):
@@ -307,12 +309,53 @@ def test_create_judge_rejects_unimplemented_transport(kind: TransportKind) -> No
 
 def test_unimplemented_transport_error_names_kind_without_endpoint_details() -> None:
     endpoint = ModelEndpointSettings(
-        transport=TransportKind.HTTP,
+        transport=TransportKind.LOCAL,
         base_url="https://models.invalid/v1",
         model_name="m",
     )
     settings = Settings(judge=ChatModelSettings(endpoint=endpoint))
     with pytest.raises(InvalidInputError) as raised:
         create_judge(settings)
-    assert "http" in raised.value.message
+    assert "local" in raised.value.message
     assert "models.invalid" not in raised.value.message
+
+
+def build_http_chat_settings(
+    base_url: str | None, api_token: SecretStr | None
+) -> ChatModelSettings:
+    return ChatModelSettings(
+        endpoint=ModelEndpointSettings(
+            transport=TransportKind.HTTP,
+            base_url=base_url,
+            model_name="served-model",
+            api_token=api_token,
+        )
+    )
+
+
+@pytest.mark.parametrize("role", list(ModelRole))
+def test_create_chat_transport_builds_http_transport(role: ModelRole) -> None:
+    settings = build_http_chat_settings(
+        "https://models.endpoints.huggingface.cloud", SecretStr("sample-value")
+    )
+    assert isinstance(create_chat_transport(settings, role), HttpChatTransport)
+
+
+@pytest.mark.parametrize(
+    ("role", "base_url", "api_token", "missing_name"),
+    [
+        (ModelRole.BASE, None, SecretStr("v"), "GENERATION_BASE_BASE_URL"),
+        (ModelRole.TUNED, "https://models.invalid", None, "GENERATION_TUNED_API_TOKEN"),
+        (ModelRole.JUDGE, None, SecretStr("v"), "JUDGE_BASE_URL"),
+        (ModelRole.JUDGE, "https://models.invalid", None, "JUDGE_API_TOKEN"),
+    ],
+)
+def test_create_chat_transport_rejects_http_without_required_setting(
+    role: ModelRole,
+    base_url: str | None,
+    api_token: SecretStr | None,
+    missing_name: str,
+) -> None:
+    settings = build_http_chat_settings(base_url, api_token)
+    with pytest.raises(InvalidInputError, match=missing_name):
+        create_chat_transport(settings, role)
