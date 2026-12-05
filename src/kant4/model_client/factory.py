@@ -1,9 +1,14 @@
+from collections.abc import Callable
 from typing import NoReturn
 
 from kant4.model_client.embedding import EmbedderSpec, TransportBackedEmbedder
 from kant4.model_client.generation import TransportBackedGenerator
 from kant4.model_client.judge import TransportBackedJudge
 from kant4.model_client.rerank import TransportBackedReranker
+from kant4.model_client.token_counting import (
+    load_token_counter,
+    load_tokenizer_file_label,
+)
 from kant4.model_client.transports import (
     ChatTransport,
     EmbeddingTransport,
@@ -98,8 +103,26 @@ def build_model_ref(settings: ChatModelSettings, role: ModelRole) -> ModelRef:
     )
 
 
+def create_embedding_token_counter(
+    settings: EmbeddingSettings,
+) -> Callable[[str], int]:
+    if settings.tokenizer_file is not None:
+        return load_token_counter(settings.tokenizer_file, add_special_tokens=True)
+    if settings.endpoint.transport is TransportKind.FAKE:
+        return count_whitespace_tokens
+    raise InvalidInputError("EMBEDDING_TOKENIZER_FILE 값이 필요하다")
+
+
+def name_embedding_tokenizer(settings: EmbeddingSettings) -> str | None:
+    if settings.tokenizer_file is None:
+        return None
+    return load_tokenizer_file_label(settings.tokenizer_file)
+
+
 def create_embedder(settings: Settings) -> Embedder:
     embedding = settings.embedding
+    transport = create_embedding_transport(embedding)
+    token_counter = create_embedding_token_counter(embedding)
     spec = EmbedderSpec(
         model_name=embedding.endpoint.model_name,
         dimension=embedding.dimension,
@@ -107,10 +130,9 @@ def create_embedder(settings: Settings) -> Embedder:
         query_prefix=embedding.query_prefix,
         document_prefix=embedding.document_prefix,
         timeout_seconds=embedding.endpoint.timeout_seconds,
+        tokenizer_name=name_embedding_tokenizer(embedding),
     )
-    return TransportBackedEmbedder(
-        create_embedding_transport(embedding), spec, count_whitespace_tokens
-    )
+    return TransportBackedEmbedder(transport, spec, token_counter)
 
 
 def create_reranker(settings: Settings) -> Reranker:

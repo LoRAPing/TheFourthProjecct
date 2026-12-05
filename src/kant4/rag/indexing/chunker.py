@@ -1,5 +1,6 @@
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from kant4.shared_model.errors import IngestError, InvalidInputError
 from kant4.shared_model.types import Chunk, SourceDocument
@@ -19,6 +20,12 @@ BLANK_LINE_PATTERN = re.compile(r"\n(?:[ \t]*\n)+")
 SENTENCE_BOUNDARY_PATTERN = re.compile(
     r"(?<=<br>)\s*|(?<=<br/>)\s*|(?<=<br />)\s*|(?<=[.!?])\s+"
 )
+
+
+@dataclass(frozen=True)
+class EmbeddingTokenLimit:
+    count_tokens: Callable[[str], int]
+    max_tokens: int
 
 
 def trim_piece(piece: str) -> str:
@@ -132,6 +139,7 @@ class DocumentChunker:
         count_tokens: Callable[[str], int],
         max_chunk_tokens: int,
         target_chunk_tokens: int | None = None,
+        embedding_limit: EmbeddingTokenLimit | None = None,
     ) -> None:
         if max_chunk_tokens < 1:
             raise InvalidInputError("최대 청크 토큰은 1 이상이어야 한다")
@@ -145,6 +153,7 @@ class DocumentChunker:
         self._count_tokens = count_tokens
         self._max_chunk_tokens = max_chunk_tokens
         self._target_chunk_tokens = target_tokens
+        self._embedding_limit = embedding_limit
 
     @property
     def max_chunk_tokens(self) -> int:
@@ -158,15 +167,15 @@ class DocumentChunker:
         return build_chunks(document, chunk_texts)
 
     def _split_text(self, text: str, level: int, doc_id: str) -> list[str]:
-        token_count = self._count_tokens(text)
-        if token_count <= self._max_chunk_tokens:
+        exceeded_message = self._find_exceeded_limit_message(text)
+        if not exceeded_message:
             return [text]
         if is_table_text(text) and len(text.split("\n")) > 1:
             return self._split_table(text, doc_id)
         if level > CLAUSE_LEVEL:
             raise IngestError(
                 f"문서 {doc_id}: 더 나눌 수 없는 한 문장이 청크 한도를 넘는다 "
-                f"({token_count} > {self._max_chunk_tokens} 토큰). "
+                f"({exceeded_message}). "
                 "원문을 나누거나 한도를 올린다"
             )
         pieces = PIECE_SPLITTERS[level](text)
@@ -196,9 +205,7 @@ class DocumentChunker:
                 continue
             candidate_rows = [*current_rows, row_line]
             candidate_text = "\n".join([*repeated_header_lines, *candidate_rows])
-            if current_rows and self._count_tokens(candidate_text) > (
-                self._target_chunk_tokens
-            ):
+            if current_rows and self._exceeds_target(candidate_text):
                 fragments.extend(self._flush_rows(repeated_header_lines, current_rows))
                 candidate_rows = [row_line]
             current_rows = candidate_rows
@@ -222,7 +229,30 @@ class DocumentChunker:
         self, header_lines: list[str], row_line: str
     ) -> bool:
         row_with_header = "\n".join([*header_lines, row_line])
-        return self._count_tokens(row_with_header) > self._max_chunk_tokens
+        return bool(self._find_exceeded_limit_message(row_with_header))
+
+    def _find_exceeded_limit_message(self, text: str) -> str:
+        chunk_tokens = self._count_tokens(text)
+        if chunk_tokens > self._max_chunk_tokens:
+            return f"청크 기준 {chunk_tokens} > {self._max_chunk_tokens} 토큰"
+        if self._embedding_limit is None:
+            return ""
+        embedding_tokens = self._embedding_limit.count_tokens(text)
+        if embedding_tokens > self._embedding_limit.max_tokens:
+            return (
+                f"임베더 기준 {embedding_tokens} > "
+                f"{self._embedding_limit.max_tokens} 토큰"
+            )
+        return ""
+
+    def _exceeds_target(self, text: str) -> bool:
+        if self._count_tokens(text) > self._target_chunk_tokens:
+            return True
+        if self._embedding_limit is None:
+            return False
+        return (
+            self._embedding_limit.count_tokens(text) > self._embedding_limit.max_tokens
+        )
 
     def _flush_rows(self, header_lines: list[str], row_lines: list[str]) -> list[str]:
         if not row_lines:
@@ -236,9 +266,7 @@ class DocumentChunker:
             candidate_text = (
                 f"{current_text}{separator}{piece}" if current_text else piece
             )
-            if current_text and self._count_tokens(candidate_text) > (
-                self._target_chunk_tokens
-            ):
+            if current_text and self._exceeds_target(candidate_text):
                 merged_texts.append(current_text)
                 current_text = piece
             else:

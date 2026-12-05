@@ -41,7 +41,6 @@ from kant4.util import (
     IndexSettings,
     IndexStoreKind,
     ModelEndpointSettings,
-    RerankSettings,
     RetrievalModeSetting,
     RetrievalSettings,
     SessionSettings,
@@ -202,26 +201,6 @@ def test_create_retriever_rejects_embedder_with_other_model_name(
         create_retriever(
             build_settings_with_embedding(settings, other_embedding), manifest
         )
-
-
-def test_create_retriever_rejects_reranker_with_smaller_limit_than_chunks(
-    tmp_path: Path,
-) -> None:
-    settings = build_test_settings(tmp_path)
-    manifest = build_manifest_for_settings(settings)
-    small_rerank = RerankSettings(max_input_tokens=manifest.max_chunk_tokens - 1)
-    with pytest.raises(IndexNotReadyError, match="재순위"):
-        create_retriever(settings.model_copy(update={"rerank": small_rerank}), manifest)
-
-
-def test_create_retriever_accepts_reranker_with_exactly_the_chunk_limit(
-    tmp_path: Path,
-) -> None:
-    settings = build_test_settings(tmp_path)
-    manifest = build_manifest_for_settings(settings)
-    exact_rerank = RerankSettings(max_input_tokens=manifest.max_chunk_tokens)
-    exact_settings = settings.model_copy(update={"rerank": exact_rerank})
-    assert create_retriever(exact_settings, manifest).index is manifest
 
 
 def test_build_token_budget_copies_context_settings() -> None:

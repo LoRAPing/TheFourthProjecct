@@ -93,6 +93,7 @@ class EmbeddingSettings(SettingsModel):
     max_input_tokens: int = Field(default=DEFAULT_EMBEDDING_MAX_INPUT_TOKENS, ge=1)
     query_prefix: str = DEFAULT_EMBEDDING_QUERY_PREFIX
     document_prefix: str = DEFAULT_EMBEDDING_DOCUMENT_PREFIX
+    tokenizer_file: Path | None = None
 
 
 class RerankSettings(SettingsModel):

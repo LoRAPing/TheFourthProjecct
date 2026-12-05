@@ -22,10 +22,15 @@ class EmbedderSpec:
     query_prefix: str
     document_prefix: str
     timeout_seconds: float
+    tokenizer_name: str | None = None
 
 
 def build_prefix_label(prefix: str) -> str:
     return quote(prefix, safe=":") if prefix else NO_PREFIX_LABEL
+
+
+def build_tokenizer_label(tokenizer_name: str | None) -> str:
+    return "" if tokenizer_name is None else f"|tok={quote(tokenizer_name, safe='@')}"
 
 
 def build_embedder_id(spec: EmbedderSpec) -> str:
@@ -34,6 +39,7 @@ def build_embedder_id(spec: EmbedderSpec) -> str:
         f"|prefix={build_prefix_label(spec.query_prefix)}"
         f"/{build_prefix_label(spec.document_prefix)}"
         f"|norm=l2|max={spec.max_input_tokens}|dim={spec.dimension}"
+        f"{build_tokenizer_label(spec.tokenizer_name)}"
     )
 
 

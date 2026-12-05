@@ -84,6 +84,7 @@ services:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     volumes:
       - index_data:/index
+      - ./data:/data:ro
     depends_on:
       qdrant:
         condition: service_healthy
