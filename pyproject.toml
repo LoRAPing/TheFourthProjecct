@@ -38,6 +38,11 @@ finetune-cpu = [
     "accelerate",
 ]
 
+rerank-local = [
+    "torch",
+    "transformers==5.17.0",
+]
+
 [tool.uv.build-backend]
 module-name = "kant4"
 module-root = "src"
@@ -86,6 +91,10 @@ module = ["tests.finetune.train.stack_builders"]
 disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]
+module = ["torch", "torch.*", "transformers", "transformers.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 module = "tokenizers"
 ignore_missing_imports = true
 
@@ -124,6 +133,13 @@ reportUnknownVariableType = "none"
 
 [[tool.pyright.executionEnvironments]]
 root = "src/kant4/model_client/token_counting"
+reportUnknownMemberType = "none"
+reportUnknownVariableType = "none"
+reportUnknownArgumentType = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "src/kant4/model_client/transports"
+reportMissingImports = "none"
 reportUnknownMemberType = "none"
 reportUnknownVariableType = "none"
 reportUnknownArgumentType = "none"

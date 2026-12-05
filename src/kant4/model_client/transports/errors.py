@@ -43,6 +43,14 @@ class EmbeddingRequestTimeoutError(ModelTimeoutError):
     pass
 
 
+class RerankLocalDependencyMissingError(ModelCallError):
+    pass
+
+
+class RerankLocalModelLoadError(ModelCallError):
+    pass
+
+
 class ChatHttpCallError(ModelCallError):
     pass
 
@@ -100,4 +108,10 @@ def log_embedding_failure(
         type(error).__name__,
         NO_STATUS if status_code is None else status_code,
         attempt,
+    )
+
+
+def log_rerank_local_failure(action: str, error: ContractError) -> None:
+    logger.warning(
+        "재순위 로컬 호출 실패 action=%s error=%s", action, type(error).__name__
     )
