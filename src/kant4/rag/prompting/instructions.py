@@ -1,6 +1,11 @@
 QUESTION_TAG = "질문"
 CONTEXT_TAG = "검색 자료"
 
+COMPANY_NAME_CLARIFICATION_MESSAGE = (
+    "질문에 회사 정보가 없어 답변하기 어렵습니다. "
+    "어느 회사에 대한 질문인지 회사 이름을 알려 주세요."
+)
+
 ROLE_INSTRUCTION = (
     "당신은 기업 공시 문서에 관한 질문에 답하는 안내 담당자입니다. "
     f"아래 [{CONTEXT_TAG}]에 실제로 있는 내용만 근거로 답합니다."
