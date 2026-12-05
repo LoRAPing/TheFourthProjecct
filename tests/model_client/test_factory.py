@@ -19,6 +19,7 @@ from kant4.model_client.transports import (
     FakeRerankTransport,
     HttpChatTransport,
     HttpEmbeddingTransport,
+    LocalRerankTransport,
     RerankTransport,
     build_echo_reply,
 )
@@ -41,7 +42,6 @@ from tests.model_client.conformance import (
 )
 from tests.shared_model.factories import build_gen_config, build_model_input
 
-UNIMPLEMENTED_KINDS = [TransportKind.HTTP, TransportKind.LOCAL]
 UNIMPLEMENTED_CHAT_KINDS = [TransportKind.LOCAL]
 CUSTOM_TIMEOUT_SECONDS = 3.5
 CUSTOM_DIMENSION = 8
@@ -280,11 +280,15 @@ def test_create_embedding_transport_rejects_http_without_required_setting(
         create_embedding_transport(settings)
 
 
-@pytest.mark.parametrize("kind", UNIMPLEMENTED_KINDS)
-def test_create_reranker_rejects_unimplemented_transport(kind: TransportKind) -> None:
-    settings = Settings(rerank=build_rerank_settings(kind))
+def test_create_reranker_rejects_unimplemented_http_transport() -> None:
+    settings = Settings(rerank=build_rerank_settings(TransportKind.HTTP))
     with pytest.raises(InvalidInputError, match="미구현 전달 방식"):
         create_reranker(settings)
+
+
+def test_create_rerank_transport_builds_local_transport_for_local_kind() -> None:
+    transport = create_rerank_transport(build_rerank_settings(TransportKind.LOCAL))
+    assert isinstance(transport, LocalRerankTransport)
 
 
 @pytest.mark.parametrize("kind", UNIMPLEMENTED_CHAT_KINDS)

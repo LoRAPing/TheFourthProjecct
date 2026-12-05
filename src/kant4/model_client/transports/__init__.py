@@ -18,6 +18,8 @@ from kant4.model_client.transports.errors import (
     EmbeddingRequestTimeoutError,
     EmbeddingResponseFormatError,
     EmbeddingServerError,
+    RerankLocalDependencyMissingError,
+    RerankLocalModelLoadError,
 )
 from kant4.model_client.transports.fake_chat import (
     ChatReplyRule,
@@ -28,6 +30,7 @@ from kant4.model_client.transports.fake_embedding import FakeEmbeddingTransport
 from kant4.model_client.transports.fake_rerank import FakeRerankTransport
 from kant4.model_client.transports.http_chat import HttpChatTransport
 from kant4.model_client.transports.http_embedding import HttpEmbeddingTransport
+from kant4.model_client.transports.local_rerank import LocalRerankTransport
 from kant4.model_client.transports.protocols import (
     ChatTransport,
     EmbeddingTransport,
@@ -76,6 +79,9 @@ __all__ = [
     "FinishReason",
     "HttpChatTransport",
     "HttpEmbeddingTransport",
+    "LocalRerankTransport",
+    "RerankLocalDependencyMissingError",
+    "RerankLocalModelLoadError",
     "RerankReply",
     "RerankRequest",
     "RerankTransport",

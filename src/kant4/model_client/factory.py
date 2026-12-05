@@ -12,6 +12,7 @@ from kant4.model_client.transports import (
     FakeRerankTransport,
     HttpChatTransport,
     HttpEmbeddingTransport,
+    LocalRerankTransport,
     RerankTransport,
     build_echo_reply,
     count_whitespace_tokens,
@@ -64,6 +65,8 @@ def create_embedding_transport(settings: EmbeddingSettings) -> EmbeddingTranspor
 def create_rerank_transport(settings: RerankSettings) -> RerankTransport:
     if settings.endpoint.transport is TransportKind.FAKE:
         return FakeRerankTransport()
+    if settings.endpoint.transport is TransportKind.LOCAL:
+        return LocalRerankTransport(max_input_tokens=settings.max_input_tokens)
     raise_unimplemented_transport(settings.endpoint.transport, "rerank")
 
 
