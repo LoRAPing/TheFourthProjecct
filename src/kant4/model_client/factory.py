@@ -107,7 +107,7 @@ def create_embedding_token_counter(
     settings: EmbeddingSettings,
 ) -> Callable[[str], int]:
     if settings.tokenizer_file is not None:
-        return load_token_counter(settings.tokenizer_file)
+        return load_token_counter(settings.tokenizer_file, add_special_tokens=True)
     if settings.endpoint.transport is TransportKind.FAKE:
         return count_whitespace_tokens
     raise InvalidInputError("EMBEDDING_TOKENIZER_FILE 값이 필요하다")

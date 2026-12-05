@@ -50,6 +50,7 @@ from kant4.util import (
     Settings,
 )
 from tests.model_client.builders import (
+    TEST_ROOMY_RERANK_INPUT_TOKENS,
     TEST_TIMEOUT_SECONDS,
     build_chat_model_ref,
     build_embedder,
@@ -172,7 +173,12 @@ def build_indexed_fixture(
     manifest = RagIndexer(embedder, store).build_index(
         IndexBuildRequest(documents_dir=documents_dir, index_name=FIXTURE_INDEX_NAME)
     )
-    return IndexedFixture(store, embedder, build_reranker(), manifest)
+    return IndexedFixture(
+        store,
+        embedder,
+        build_reranker(max_input_tokens=TEST_ROOMY_RERANK_INPUT_TOKENS),
+        manifest,
+    )
 
 
 def build_mode_retriever(indexed: IndexedFixture) -> ModeRetriever:
@@ -182,7 +188,7 @@ def build_mode_retriever(indexed: IndexedFixture) -> ModeRetriever:
         indexed.manifest,
         dense_searcher,
         HybridSearcher(dense_searcher, bm25_searcher),
-        RerankStep(indexed.reranker),
+        RerankStep(indexed.reranker, count_whitespace_tokens),
     )
 
 

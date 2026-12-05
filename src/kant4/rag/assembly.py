@@ -179,12 +179,6 @@ def create_retriever(settings: Settings, manifest: IndexManifest) -> Retriever:
             f"임베더({embedder.embedder_id})와 색인({manifest.embedder_id})이 다르다. "
             "색인을 다시 만들거나 임베딩 설정을 맞춘다"
         )
-    reranker = create_reranker(settings)
-    if reranker.max_input_tokens < manifest.max_chunk_tokens:
-        raise IndexNotReadyError(
-            f"재순위 입력 한도({reranker.max_input_tokens})가 색인의 최대 청크 토큰"
-            f"({manifest.max_chunk_tokens})보다 작다. 재순위 설정을 맞춘다"
-        )
     store = create_index_store(settings)
     dense_searcher = DenseSearcher(embedder, store, manifest.index_name)
     bm25_searcher = Bm25Searcher(store, manifest.index_name)
@@ -192,7 +186,9 @@ def create_retriever(settings: Settings, manifest: IndexManifest) -> Retriever:
         manifest,
         dense_searcher,
         HybridSearcher(dense_searcher, bm25_searcher),
-        RerankStep(reranker),
+        RerankStep(
+            create_reranker(settings), select_token_counter(settings.chunking, embedder)
+        ),
     )
 
 

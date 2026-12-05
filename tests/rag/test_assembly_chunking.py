@@ -16,15 +16,23 @@ from kant4.rag.assembly import (
     pick_chunk_max_tokens,
     pick_chunk_target_tokens,
 )
-from kant4.shared_model.errors import IndexNotReadyError
-from kant4.shared_model.types import IndexBuildRequest, IndexManifest, SourceDocument
-from kant4.util import ChunkingSettings, EmbeddingSettings, Settings
+from kant4.shared_model.types import (
+    IndexBuildRequest,
+    RequestContext,
+    RetrievalMode,
+    RetrievalRequest,
+    SourceDocument,
+)
+from kant4.util import ChunkingSettings, EmbeddingSettings, RerankSettings, Settings
 from tests.model_client.token_counting.tokenizer_files import (
     CHARACTER_PRE_TOKENIZER,
     WHITESPACE_PRE_TOKENIZER,
+    write_special_token_tokenizer_file,
     write_word_level_tokenizer_file,
 )
 from tests.rag.builders import build_manifest_for_settings, build_test_settings
+
+RERANK_LIMIT_BELOW_CHUNK_LIMIT = 512
 
 LARGE_CHUNK_TOKENS = 600
 LARGE_TARGET_TOKENS = 500
@@ -34,6 +42,7 @@ LONG_LINE_MIN_CHUNK_COUNT = 2
 SMALL_EMBEDDER_LIMIT = 32
 SMALL_TARGET_TOKENS = 10
 TWO_WORD_EMBEDDER_LIMIT = 3
+SPECIAL_EMBEDDER_LIMIT = 5
 SMALL_MAX_TOKENS = 20
 TOKENIZER_FILE_NAME = "synthetic-tokenizer.json"
 PARAGRAPH_COUNT = 8
@@ -134,17 +143,6 @@ def test_create_document_chunker_fails_with_a_named_error_for_a_missing_tokenize
         create_document_chunker(settings, create_embedder(settings))
     assert "action=load_tokenizer" in caplog.text
     assert "error=TokenizerLoadError" in caplog.text
-
-
-def test_create_retriever_rejects_an_index_whose_chunk_limit_exceeds_the_reranker(
-    tmp_path: Path,
-) -> None:
-    settings = build_test_settings(tmp_path)
-    manifest: IndexManifest = build_manifest_for_settings(settings).model_copy(
-        update={"max_chunk_tokens": LARGE_CHUNK_TOKENS}
-    )
-    with pytest.raises(IndexNotReadyError, match="재순위 입력 한도"):
-        create_retriever(settings, manifest)
 
 
 def build_settings_with_limits(
@@ -250,4 +248,61 @@ def test_chunker_with_a_tokenizer_file_also_respects_the_embedder_limit(
     assert len(chunks) == PARAGRAPH_COUNT
     assert all(
         embedder.count_tokens(chunk.text) <= TWO_WORD_EMBEDDER_LIMIT for chunk in chunks
+    )
+
+
+@pytest.mark.parametrize("mode", [RetrievalMode.NAIVE, RetrievalMode.HYBRID])
+async def test_create_retriever_serves_non_rerank_modes_with_a_small_reranker(
+    tmp_path: Path, mode: RetrievalMode
+) -> None:
+    settings = build_test_settings(tmp_path).model_copy(
+        update={
+            "rerank": RerankSettings(max_input_tokens=RERANK_LIMIT_BELOW_CHUNK_LIMIT)
+        }
+    )
+    manifest = build_manifest_for_settings(settings).model_copy(
+        update={"max_chunk_tokens": LARGE_CHUNK_TOKENS}
+    )
+    retriever = create_retriever(settings, manifest)
+    result = await retriever.retrieve_chunks(
+        RetrievalRequest(query="소각 예정일", mode=mode, k=2),
+        RequestContext(request_id="request-1"),
+    )
+    assert result.chunks
+
+
+def test_chunker_cuts_finer_when_the_embedder_tokenizer_adds_special_tokens(
+    tmp_path: Path,
+) -> None:
+    chunk_tokenizer_file = write_word_level_tokenizer_file(
+        tmp_path / TOKENIZER_FILE_NAME, WHITESPACE_PRE_TOKENIZER, ["a", "b"]
+    )
+    embedding_tokenizer_file = write_special_token_tokenizer_file(
+        tmp_path / "embedding-special.json", ["a", "b"]
+    )
+    settings = build_test_settings(tmp_path).model_copy(
+        update={
+            "embedding": EmbeddingSettings(
+                max_input_tokens=SPECIAL_EMBEDDER_LIMIT,
+                document_prefix="",
+                tokenizer_file=embedding_tokenizer_file,
+            ),
+            "chunking": ChunkingSettings(
+                target_tokens=LARGE_TARGET_TOKENS,
+                max_tokens=LARGE_CHUNK_TOKENS,
+                tokenizer_file=chunk_tokenizer_file,
+            ),
+        }
+    )
+    embedder = create_embedder(settings)
+    chunks = create_document_chunker(settings, embedder).split_document(
+        SourceDocument(
+            doc_id="doc",
+            source="doc.md",
+            text="\n\n".join(["a b"] * PARAGRAPH_COUNT),
+        )
+    )
+    assert len(chunks) == PARAGRAPH_COUNT
+    assert all(
+        embedder.count_tokens(chunk.text) <= SPECIAL_EMBEDDER_LIMIT for chunk in chunks
     )
