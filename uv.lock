@@ -965,6 +965,10 @@ finetune-cpu = [
     { name = "transformers" },
     { name = "trl" },
 ]
+rerank-local = [
+    { name = "torch" },
+    { name = "transformers" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -995,6 +999,10 @@ finetune-cpu = [
     { name = "torch" },
     { name = "transformers", specifier = "==5.17.0" },
     { name = "trl", specifier = "==1.15.0" },
+]
+rerank-local = [
+    { name = "torch" },
+    { name = "transformers", specifier = "==5.17.0" },
 ]
 
 [[package]]

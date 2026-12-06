@@ -1,9 +1,11 @@
 import unicodedata
+from dataclasses import replace
 
 import pytest
 
 from kant4.rag.cache import (
     ANSWER_KEY_PREFIX,
+    AnswerCacheScope,
     abbreviate_cache_key,
     build_answer_cache_key,
     normalize_question,
@@ -40,6 +42,36 @@ def test_changing_one_scope_value_changes_the_key(scope_name: str) -> None:
     assert build_answer_cache_key(other_scope, SAMPLE_QUESTION, None) != (
         build_default_key()
     )
+
+
+def build_rerank_key(scope: AnswerCacheScope) -> str:
+    return build_answer_cache_key(scope, SAMPLE_QUESTION, RetrievalMode.HYBRID_RERANK)
+
+
+def test_same_reranker_setting_gives_the_same_rerank_key() -> None:
+    assert build_rerank_key(build_scope()) == build_rerank_key(replace(build_scope()))
+
+
+def test_changing_the_reranker_transport_changes_the_rerank_key() -> None:
+    local_scope = replace(build_scope(), reranker_transport="local")
+    assert build_rerank_key(local_scope) != build_rerank_key(build_scope())
+
+
+def test_changing_the_reranker_model_changes_the_rerank_key() -> None:
+    other_scope = replace(build_scope(), reranker_id="reranker-2")
+    assert build_rerank_key(other_scope) != build_rerank_key(build_scope())
+
+
+@pytest.mark.parametrize("mode", [RetrievalMode.NAIVE, RetrievalMode.HYBRID])
+def test_reranker_setting_does_not_change_keys_of_modes_without_rerank(
+    mode: RetrievalMode,
+) -> None:
+    other_scope = replace(
+        build_scope(), reranker_transport="local", reranker_id="reranker-2"
+    )
+    assert build_answer_cache_key(
+        other_scope, SAMPLE_QUESTION, mode
+    ) == build_answer_cache_key(build_scope(), SAMPLE_QUESTION, mode)
 
 
 def test_changing_the_question_changes_the_key() -> None:

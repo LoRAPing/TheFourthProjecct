@@ -15,7 +15,7 @@ KANT 4번째 팀프로젝트입니다. Qwen3-14B를 SFT(LoRA/QLoRA)로 학습하
 
 - **기본값은 모두 목업**입니다. 키도 서버도 없이 `fake` 전달 방식과 JSON 파일 색인으로 질문 한 건이 끝까지 돕니다.
 - 실제 서비스(Qdrant · PostgreSQL · Redis · Langfuse)는 **환경변수로 켭니다**. 코드의 기본값을 바꾸지 않습니다.
-- 모델 서버를 부르는 `http` · `local` 전달 방식은 아직 구현하지 않았습니다. 설정하면 "미구현 전달 방식" 오류가 납니다.
+- 임베딩 · 생성 · `JUDGE` 는 `http`, 재순위는 `local` 전달 방식을 구현했습니다. 구현하지 않은 조합을 설정하면 "미구현 전달 방식" 오류가 납니다.
 
 ## 준비
 
@@ -91,6 +91,15 @@ docker compose restart api
 - 호스트 포트는 `127.0.0.1`에만 열립니다. 이미 쓰는 포트가 있으면 `.env`의 `API_PORT`, `QDRANT_HTTP_PORT`, `POSTGRES_PORT`(Redis를 쓸 때는 `REDIS_PORT`)로 바꿉니다.
 
 compose에서는 색인이 Qdrant에, 세션 이력이 PostgreSQL에 저장됩니다(`INDEX_STORE=qdrant`, `SESSION_STORE=postgres`). 모델은 아직 가짜입니다.
+
+재순위 모델은 api 컨테이너 안에서 CPU로 직접 실행합니다(`RERANK_TRANSPORT=local`, `RERANK_MODEL_NAME=BAAI/bge-reranker-v2-m3`가 compose 기본값이고 `.env`로 바꿀 수 있습니다). GPU 실행은 지원하지 않습니다.
+
+로컬 재순위가 지원하는 모델은 `BAAI/bge-reranker-v2-m3` 하나입니다(후보당 관련도 점수 하나를 내며 첫 logit 을 씁니다). 후보당 점수를 둘 이상 내는 모델(무관/관련 두 점수)은 지원하지 않으며, 쓰면 순서가 틀어질 수 있습니다.
+
+- 이미지는 `rerank-local` 의존성 그룹(`torch` · `transformers`)을 설치합니다. 모델 파일은 이미지에 넣지 않습니다.
+- 호스트 HF 캐시를 `/hf-cache`에 읽기 전용으로 마운트하고 컨테이너는 `HF_HOME=/hf-cache`, `HF_HUB_OFFLINE=1`로 뜹니다. 그래서 컨테이너를 띄우기 전에 호스트에서 모델을 미리 내려받아 둬야 합니다(`uv run hf download BAAI/bge-reranker-v2-m3` 등). 캐시가 비어 있으면 재순위를 쓰는 검색 방식에서 `RerankLocalModelLoadError`가 납니다.
+- 캐시 위치가 기본(`~/.cache/huggingface`)과 다르면 `.env`의 `HF_CACHE_DIR`로 지정합니다(Windows는 `C:/Users/<이름>/.cache/huggingface`처럼 슬래시 경로). 컨테이너의 `appuser`가 읽을 수 있도록 캐시 파일이 다른 사용자에게도 읽기 가능해야 합니다(보통 기본 권한이면 됩니다).
+- 이미지는 PyPI의 CUDA용 `torch`를 그대로 받아 CPU로 실행하므로 크기가 수 GB 늘어납니다.
 
 Redis 캐시(답변 캐시 · 세션 조회 캐시) 코드는 남아 있지만 **기본 꺼짐**이고 현재 사용하지 않습니다. 쓰려면 `docker compose --profile cache up -d redis`로 Redis를 띄우고, `.env`에 `CACHE_ENABLED=true` · `SESSION_CACHE_ENABLED=true`와 `REDIS_URL`(예: `redis://redis:6379/0`)을 적고 api를 다시 만듭니다(`docker compose up -d api`).
 
@@ -174,7 +183,7 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 | 보고 싶은 것 | 방법 | 기대 결과 |
 |---|---|---|
 | 답변 캐시 (선택, 기본 꺼짐) | Redis 프로필과 `CACHE_ENABLED=true` · `REDIS_URL`을 켠 뒤 같은 질문을 두 번 보낸다 | 두 번째 `meta.cache_hit=true`, 토큰 `null`, `request_id`는 새 값. 꺼져 있으면 항상 `false` |
-| 검색 방식 비교 | `retrieval_mode`를 `naive` / `hybrid` / `hybrid_rerank`로 바꿔 보낸다 | 캐시를 켰다면 방식마다 따로 캐시된다(서로 적중하지 않음). `hybrid_rerank`의 재순위는 지금 가짜(단어 겹침 점수) |
+| 검색 방식 비교 | `retrieval_mode`를 `naive` / `hybrid` / `hybrid_rerank`로 바꿔 보낸다 | 캐시를 켰다면 방식마다 따로 캐시된다(서로 적중하지 않음). `hybrid_rerank` 의 캐시 키에는 재순위 전달 방식(`RERANK_TRANSPORT`)과 모델 이름이 들어가므로 `fake` 와 `local` 의 답변은 서로 적중하지 않는다. 재순위 전달 방식이 키에 추가되어 기존 캐시는 적중하지 않는다. `hybrid_rerank`의 재순위는 `RERANK_TRANSPORT=fake`면 가짜(단어 겹침 점수), `local`이면 `BAAI/bge-reranker-v2-m3` 점수 |
 | 세션 이력 | 같은 `session_id`로 두 번 질문한 뒤 `GET /session/{session_id}` | `turn_count=2`, 턴이 오래된 순. `?limit=1`은 최신 1개 |
 | 오류 응답은 기록 안 됨 | `docker compose stop qdrant` 후 질문 | 502 `retrieval_failed`, `turn_count` 그대로 |
 | Redis 장애 (캐시를 켰을 때만) | `docker compose stop redis` 후 질문 · 조회 | 정상 응답(첫 요청 약 1초, 이후 빠름), api 로그에 경고. 켜면 api 재시작 없이 복구 |
@@ -204,7 +213,8 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 | `RERANK_MAX_INPUT_TOKENS` | `512` | 재순위 모델 입력(질문 + 청크 원문) 한도. 실행할 때마다 접두 · 특수 토큰 없이 센 값으로 검사한다 |
 | `RETRIEVAL_MODE` / `RETRIEVAL_K` | `hybrid` / `5` | 기본 검색 방식과 가져올 청크 수 |
 | `RETRIEVAL_SCORE_THRESHOLD` | 없음 | 현재 미반영: 값을 읽기만 하고 검색에는 쓰이지 않습니다 |
-| `*_TRANSPORT` (`EMBEDDING` · `RERANK` · `GENERATION_BASE` · `GENERATION_TUNED` · `JUDGE`) | `fake` | 모델 호출 방식. 임베딩 · 생성(`GENERATION_BASE` · `GENERATION_TUNED`) · `JUDGE` 는 `http` 가 구현됨. 재순위 `http` · 모든 `local`은 아직 미구현 |
+| `*_TRANSPORT` (`EMBEDDING` · `RERANK` · `GENERATION_BASE` · `GENERATION_TUNED` · `JUDGE`) | `fake` | 모델 호출 방식. 임베딩 · 생성(`GENERATION_BASE` · `GENERATION_TUNED`) · `JUDGE` 는 `http` 가 구현됨. 재순위는 `local` 이 구현됨(`http` 미구현). 생성 · 임베딩 · `JUDGE` 의 `local` 은 미구현 |
+| `RERANK_*` (로컬 모델 사용 예) | `fake` | `RERANK_TRANSPORT=local`, `RERANK_MODEL_NAME=BAAI/bge-reranker-v2-m3`(HF repo id 또는 경로, 로컬 HF 캐시에 있으면 그대로 쓰고 없으면 내려받는다), `RERANK_MAX_INPUT_TOKENS`(질문 + 본문 쌍 잘림 길이, 기본 512). 첫 재순위 호출 때 모델을 한 번 불러온다. `uv sync --group rerank-local` 로 torch · transformers 를 설치해야 하며, 없으면 설치 명령이 담긴 오류가 난다. 장치는 cuda 가 있으면 cuda, 없으면 cpu |
 | `GENERATION_*` · `JUDGE_*` (HF Inference Endpoint 사용 예) | `fake` | `GENERATION_BASE_TRANSPORT=http`, `GENERATION_BASE_BASE_URL=https://<이름>.endpoints.huggingface.cloud`(https, 경로 · 쿼리 없이 기본 주소만), `GENERATION_BASE_MODEL_NAME`=Endpoint 가 서빙하는 모델 이름, `GENERATION_BASE_API_TOKEN` 은 `.env`에만 적는다. `/v1/chat/completions`(vLLM, OpenAI 호환)를 부른다. `/userquery` 기본 경로는 `GENERATION_BASE_*` 를 읽고, `GENERATION_TUNED_*` 는 비교용 별도 역할이라 기본 경로에서는 읽히지 않는다. 팀 Endpoint 는 입력 + 출력 합계 한도가 4,096 토큰이다(기본 2,048, 요청하면 4,096) |
 | `EMBEDDING_*` (OpenAI 사용 예) | `fake` | `EMBEDDING_TRANSPORT=http`, `EMBEDDING_BASE_URL=https://api.openai.com/v1`, `EMBEDDING_MODEL_NAME=text-embedding-3-small`, `EMBEDDING_DIMENSION=1536`, `EMBEDDING_MAX_INPUT_TOKENS=8191`, `EMBEDDING_QUERY_PREFIX` · `EMBEDDING_DOCUMENT_PREFIX`는 빈 값(접두 없음. 변수를 아예 안 적으면 e5용 기본값 `query: ` · `passage: ` 가 붙는다), `EMBEDDING_API_TOKEN`은 `.env`에만 적고 커밋하지 않는다, `EMBEDDING_TOKENIZER_FILE` 은 아래 안내를 따른다 |
 | `LANGFUSE_ENABLED` 외 3개 | 꺼짐 | 켜면 요청마다 trace를 기록하고, 실패해도 응답은 그대로 나감 |
@@ -231,7 +241,7 @@ src/kant4/
   app/            api(FastAPI) · cli(index · ask)
   demo/           React 프론트엔드(Node 프로젝트, 자체 compose)
   rag/            indexing · retrieval · context · prompting · answering · session · cache · assembly.py
-  model_client/   embedding · rerank · generation · judge · transports(fake)
+  model_client/   embedding · rerank · generation · judge · transports(fake · http · local 재순위)
   observability/  Langfuse 기록기 · no-op
   shared_model/   폴더끼리 주고받는 타입 · Protocol · 예외 (계약)
   util/           설정 · 로깅 · 비밀값 가리기 · 공용 도구

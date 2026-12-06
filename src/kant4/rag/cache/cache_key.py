@@ -8,6 +8,7 @@ from kant4.shared_model.types import GenConfig, ModelRef, RetrievalMode
 ANSWER_KEY_PREFIX = "kant4:answer:"
 ENTRY_VERSION = 1
 KEY_DIGEST_LENGTH = 8
+RERANKER_NOT_USED = "none"
 
 type KeyPartValue = str | int
 
@@ -17,6 +18,7 @@ class AnswerCacheScope:
     index_name: str
     embedder_id: str
     index_fingerprint: str
+    reranker_transport: str
     reranker_id: str
     retrieval_count: int
     default_retrieval_mode: RetrievalMode
@@ -34,15 +36,20 @@ def normalize_question(question: str) -> str:
 def build_key_parts(
     scope: AnswerCacheScope, question: str, retrieval_mode: RetrievalMode | None
 ) -> dict[str, KeyPartValue]:
+    effective_mode = retrieval_mode or scope.default_retrieval_mode
+    uses_reranker = effective_mode is RetrievalMode.HYBRID_RERANK
     return {
         "entry_version": ENTRY_VERSION,
         "question": normalize_question(question),
-        "retrieval_mode": (retrieval_mode or scope.default_retrieval_mode).value,
+        "retrieval_mode": effective_mode.value,
         "retrieval_count": scope.retrieval_count,
         "index_name": scope.index_name,
         "embedder_id": scope.embedder_id,
         "index_fingerprint": scope.index_fingerprint,
-        "reranker_id": scope.reranker_id,
+        "reranker_transport": (
+            scope.reranker_transport if uses_reranker else RERANKER_NOT_USED
+        ),
+        "reranker_id": scope.reranker_id if uses_reranker else RERANKER_NOT_USED,
         "prompt_version": scope.prompt_version,
         "model_ref": scope.model_ref.model_dump_json(),
         "gen_config": scope.gen_config.model_dump_json(),
