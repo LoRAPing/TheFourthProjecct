@@ -118,6 +118,14 @@ def select_token_counter(
     return load_token_counter(chunking.tokenizer_file)
 
 
+def select_rerank_token_counter(settings: Settings) -> Callable[[str], int]:
+    if settings.chunking.tokenizer_file is not None:
+        return load_token_counter(settings.chunking.tokenizer_file)
+    if settings.embedding.tokenizer_file is not None:
+        return load_token_counter(settings.embedding.tokenizer_file)
+    return count_whitespace_tokens
+
+
 def name_token_counter(chunking: ChunkingSettings) -> str:
     if chunking.tokenizer_file is None:
         return EMBEDDER_FALLBACK_COUNTER_NAME
@@ -186,9 +194,7 @@ def create_retriever(settings: Settings, manifest: IndexManifest) -> Retriever:
         manifest,
         dense_searcher,
         HybridSearcher(dense_searcher, bm25_searcher),
-        RerankStep(
-            create_reranker(settings), select_token_counter(settings.chunking, embedder)
-        ),
+        RerankStep(create_reranker(settings), select_rerank_token_counter(settings)),
     )
 
 
