@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from kant4.model_client.transports import count_whitespace_tokens
 from kant4.rag.indexing import IndexStore, JsonFileIndexStore, RagIndexer
 from kant4.rag.retrieval import (
     Bm25Searcher,
@@ -18,7 +19,11 @@ from kant4.shared_model.types import (
     RetrievalRequest,
     RetrievedChunk,
 )
-from tests.model_client.builders import build_embedder, build_reranker
+from tests.model_client.builders import (
+    TEST_ROOMY_RERANK_INPUT_TOKENS,
+    build_embedder,
+    build_reranker,
+)
 from tests.rag.builders import (
     FIXTURE_DOCUMENTS_DIR,
     FIXTURE_INDEX_NAME,
@@ -56,7 +61,10 @@ def build_retriever_on_store(store: IndexStore) -> tuple[ModeRetriever, IndexMan
         manifest,
         dense_searcher,
         HybridSearcher(dense_searcher, Bm25Searcher(store, FIXTURE_INDEX_NAME)),
-        RerankStep(build_reranker()),
+        RerankStep(
+            build_reranker(max_input_tokens=TEST_ROOMY_RERANK_INPUT_TOKENS),
+            count_whitespace_tokens,
+        ),
     )
     return retriever, manifest
 
