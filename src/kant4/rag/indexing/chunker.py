@@ -7,6 +7,8 @@ from kant4.shared_model.types import Chunk, SourceDocument
 
 HEADING_PATTERN = re.compile(r"#{1,6}\s")
 TABLE_LINE_PREFIX = "|"
+ESCAPED_TABLE_LINE_SUFFIX = "\\|"
+UNESCAPED_CELL_BOUNDARY_PATTERN = re.compile(r"(?<!\\)\|")
 TABLE_SEPARATOR_ROW_PATTERN = re.compile(r"\|[\s:]*-[\s:|-]*\|?\s*")
 HEADER_REPEAT_MAX_SHARE = 2
 HEADING_LEVEL = 0
@@ -90,6 +92,25 @@ def split_table_header_and_rows(
     return table_lines[:header_line_count], table_lines[header_line_count:]
 
 
+def split_row_into_cells(row_line: str) -> list[str]:
+    stripped_line = row_line.strip()
+    if not (
+        stripped_line.startswith(TABLE_LINE_PREFIX)
+        and stripped_line.endswith(TABLE_LINE_PREFIX)
+        and not stripped_line.endswith(ESCAPED_TABLE_LINE_SUFFIX)
+    ):
+        return []
+    return UNESCAPED_CELL_BOUNDARY_PATTERN.split(stripped_line[1:-1])
+
+
+def join_cells_into_row(cells: list[str]) -> str:
+    return TABLE_LINE_PREFIX + TABLE_LINE_PREFIX.join(cells) + TABLE_LINE_PREFIX
+
+
+def is_splittable_table_row(row_line: str) -> bool:
+    return "\n" not in row_line.strip() and len(split_row_into_cells(row_line)) > 1
+
+
 def split_into_clauses(text: str) -> list[str]:
     return keep_non_blank_pieces(CLAUSE_BOUNDARY_PATTERN.split(text))
 
@@ -166,12 +187,16 @@ class DocumentChunker:
         chunk_texts = self._split_text(text, HEADING_LEVEL, document.doc_id)
         return build_chunks(document, chunk_texts)
 
-    def _split_text(self, text: str, level: int, doc_id: str) -> list[str]:
+    def _split_text(
+        self, text: str, level: int, doc_id: str, allow_cell_split: bool = True
+    ) -> list[str]:
         exceeded_message = self._find_exceeded_limit_message(text)
         if not exceeded_message:
             return [text]
         if is_table_text(text) and len(text.split("\n")) > 1:
             return self._split_table(text, doc_id)
+        if level > CLAUSE_LEVEL and allow_cell_split and is_splittable_table_row(text):
+            return self._split_row_by_cells(split_row_into_cells(text), [], doc_id)
         if level > CLAUSE_LEVEL:
             raise IngestError(
                 f"문서 {doc_id}: 더 나눌 수 없는 한 문장이 청크 한도를 넘는다 "
@@ -180,18 +205,20 @@ class DocumentChunker:
             )
         pieces = PIECE_SPLITTERS[level](text)
         if len(pieces) == 1:
-            return self._split_text(pieces[0], level + 1, doc_id)
+            return self._split_text(pieces[0], level + 1, doc_id, allow_cell_split)
         small_pieces = [
             small_piece
             for piece in pieces
-            for small_piece in self._split_text(piece, level + 1, doc_id)
+            for small_piece in self._split_text(
+                piece, level + 1, doc_id, allow_cell_split
+            )
         ]
         return self._merge_pieces(small_pieces, LEVEL_SEPARATORS[level])
 
     def _split_table(self, table_text: str, doc_id: str) -> list[str]:
         header_lines, row_lines = split_table_header_and_rows(table_text.split("\n"))
         repeated_header_lines = self._pick_repeated_header_lines(
-            header_lines, row_lines
+            header_lines, row_lines, doc_id
         )
         if not repeated_header_lines:
             row_lines = [*header_lines, *row_lines]
@@ -201,7 +228,9 @@ class DocumentChunker:
             if self._is_row_too_long_with_header(repeated_header_lines, row_line):
                 fragments.extend(self._flush_rows(repeated_header_lines, current_rows))
                 current_rows = []
-                fragments.extend(self._split_text(row_line, SENTENCE_LEVEL, doc_id))
+                fragments.extend(
+                    self._split_long_row(repeated_header_lines, row_line, doc_id)
+                )
                 continue
             candidate_rows = [*current_rows, row_line]
             candidate_text = "\n".join([*repeated_header_lines, *candidate_rows])
@@ -213,17 +242,65 @@ class DocumentChunker:
         return fragments
 
     def _pick_repeated_header_lines(
-        self, header_lines: list[str], row_lines: list[str]
+        self, header_lines: list[str], row_lines: list[str], doc_id: str
     ) -> list[str]:
         header_tokens = self._count_tokens("\n".join(header_lines))
         if header_tokens * HEADER_REPEAT_MAX_SHARE > self._max_chunk_tokens:
             return []
         if any(
             self._is_row_too_long_with_header(header_lines, row_line)
+            and not self._needs_cell_split(row_line, doc_id)
             for row_line in row_lines
         ):
             return []
         return header_lines
+
+    def _split_long_row(
+        self, header_lines: list[str], row_line: str, doc_id: str
+    ) -> list[str]:
+        if header_lines and self._needs_cell_split(row_line, doc_id):
+            return self._split_row_by_cells(
+                split_row_into_cells(row_line), header_lines, doc_id
+            )
+        return self._split_text(row_line, SENTENCE_LEVEL, doc_id)
+
+    def _needs_cell_split(self, row_line: str, doc_id: str) -> bool:
+        if not is_splittable_table_row(row_line):
+            return False
+        try:
+            self._split_text(row_line, SENTENCE_LEVEL, doc_id, allow_cell_split=False)
+        except IngestError:
+            return True
+        return False
+
+    def _split_row_by_cells(
+        self, cells: list[str], header_lines: list[str], doc_id: str
+    ) -> list[str]:
+        fragments: list[str] = []
+        current_cells: list[str] = []
+        for cell in cells:
+            if self._is_row_too_long_with_header(
+                header_lines, join_cells_into_row([cell])
+            ):
+                fragments.extend(self._flush_cells(header_lines, current_cells))
+                current_cells = []
+                fragments.extend(self._split_text(cell.strip(), SENTENCE_LEVEL, doc_id))
+                continue
+            candidate_cells = [*current_cells, cell]
+            candidate_text = "\n".join(
+                [*header_lines, join_cells_into_row(candidate_cells)]
+            )
+            if current_cells and self._exceeds_target(candidate_text):
+                fragments.extend(self._flush_cells(header_lines, current_cells))
+                candidate_cells = [cell]
+            current_cells = candidate_cells
+        fragments.extend(self._flush_cells(header_lines, current_cells))
+        return fragments
+
+    def _flush_cells(self, header_lines: list[str], cells: list[str]) -> list[str]:
+        if not cells:
+            return []
+        return self._flush_rows(header_lines, [join_cells_into_row(cells)])
 
     def _is_row_too_long_with_header(
         self, header_lines: list[str], row_line: str
