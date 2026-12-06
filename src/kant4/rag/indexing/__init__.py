@@ -1,4 +1,4 @@
-from kant4.rag.indexing.chunker import DocumentChunker
+from kant4.rag.indexing.chunker import DocumentChunker, EmbeddingTokenLimit
 from kant4.rag.indexing.errors import (
     QdrantChunkPayloadError,
     QdrantChunkWriteError,
@@ -29,6 +29,7 @@ __all__ = [
     "DocumentChunker",
     "DocumentFileReader",
     "DocumentReadResult",
+    "EmbeddingTokenLimit",
     "InMemoryIndexStore",
     "IndexStore",
     "JsonFileIndexStore",

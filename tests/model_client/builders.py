@@ -16,6 +16,7 @@ from kant4.shared_model.types import ModelRef, ModelRole
 
 TEST_DIMENSION = 16
 TEST_MAX_INPUT_TOKENS = 32
+TEST_ROOMY_RERANK_INPUT_TOKENS = 128
 TEST_TIMEOUT_SECONDS = 12.5
 TEST_QUERY_PREFIX = "query: "
 TEST_DOCUMENT_PREFIX = "passage: "
@@ -48,11 +49,14 @@ def build_embedder(
     )
 
 
-def build_reranker(transport: RerankTransport | None = None) -> TransportBackedReranker:
+def build_reranker(
+    transport: RerankTransport | None = None,
+    max_input_tokens: int = TEST_MAX_INPUT_TOKENS,
+) -> TransportBackedReranker:
     return TransportBackedReranker(
         FakeRerankTransport() if transport is None else transport,
         TEST_RERANK_MODEL_NAME,
-        TEST_MAX_INPUT_TOKENS,
+        max_input_tokens,
         TEST_TIMEOUT_SECONDS,
     )
 
