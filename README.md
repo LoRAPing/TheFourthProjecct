@@ -94,6 +94,8 @@ compose에서는 색인이 Qdrant에, 세션 이력이 PostgreSQL에 저장됩�
 
 재순위 모델은 api 컨테이너 안에서 CPU로 직접 실행합니다(`RERANK_TRANSPORT=local`, `RERANK_MODEL_NAME=BAAI/bge-reranker-v2-m3`가 compose 기본값이고 `.env`로 바꿀 수 있습니다). GPU 실행은 지원하지 않습니다.
 
+로컬 재순위가 지원하는 모델은 `BAAI/bge-reranker-v2-m3` 하나입니다(후보당 관련도 점수 하나를 내며 첫 logit 을 씁니다). 후보당 점수를 둘 이상 내는 모델(무관/관련 두 점수)은 지원하지 않으며, 쓰면 순서가 틀어질 수 있습니다.
+
 - 이미지는 `rerank-local` 의존성 그룹(`torch` · `transformers`)을 설치합니다. 모델 파일은 이미지에 넣지 않습니다.
 - 호스트 HF 캐시를 `/hf-cache`에 읽기 전용으로 마운트하고 컨테이너는 `HF_HOME=/hf-cache`, `HF_HUB_OFFLINE=1`로 뜹니다. 그래서 컨테이너를 띄우기 전에 호스트에서 모델을 미리 내려받아 둬야 합니다(`uv run hf download BAAI/bge-reranker-v2-m3` 등). 캐시가 비어 있으면 재순위를 쓰는 검색 방식에서 `RerankLocalModelLoadError`가 납니다.
 - 캐시 위치가 기본(`~/.cache/huggingface`)과 다르면 `.env`의 `HF_CACHE_DIR`로 지정합니다(Windows는 `C:/Users/<이름>/.cache/huggingface`처럼 슬래시 경로). 컨테이너의 `appuser`가 읽을 수 있도록 캐시 파일이 다른 사용자에게도 읽기 가능해야 합니다(보통 기본 권한이면 됩니다).
@@ -181,7 +183,7 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 | 보고 싶은 것 | 방법 | 기대 결과 |
 |---|---|---|
 | 답변 캐시 (선택, 기본 꺼짐) | Redis 프로필과 `CACHE_ENABLED=true` · `REDIS_URL`을 켠 뒤 같은 질문을 두 번 보낸다 | 두 번째 `meta.cache_hit=true`, 토큰 `null`, `request_id`는 새 값. 꺼져 있으면 항상 `false` |
-| 검색 방식 비교 | `retrieval_mode`를 `naive` / `hybrid` / `hybrid_rerank`로 바꿔 보낸다 | 캐시를 켰다면 방식마다 따로 캐시된다(서로 적중하지 않음). `hybrid_rerank`의 재순위는 `RERANK_TRANSPORT=fake`면 가짜(단어 겹침 점수), `local`이면 `BAAI/bge-reranker-v2-m3` 점수 |
+| 검색 방식 비교 | `retrieval_mode`를 `naive` / `hybrid` / `hybrid_rerank`로 바꿔 보낸다 | 캐시를 켰다면 방식마다 따로 캐시된다(서로 적중하지 않음). `hybrid_rerank` 의 캐시 키에는 재순위 전달 방식(`RERANK_TRANSPORT`)과 모델 이름이 들어가므로 `fake` 와 `local` 의 답변은 서로 적중하지 않는다. 재순위 전달 방식이 키에 추가되어 기존 캐시는 적중하지 않는다. `hybrid_rerank`의 재순위는 `RERANK_TRANSPORT=fake`면 가짜(단어 겹침 점수), `local`이면 `BAAI/bge-reranker-v2-m3` 점수 |
 | 세션 이력 | 같은 `session_id`로 두 번 질문한 뒤 `GET /session/{session_id}` | `turn_count=2`, 턴이 오래된 순. `?limit=1`은 최신 1개 |
 | 오류 응답은 기록 안 됨 | `docker compose stop qdrant` 후 질문 | 502 `retrieval_failed`, `turn_count` 그대로 |
 | Redis 장애 (캐시를 켰을 때만) | `docker compose stop redis` 후 질문 · 조회 | 정상 응답(첫 요청 약 1초, 이후 빠름), api 로그에 경고. 켜면 api 재시작 없이 복구 |

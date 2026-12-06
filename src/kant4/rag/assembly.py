@@ -239,6 +239,7 @@ def build_answer_cache_scope(
         index_name=manifest.index_name,
         embedder_id=manifest.embedder_id,
         index_fingerprint=manifest.fingerprint,
+        reranker_transport=settings.rerank.endpoint.transport.value,
         reranker_id=create_reranker(settings).reranker_id,
         retrieval_count=defaults.retrieval_count,
         default_retrieval_mode=defaults.retrieval_mode,
