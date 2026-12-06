@@ -94,10 +94,10 @@ def test_system_message_describes_output_json_keys_and_statuses() -> None:
         "answer",
         "source_ids",
         "answered",
-        "needs_clarification",
         "abstained",
     ):
         assert expected_word in system_text.content
+    assert "needs_clarification" not in system_text.content
 
 
 def test_system_message_does_not_depend_on_question_or_context() -> None:
@@ -237,3 +237,25 @@ def test_build_answer_messages_with_reply_asks_company_then_gives_context() -> N
     ]
     assert extract_source_ids(messages[1].content) == []
     assert extract_source_ids(messages[-1].content) == ["S1", "S2"]
+
+
+def test_prompt_version_is_v3_after_removing_model_clarification() -> None:
+    assert PROMPT_VERSION == "v3"
+
+
+def test_system_instruction_never_asks_the_model_to_clarify() -> None:
+    assert "needs_clarification" not in SYSTEM_INSTRUCTION
+    assert "되묻" not in SYSTEM_INSTRUCTION
+
+
+def test_build_model_input_with_reply_keeps_the_four_message_training_shape() -> None:
+    model_input = AnswerPromptTemplate().build_model_input(
+        QUESTION, ITEMS, "삼성전자요"
+    )
+    assert [message.role for message in model_input.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert model_input.messages == build_answer_messages(QUESTION, ITEMS, "삼성전자요")

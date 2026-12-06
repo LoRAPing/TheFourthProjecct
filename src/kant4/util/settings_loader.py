@@ -13,10 +13,12 @@ from kant4.util.settings import (
     DEFAULT_CACHE_TTL_SECONDS,
     DEFAULT_CHUNK_MAX_TOKENS,
     DEFAULT_CHUNK_TARGET_TOKENS,
+    DEFAULT_COMPANY_DETECTION_THRESHOLD,
     DEFAULT_CONTEXT_MAX_INPUT_TOKENS,
     DEFAULT_CONTEXT_RESERVED_OUTPUT_TOKENS,
     DEFAULT_DATABASE_POOL_MAX,
     DEFAULT_DATABASE_TIMEOUT_SECONDS,
+    DEFAULT_DECISION_MODEL_NAME,
     DEFAULT_DOCUMENTS_DIRECTORY,
     DEFAULT_EMBEDDING_DIMENSION,
     DEFAULT_EMBEDDING_DOCUMENT_PREFIX,
@@ -45,6 +47,7 @@ from kant4.util.settings import (
     ChatModelSettings,
     ChunkingSettings,
     ContextSettings,
+    DecisionSettings,
     EmbeddingSettings,
     GenerationSettings,
     IndexSettings,
@@ -66,6 +69,8 @@ RERANK_PREFIX = "RERANK"
 GENERATION_BASE_PREFIX = "GENERATION_BASE"
 GENERATION_TUNED_PREFIX = "GENERATION_TUNED"
 JUDGE_PREFIX = "JUDGE"
+DECISION_PREFIX = "DECISION"
+COMPANY_DETECTION_THRESHOLD_NAME = "COMPANY_DETECTION_THRESHOLD"
 EMBEDDING_DIMENSION_NAME = "EMBEDDING_DIMENSION"
 EMBEDDING_MAX_INPUT_TOKENS_NAME = "EMBEDDING_MAX_INPUT_TOKENS"
 EMBEDDING_QUERY_PREFIX_NAME = "EMBEDDING_QUERY_PREFIX"
@@ -145,6 +150,11 @@ def check_endpoint_base_address(name: str, base_url: str | None) -> None:
         raise SettingsError(name, "계정 정보 없이 Endpoint 기본 주소만 적는다")
 
 
+def check_https_scheme(name: str, url: str | None) -> None:
+    if url is not None and urlsplit(url).scheme != "https":
+        raise SettingsError(name, "https:// 로 시작하는 주소여야 한다")
+
+
 def load_embedding_endpoint_settings(
     reader: EnvironmentReader,
 ) -> ModelEndpointSettings:
@@ -163,6 +173,21 @@ def load_chat_endpoint_settings(
         check_endpoint_base_address(f"{prefix}_BASE_URL", endpoint.base_url)
     require_http_api_token(endpoint, prefix)
     return endpoint
+
+
+def load_decision_settings(reader: EnvironmentReader) -> DecisionSettings:
+    endpoint = load_endpoint_settings(
+        reader, DECISION_PREFIX, DEFAULT_DECISION_MODEL_NAME
+    )
+    if endpoint.transport is TransportKind.HTTP:
+        check_https_scheme(f"{DECISION_PREFIX}_BASE_URL", endpoint.base_url)
+    require_http_api_token(endpoint, DECISION_PREFIX)
+    return DecisionSettings(
+        endpoint=endpoint,
+        company_detection_threshold=reader.read_probability(
+            COMPANY_DETECTION_THRESHOLD_NAME, DEFAULT_COMPANY_DETECTION_THRESHOLD
+        ),
+    )
 
 
 def load_embedding_tokenizer_file(
@@ -391,6 +416,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         rerank=load_rerank_settings(reader),
         generation=load_generation_settings(reader),
         judge=load_chat_model_settings(reader, JUDGE_PREFIX, DEFAULT_JUDGE_MODEL_NAME),
+        decision=load_decision_settings(reader),
         retrieval=load_retrieval_settings(reader),
         context=load_context_settings(reader),
         chunking=load_chunking_settings(reader),

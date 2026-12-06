@@ -9,6 +9,14 @@ from kant4.model_client.transports.errors import (
     ChatResponseFormatError,
     ChatServerBusyError,
     ChatServerError,
+    DecisionAuthenticationError,
+    DecisionConnectionError,
+    DecisionHttpCallError,
+    DecisionRateLimitError,
+    DecisionRequestRejectedError,
+    DecisionRequestTimeoutError,
+    DecisionResponseFormatError,
+    DecisionServerError,
     EmbeddingAuthenticationError,
     EmbeddingConnectionError,
     EmbeddingDimensionMismatchError,
@@ -26,13 +34,16 @@ from kant4.model_client.transports.fake_chat import (
     FakeChatTransport,
     build_echo_reply,
 )
+from kant4.model_client.transports.fake_decision import FakeDecisionTransport
 from kant4.model_client.transports.fake_embedding import FakeEmbeddingTransport
 from kant4.model_client.transports.fake_rerank import FakeRerankTransport
 from kant4.model_client.transports.http_chat import HttpChatTransport
+from kant4.model_client.transports.http_decision import HttpDecisionTransport
 from kant4.model_client.transports.http_embedding import HttpEmbeddingTransport
 from kant4.model_client.transports.local_rerank import LocalRerankTransport
 from kant4.model_client.transports.protocols import (
     ChatTransport,
+    DecisionTransport,
     EmbeddingTransport,
     RerankTransport,
 )
@@ -40,6 +51,8 @@ from kant4.model_client.transports.token_count import count_whitespace_tokens
 from kant4.model_client.transports.types import (
     ChatReply,
     ChatRequest,
+    DecisionReply,
+    DecisionRequest,
     EmbeddingReply,
     EmbeddingRequest,
     FinishReason,
@@ -61,6 +74,17 @@ __all__ = [
     "ChatServerBusyError",
     "ChatServerError",
     "ChatTransport",
+    "DecisionAuthenticationError",
+    "DecisionConnectionError",
+    "DecisionHttpCallError",
+    "DecisionRateLimitError",
+    "DecisionReply",
+    "DecisionRequest",
+    "DecisionRequestRejectedError",
+    "DecisionRequestTimeoutError",
+    "DecisionResponseFormatError",
+    "DecisionServerError",
+    "DecisionTransport",
     "EmbeddingAuthenticationError",
     "EmbeddingConnectionError",
     "EmbeddingDimensionMismatchError",
@@ -74,10 +98,12 @@ __all__ = [
     "EmbeddingServerError",
     "EmbeddingTransport",
     "FakeChatTransport",
+    "FakeDecisionTransport",
     "FakeEmbeddingTransport",
     "FakeRerankTransport",
     "FinishReason",
     "HttpChatTransport",
+    "HttpDecisionTransport",
     "HttpEmbeddingTransport",
     "LocalRerankTransport",
     "RerankLocalDependencyMissingError",

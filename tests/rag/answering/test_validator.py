@@ -29,15 +29,23 @@ def test_validate_model_output_returns_validated_answer_for_valid_json() -> None
     assert validated.source_ids == ["S2", "S1"]
 
 
-@pytest.mark.parametrize("status", ["needs_clarification", "abstained"])
-def test_validate_model_output_allows_empty_source_ids_without_evidence(
-    status: str,
-) -> None:
+def test_validate_model_output_allows_empty_source_ids_without_evidence() -> None:
     validated = AnswerValidator().validate_model_output(
-        build_output_text(status=status, source_ids=[]), CONTEXT_IDS
+        build_output_text(status="abstained", source_ids=[]), CONTEXT_IDS
     )
-    assert validated.status is AnswerStatus(status)
+    assert validated.status is AnswerStatus.ABSTAINED
     assert validated.source_ids == []
+
+
+@pytest.mark.parametrize("source_ids", [[], ["S1"]])
+def test_validate_model_output_rejects_needs_clarification_from_the_model(
+    source_ids: list[str],
+) -> None:
+    with pytest.raises(OutputInvalidError):
+        AnswerValidator().validate_model_output(
+            build_output_text(status="needs_clarification", source_ids=source_ids),
+            CONTEXT_IDS,
+        )
 
 
 def test_validate_model_output_allows_abstained_to_cite_sources_in_context() -> None:

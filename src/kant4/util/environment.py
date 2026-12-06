@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from pydantic import SecretStr
 
 from kant4.util.errors import SettingsError
+from kant4.util.settings import MAX_PROBABILITY, MIN_PROBABILITY
 
 TRUE_WORDS = frozenset({"true", "1", "yes", "on"})
 FALSE_WORDS = frozenset({"false", "0", "no", "off"})
@@ -137,6 +138,14 @@ class EnvironmentReader:
         value = parse_finite_float(name, raw_value)
         if value <= 0:
             raise SettingsError(name, "0 보다 커야 한다")
+        return value
+
+    def read_probability(self, name: str, default: float) -> float:
+        raw_value = self.read_optional_text(name)
+        if raw_value is None:
+            return default
+        value = parse_finite_float(name, raw_value)
+        check_number_range(name, value, MIN_PROBABILITY, MAX_PROBABILITY)
         return value
 
     def read_optional_float(self, name: str) -> float | None:

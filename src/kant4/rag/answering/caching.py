@@ -4,6 +4,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from kant4.rag.answering.follow_up import read_pending_question_of
 from kant4.rag.answering.trace_closing import close_request_trace_without_raising
 from kant4.rag.cache import AnswerCache, AnswerCacheScope, build_answer_cache_key
 from kant4.shared_model.errors import ContractError
@@ -49,7 +50,10 @@ class CachingAnswerService:
     ) -> QAResult:
         started_at = self._read_clock()
         cache_key = build_answer_cache_key(
-            self._cache_scope, request.question, request.retrieval_mode
+            self._cache_scope,
+            request.question,
+            request.retrieval_mode,
+            read_pending_question_of(request),
         )
         try:
             lookup = await self._look_up_answer(cache_key)

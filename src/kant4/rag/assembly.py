@@ -9,6 +9,7 @@ from kant4.model_client.factory import (
     create_embedder,
     create_generator,
     create_reranker,
+    create_yes_no_decider,
     select_generation_settings,
 )
 from kant4.model_client.generation import TransportBackedGenerator
@@ -26,6 +27,9 @@ from kant4.observability import create_trace_recorder
 from kant4.rag.answering import (
     AnswerDefaults,
     CachingAnswerService,
+    ClarificationMetaBasis,
+    CompanyClarifyingAnswerService,
+    CompanyDetector,
     RagAnswerService,
     SessionRecordingAnswerService,
 )
@@ -260,6 +264,13 @@ def build_answer_cache_scope(
     )
 
 
+def create_company_detector(settings: Settings) -> CompanyDetector:
+    return CompanyDetector(
+        create_yes_no_decider(settings),
+        settings.decision.company_detection_threshold,
+    )
+
+
 def create_answer_service(
     settings: Settings, retriever: Retriever, role: ModelRole = ModelRole.BASE
 ) -> AnswerService:
@@ -289,7 +300,15 @@ def create_answer_service(
             ),
             trace_recorder,
         )
-    return SessionRecordingAnswerService(answer_service, create_session_store(settings))
+    session_store = create_session_store(settings)
+    answer_service = CompanyClarifyingAnswerService(
+        answer_service,
+        create_company_detector(settings),
+        session_store,
+        trace_recorder,
+        ClarificationMetaBasis(generator.model_ref, defaults.retrieval_mode),
+    )
+    return SessionRecordingAnswerService(answer_service, session_store)
 
 
 def create_session_service(settings: Settings) -> SessionService:

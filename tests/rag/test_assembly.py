@@ -4,12 +4,18 @@ import pytest
 from pydantic import SecretStr
 
 from kant4.model_client.transports import ChatRequest
-from kant4.rag.answering import AnswerValidator, SessionRecordingAnswerService
+from kant4.rag import assembly
+from kant4.rag.answering import (
+    AnswerValidator,
+    CompanyDetector,
+    SessionRecordingAnswerService,
+)
 from kant4.rag.assembly import (
     build_grounded_reply,
     build_token_budget,
     create_answer_generator,
     create_answer_service,
+    create_company_detector,
     create_index_store,
     create_indexer,
     create_retriever,
@@ -17,6 +23,7 @@ from kant4.rag.assembly import (
 )
 from kant4.rag.indexing import JsonFileIndexStore, QdrantIndexStore
 from kant4.rag.prompting import AnswerPromptTemplate
+from kant4.rag.prompting.instructions import COMPANY_NAME_CLARIFICATION_MESSAGE
 from kant4.rag.session import NoSessionStore, PostgresSessionStore
 from kant4.shared_model.errors import IndexNotReadyError, InvalidInputError
 from kant4.shared_model.interfaces import (
@@ -49,6 +56,10 @@ from kant4.util import (
     TransportKind,
 )
 from tests.model_client.conformance import assert_generator_conforms
+from tests.rag.answering.clarification_support import (
+    ScriptedDecisionTransport,
+    build_detector,
+)
 from tests.rag.builders import (
     FIXTURE_INDEX_NAME,
     SAMPLE_QUESTION,
@@ -68,6 +79,7 @@ RESERVED = 100
 CONFIGURED_COUNT = 2
 ASSEMBLY_SESSION_ID = "session-assembly-1"
 SESSION_PAGE_LIMIT = 20
+TWO_TURNS = 2
 
 
 def build_chat_request(user_text: str) -> ChatRequest:
@@ -414,3 +426,38 @@ async def test_create_answer_service_records_a_session_question_for_later_lookup
     assert session_info.turn_count == 1
     assert session_info.turns[0].answer == result.response.answer
     assert fake_session_database.sessions[ASSEMBLY_SESSION_ID].turn_count == 1
+
+
+async def test_create_company_detector_always_finds_a_company_with_fake_settings() -> (
+    None
+):
+    detector = create_company_detector(Settings())
+    assert await detector.check_company_mentioned("회사가 없는 질문") is True
+
+
+async def test_create_answer_service_clarifies_then_answers_the_reply_in_a_session(
+    tmp_path: Path,
+    fake_session_database: FakeSessionDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = build_postgres_session_settings(build_test_settings(tmp_path))
+    retriever = create_retriever(settings, build_manifest_for_settings(settings))
+    detector = build_detector(ScriptedDecisionTransport([0.0, 1.0]))
+
+    def pick_scripted_detector(settings: Settings) -> CompanyDetector:
+        return detector
+
+    monkeypatch.setattr(assembly, "create_company_detector", pick_scripted_detector)
+    service = create_answer_service(settings, retriever)
+    first = await service.answer_question(
+        QueryRequest(question=SAMPLE_QUESTION, session_id=ASSEMBLY_SESSION_ID),
+        build_request_context(),
+    )
+    second = await service.answer_question(
+        QueryRequest(question="가나전자요", session_id=ASSEMBLY_SESSION_ID),
+        build_request_context(),
+    )
+    assert first.response.status is AnswerStatus.NEEDS_CLARIFICATION
+    assert first.response.answer == COMPANY_NAME_CLARIFICATION_MESSAGE
+    assert second.response.status is AnswerStatus.ANSWERED
+    assert fake_session_database.sessions[ASSEMBLY_SESSION_ID].turn_count == (TWO_TURNS)

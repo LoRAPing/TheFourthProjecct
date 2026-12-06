@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from typing import NoReturn
 
+from kant4.model_client.decision import TransportBackedYesNoDecider
 from kant4.model_client.embedding import EmbedderSpec, TransportBackedEmbedder
 from kant4.model_client.generation import TransportBackedGenerator
 from kant4.model_client.judge import TransportBackedJudge
@@ -11,11 +12,14 @@ from kant4.model_client.token_counting import (
 )
 from kant4.model_client.transports import (
     ChatTransport,
+    DecisionTransport,
     EmbeddingTransport,
     FakeChatTransport,
+    FakeDecisionTransport,
     FakeEmbeddingTransport,
     FakeRerankTransport,
     HttpChatTransport,
+    HttpDecisionTransport,
     HttpEmbeddingTransport,
     LocalRerankTransport,
     RerankTransport,
@@ -23,10 +27,17 @@ from kant4.model_client.transports import (
     count_whitespace_tokens,
 )
 from kant4.shared_model.errors import InvalidInputError
-from kant4.shared_model.interfaces import Embedder, Generator, Judge, Reranker
+from kant4.shared_model.interfaces import (
+    Embedder,
+    Generator,
+    Judge,
+    Reranker,
+    YesNoDecider,
+)
 from kant4.shared_model.types import ModelRef, ModelRole
 from kant4.util import (
     ChatModelSettings,
+    DecisionSettings,
     EmbeddingSettings,
     RerankSettings,
     Settings,
@@ -174,4 +185,32 @@ def create_judge(settings: Settings) -> Judge:
         create_chat_transport(settings.judge, ModelRole.JUDGE),
         build_model_ref(settings.judge, ModelRole.JUDGE),
         settings.judge.endpoint.timeout_seconds,
+    )
+
+
+def create_http_decision_transport(settings: DecisionSettings) -> HttpDecisionTransport:
+    endpoint = settings.endpoint
+    if endpoint.base_url is None:
+        raise InvalidInputError("DECISION_BASE_URL 값이 필요하다")
+    if endpoint.api_token is None:
+        raise InvalidInputError("DECISION_API_TOKEN 값이 필요하다")
+    return HttpDecisionTransport(
+        decisions_url=endpoint.base_url, api_token=endpoint.api_token
+    )
+
+
+def create_decision_transport(settings: DecisionSettings) -> DecisionTransport:
+    if settings.endpoint.transport is TransportKind.FAKE:
+        return FakeDecisionTransport()
+    if settings.endpoint.transport is TransportKind.HTTP:
+        return create_http_decision_transport(settings)
+    raise_unimplemented_transport(settings.endpoint.transport, "decision")
+
+
+def create_yes_no_decider(settings: Settings) -> YesNoDecider:
+    decision = settings.decision
+    return TransportBackedYesNoDecider(
+        create_decision_transport(decision),
+        decision.endpoint.model_name,
+        decision.endpoint.timeout_seconds,
     )

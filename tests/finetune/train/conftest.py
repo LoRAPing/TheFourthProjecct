@@ -75,6 +75,7 @@ SMOKE_SOURCE = f"{SMOKE_COMPANY}_{SMOKE_DOC_TYPE}.md"
 SMOKE_CONTEXT_REPEATS = (2, 3, 25, 4, 5, 6, 7, 8, 3)
 SMOKE_TOO_LONG_REPEATS = 60
 SMOKE_MAX_TOTAL_TOKENS = 2560
+SMOKE_LONG_SAMPLE_MIN_TOKENS = 1500
 SMOKE_RAG_ANSWER = json.dumps(
     {
         "status": "answered",
@@ -313,7 +314,7 @@ def smoke_settings(tmp_path: Path, smoke_dataset_path: Path) -> SftRunSettings:
         output_root=str(tmp_path / "runs"),
         max_total_tokens=SMOKE_MAX_TOTAL_TOKENS,
         include_over_limit_samples=False,
-        long_sample_min_tokens=2000,
+        long_sample_min_tokens=SMOKE_LONG_SAMPLE_MIN_TOKENS,
         optimizer="adamw_torch",
         bf16=False,
         max_new_tokens=16,

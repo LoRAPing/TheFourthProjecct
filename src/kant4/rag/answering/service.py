@@ -4,6 +4,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from kant4.rag.answering.citations import CitationMapper
+from kant4.rag.answering.follow_up import (
+    FollowUpQueryRequest,
+    build_follow_up_search_text,
+)
 from kant4.rag.answering.messages import (
     NO_EVIDENCE_ANSWER,
     find_error_answer,
@@ -20,6 +24,7 @@ from kant4.shared_model.types import (
     ContextItem,
     ErrorCode,
     GenConfig,
+    ModelInput,
     QAResult,
     QueryMeta,
     QueryRequest,
@@ -135,7 +140,7 @@ class RagAnswerService:
         run: AnswerRun,
     ) -> AnswerOutcome:
         retrieval_request = RetrievalRequest(
-            query=request.question,
+            query=build_search_text(request),
             mode=retrieval_mode,
             k=self._defaults.retrieval_count,
         )
@@ -149,18 +154,18 @@ class RagAnswerService:
         if not assembled_context.items:
             return build_abstained_outcome()
         run.final_context = list(assembled_context.items)
-        return await self._generate_outcome(
-            request.question, assembled_context.items, ctx, run
-        )
+        return await self._generate_outcome(request, assembled_context.items, ctx, run)
 
     async def _generate_outcome(
         self,
-        question: str,
+        request: QueryRequest,
         context_items: Sequence[ContextItem],
         ctx: RequestContext,
         run: AnswerRun,
     ) -> AnswerOutcome:
-        model_input = self._prompt_template.build_model_input(question, context_items)
+        model_input = build_model_input_for(
+            self._prompt_template, request, context_items
+        )
         self._trace_recorder.record_model_input(ctx.trace_id, model_input)
         model_response = await self._generator.generate_response(
             model_input, self._defaults.gen_config
@@ -211,6 +216,24 @@ class RagAnswerService:
             adapter_commit_sha=model_ref.adapter_commit_sha,
             prompt_version=PROMPT_VERSION,
         )
+
+
+def build_search_text(request: QueryRequest) -> str:
+    if isinstance(request, FollowUpQueryRequest):
+        return build_follow_up_search_text(request.pending_question, request.question)
+    return request.question
+
+
+def build_model_input_for(
+    prompt_template: AnswerPromptTemplate,
+    request: QueryRequest,
+    context_items: Sequence[ContextItem],
+) -> ModelInput:
+    if isinstance(request, FollowUpQueryRequest):
+        return prompt_template.build_model_input(
+            request.pending_question, context_items, request.question
+        )
+    return prompt_template.build_model_input(request.question, context_items)
 
 
 def build_abstained_outcome() -> AnswerOutcome:

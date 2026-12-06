@@ -1,6 +1,11 @@
 import logging
 
-from kant4.shared_model.errors import ContractError, ModelCallError, ModelTimeoutError
+from kant4.shared_model.errors import (
+    ContractError,
+    ModelCallError,
+    ModelTimeoutError,
+    OutputInvalidError,
+)
 
 NO_STATUS = "-"
 
@@ -87,11 +92,55 @@ class ChatRequestTimeoutError(ModelTimeoutError):
     pass
 
 
+class DecisionHttpCallError(ModelCallError):
+    pass
+
+
+class DecisionAuthenticationError(DecisionHttpCallError):
+    pass
+
+
+class DecisionRateLimitError(DecisionHttpCallError):
+    pass
+
+
+class DecisionServerError(DecisionHttpCallError):
+    pass
+
+
+class DecisionRequestRejectedError(DecisionHttpCallError):
+    pass
+
+
+class DecisionConnectionError(DecisionHttpCallError):
+    pass
+
+
+class DecisionResponseFormatError(OutputInvalidError):
+    pass
+
+
+class DecisionRequestTimeoutError(ModelTimeoutError):
+    pass
+
+
 def log_chat_failure(
     action: str, error: ContractError, status_code: int | None, attempt: int
 ) -> None:
     logger.warning(
         "생성 호출 실패 action=%s error=%s status=%s attempt=%d",
+        action,
+        type(error).__name__,
+        NO_STATUS if status_code is None else status_code,
+        attempt,
+    )
+
+
+def log_decision_failure(
+    action: str, error: ContractError, status_code: int | None, attempt: int
+) -> None:
+    logger.warning(
+        "결정 호출 실패 action=%s error=%s status=%s attempt=%d",
         action,
         type(error).__name__,
         NO_STATUS if status_code is None else status_code,
