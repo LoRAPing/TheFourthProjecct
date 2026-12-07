@@ -16,7 +16,7 @@ NOTEBOOK_PATH = (
     / "kant4"
     / "finetune"
     / "train"
-    / "lora_sft.ipynb"
+    / "lora_sft_8bit.ipynb"
 )
 SETTINGS_BUILD_LINE = "settings = SftRunSettings(**RUN_SETTINGS)"
 COMPARISON_CELL_ARGUMENTS = (
