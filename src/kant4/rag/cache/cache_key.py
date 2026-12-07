@@ -9,6 +9,7 @@ ANSWER_KEY_PREFIX = "kant4:answer:"
 ENTRY_VERSION = 1
 KEY_DIGEST_LENGTH = 8
 RERANKER_NOT_USED = "none"
+PENDING_QUESTION_KEY = "pending_question"
 
 type KeyPartValue = str | int
 
@@ -34,11 +35,14 @@ def normalize_question(question: str) -> str:
 
 
 def build_key_parts(
-    scope: AnswerCacheScope, question: str, retrieval_mode: RetrievalMode | None
+    scope: AnswerCacheScope,
+    question: str,
+    retrieval_mode: RetrievalMode | None,
+    pending_question: str | None = None,
 ) -> dict[str, KeyPartValue]:
     effective_mode = retrieval_mode or scope.default_retrieval_mode
     uses_reranker = effective_mode is RetrievalMode.HYBRID_RERANK
-    return {
+    key_parts: dict[str, KeyPartValue] = {
         "entry_version": ENTRY_VERSION,
         "question": normalize_question(question),
         "retrieval_mode": effective_mode.value,
@@ -56,13 +60,19 @@ def build_key_parts(
         "context_max_input_tokens": scope.context_max_input_tokens,
         "context_reserved_output_tokens": scope.context_reserved_output_tokens,
     }
+    if pending_question is not None:
+        key_parts[PENDING_QUESTION_KEY] = normalize_question(pending_question)
+    return key_parts
 
 
 def build_answer_cache_key(
-    scope: AnswerCacheScope, question: str, retrieval_mode: RetrievalMode | None
+    scope: AnswerCacheScope,
+    question: str,
+    retrieval_mode: RetrievalMode | None,
+    pending_question: str | None = None,
 ) -> str:
     serialized_parts = json.dumps(
-        build_key_parts(scope, question, retrieval_mode),
+        build_key_parts(scope, question, retrieval_mode, pending_question),
         ensure_ascii=False,
         sort_keys=True,
     )

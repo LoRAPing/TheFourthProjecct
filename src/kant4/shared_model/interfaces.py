@@ -18,6 +18,8 @@ from kant4.shared_model.types import (
     RetrievalRequest,
     RetrievalResult,
     SessionInfo,
+    YesNoEstimate,
+    YesNoQuestion,
 )
 
 ProgressCallback = Callable[[IndexProgress], None]
@@ -70,6 +72,13 @@ class Judge(Protocol):
     async def request_judgement(
         self, model_input: ModelInput, gen_config: GenConfig
     ) -> ModelResponse: ...
+
+
+@runtime_checkable
+class YesNoDecider(Protocol):
+    async def estimate_yes_probability(
+        self, state_text: str, question: YesNoQuestion
+    ) -> YesNoEstimate: ...
 
 
 @runtime_checkable

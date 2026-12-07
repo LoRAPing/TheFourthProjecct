@@ -1,4 +1,5 @@
 from kant4.shared_model.types.context import RequestContext
+from kant4.shared_model.types.decision import YesNoEstimate, YesNoQuestion
 from kant4.shared_model.types.index import (
     Chunk,
     IndexBuildRequest,
@@ -69,4 +70,6 @@ __all__ = [
     "SessionTurn",
     "SourceDocument",
     "TokenUsage",
+    "YesNoEstimate",
+    "YesNoQuestion",
 ]

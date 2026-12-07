@@ -11,7 +11,7 @@ from kant4.rag.prompting.instructions import (
 )
 from kant4.shared_model.types import ChatMessage, ContextItem, ModelInput
 
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 
 SECTION_TAG_PATTERN = re.compile(rf"\[/?\s*(?:{QUESTION_TAG}|{CONTEXT_TAG})\s*\]")
 CONTEXT_SECTION_PATTERN = re.compile(
@@ -105,9 +105,12 @@ def extract_source_ids(prompt_text: str) -> list[str]:
 
 class AnswerPromptTemplate:
     def build_model_input(
-        self, question: str, context_items: Sequence[ContextItem]
+        self,
+        question: str,
+        context_items: Sequence[ContextItem],
+        clarification_reply: str | None = None,
     ) -> ModelInput:
-        messages = build_answer_messages(question, context_items)
+        messages = build_answer_messages(question, context_items, clarification_reply)
         return ModelInput(
             messages=messages,
             chunks_used=[item.chunk.chunk_id for item in context_items],

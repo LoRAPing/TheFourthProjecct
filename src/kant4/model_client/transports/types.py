@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from kant4.shared_model.types import ChatMessage
+from kant4.shared_model.types import ChatMessage, YesNoQuestion
 
 FinishReason = Literal["stop", "length"]
 
@@ -48,3 +48,18 @@ class RerankRequest:
 @dataclass(frozen=True)
 class RerankReply:
     scores: list[float]
+
+
+@dataclass(frozen=True)
+class DecisionRequest:
+    model_name: str
+    state_text: str
+    question: YesNoQuestion
+    timeout_seconds: float
+
+
+@dataclass(frozen=True)
+class DecisionReply:
+    yes_probability: float
+    input_tokens: int | None = None
+    output_tokens: int | None = None

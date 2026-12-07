@@ -18,6 +18,8 @@ class ValidatedAnswer(BaseModel):
     def ensure_fields_agree_with_status(self) -> Self:
         if self.status is AnswerStatus.ERROR:
             raise ValueError("status 는 error 를 고를 수 없다")
+        if self.status is AnswerStatus.NEEDS_CLARIFICATION:
+            raise ValueError("status 는 needs_clarification 을 고를 수 없다")
         if self.status is AnswerStatus.ANSWERED and not self.source_ids:
             raise ValueError("answered 는 source_ids 를 1개 이상 가져야 한다")
         if len(set(self.source_ids)) != len(self.source_ids):

@@ -195,13 +195,14 @@ async def test_answer_question_uses_mode_given_in_request() -> None:
     assert result.response.meta.retrieval_mode is RetrievalMode.HYBRID_RERANK
 
 
-async def test_answer_question_returns_model_status_needs_clarification() -> None:
+async def test_answer_question_rejects_model_status_needs_clarification() -> None:
     reply = build_json_reply(status="needs_clarification", source_ids=())
     harness = build_service_harness(transport=build_transport(reply))
     result = await harness.service.answer_question(
         build_query_request(), build_request_context()
     )
-    assert result.response.status is AnswerStatus.NEEDS_CLARIFICATION
+    assert result.response.status is AnswerStatus.ERROR
+    assert result.response.error_code is ErrorCode.OUTPUT_INVALID
     assert result.response.citations == []
 
 

@@ -3,6 +3,8 @@ from typing import Protocol, runtime_checkable
 from kant4.model_client.transports.types import (
     ChatReply,
     ChatRequest,
+    DecisionReply,
+    DecisionRequest,
     EmbeddingReply,
     EmbeddingRequest,
     RerankReply,
@@ -23,3 +25,10 @@ class EmbeddingTransport(Protocol):
 @runtime_checkable
 class RerankTransport(Protocol):
     def send_rerank_request(self, request: RerankRequest) -> RerankReply: ...
+
+
+@runtime_checkable
+class DecisionTransport(Protocol):
+    async def send_decision_request(
+        self, request: DecisionRequest
+    ) -> DecisionReply: ...

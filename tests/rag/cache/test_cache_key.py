@@ -119,3 +119,36 @@ def test_abbreviate_cache_key_keeps_only_the_start_of_the_digest() -> None:
     digest = abbreviate_cache_key(key)
     assert len(digest) == DIGEST_LENGTH
     assert key.removeprefix(ANSWER_KEY_PREFIX).startswith(digest)
+
+
+def test_pending_question_changes_the_key() -> None:
+    plain_key = build_answer_cache_key(build_scope(), SAMPLE_QUESTION, None)
+    follow_up_key = build_answer_cache_key(
+        build_scope(), SAMPLE_QUESTION, None, "매출액은 얼마인가요?"
+    )
+    assert follow_up_key != plain_key
+
+
+def test_different_pending_questions_give_different_keys() -> None:
+    first_key = build_answer_cache_key(
+        build_scope(), SAMPLE_QUESTION, None, "질문 하나"
+    )
+    second_key = build_answer_cache_key(build_scope(), SAMPLE_QUESTION, None, "질문 둘")
+    assert first_key != second_key
+
+
+def test_pending_question_is_normalized_like_the_question() -> None:
+    composed = unicodedata.normalize("NFD", "  질문 하나 ")
+    assert build_answer_cache_key(
+        build_scope(), SAMPLE_QUESTION, None, composed
+    ) == build_answer_cache_key(build_scope(), SAMPLE_QUESTION, None, "질문 하나")
+
+
+def test_combined_text_as_single_question_differs_from_follow_up_key() -> None:
+    follow_up_key = build_answer_cache_key(
+        build_scope(), "삼성전자요", None, "매출액은 얼마인가요?"
+    )
+    single_key = build_answer_cache_key(
+        build_scope(), "매출액은 얼마인가요? 삼성전자요", None
+    )
+    assert follow_up_key != single_key

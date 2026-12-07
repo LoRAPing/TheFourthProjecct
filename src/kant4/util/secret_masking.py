@@ -86,6 +86,7 @@ def collect_secret_values(settings: Settings) -> tuple[str, ...]:
         *collect_endpoint_secrets(settings.generation.base.endpoint),
         *collect_endpoint_secrets(settings.generation.tuned.endpoint),
         *collect_endpoint_secrets(settings.judge.endpoint),
+        *collect_endpoint_secrets(settings.decision.endpoint),
     ]
     for observability_secret in (
         settings.observability.public_key,

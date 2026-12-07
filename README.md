@@ -7,11 +7,19 @@ KANT 4번째 팀프로젝트입니다. Qwen3-14B를 SFT(LoRA/QLoRA)로 학습하
 ## 한눈에 보기
 
 ```
-질문 → app/api(POST /userquery) → rag(검색 → 문맥 → 프롬프트 → 모델 호출 → 검증) → 답변 + 출처
+질문 → app/api(POST /userquery) → rag(회사 판정 → 검색 → 문맥 → 프롬프트 → 모델 호출 → 검증) → 답변 + 출처
                                     │            │
                                     │            └ model_client (embedding · rerank · generation · judge)
                                     └ 저장소: 색인(JSON 파일 또는 Qdrant) · 세션 이력(PostgreSQL) · (선택) 캐시(Redis)
 ```
+
+**질문 처리 흐름과 응답 상태**
+
+1. 질문마다 먼저 결정 모델(`DECISION_*`, 기본 `typesafe/jev-1.14`)에 "지원 회사 10곳 중 하나가 이름이나 약칭으로 들어 있는가"를 묻습니다(`noul` 확률이 `COMPANY_DETECTION_THRESHOLD` 이상이면 회사 있음). 목업(`DECISION_TRANSPORT=fake`)은 항상 "회사 있음"이라 기존 동작 그대로입니다.
+2. 회사가 없으면 검색도 모델 호출도 하지 않고 고정 문구로 `needs_clarification` 을 돌려줍니다(출처 없음, 답변 캐시에 저장하지 않음, `session_id` 가 있으면 세션에는 기록). 되묻는 대상은 회사 하나뿐이고 기간 · 공시 종류는 묻지 않습니다.
+3. 같은 `session_id` 로 이어 회사를 말하면(마지막 턴이 이 고정 문구의 `needs_clarification` 일 때) 서버가 `[원래 질문 → 고정 문구 → 답 + 검색 자료]` 멀티턴으로 모델을 부릅니다. 검색 질의는 원래 질문과 이번 답을 이은 문장이고, 답변 캐시 키에도 둘이 모두 들어갑니다. 이번에도 회사가 없으면 다시 되묻고 원래 질문은 유지됩니다. `session_id` 가 없거나 세션을 읽지 못하면 보류 중인 질문이 없는 것으로 봅니다. 이 멀티턴에는 `SESSION_STORE=postgres` 가 필요하고, `SESSION_STORE=none` 이거나 `session_id` 가 없으면 되묻기 문구가 "회사 이름과 원래 질문을 함께 다시 보내 달라"는 안내로 바뀝니다(이 문구는 이어 받기 판정에 쓰이지 않습니다). 연속 되묻기가 길어도 첫 질문이 유지됩니다.
+4. 모델은 되묻지 않습니다. 모델이 고르는 상태는 `answered` · `abstained` 둘이고, 모델이 `needs_clarification` 을 내면 형식 오류(`output_invalid`)로 처리합니다.
+5. 결정 모델 호출이 실패하면(타임아웃 `model_timeout` 504, 호출 실패 `model_failed` 502, 형식 오류 `output_invalid` 502) 대체 판정 없이 오류로 응답하고 세션에는 기록하지 않습니다. 질문마다 결정 모델 호출이 한 번씩 늘어납니다(답변 캐시가 적중해도 호출합니다).
 
 - **기본값은 모두 목업**입니다. 키도 서버도 없이 `fake` 전달 방식과 JSON 파일 색인으로 질문 한 건이 끝까지 돕니다.
 - 실제 서비스(Qdrant · PostgreSQL · Redis · Langfuse)는 **환경변수로 켭니다**. 코드의 기본값을 바꾸지 않습니다.
@@ -214,6 +222,7 @@ docker compose exec -T api python -c "import json,urllib.request as u; r=u.Reque
 | `RETRIEVAL_MODE` / `RETRIEVAL_K` | `hybrid` / `5` | 기본 검색 방식과 가져올 청크 수 |
 | `RETRIEVAL_SCORE_THRESHOLD` | 없음 | 현재 미반영: 값을 읽기만 하고 검색에는 쓰이지 않습니다 |
 | `*_TRANSPORT` (`EMBEDDING` · `RERANK` · `GENERATION_BASE` · `GENERATION_TUNED` · `JUDGE`) | `fake` | 모델 호출 방식. 임베딩 · 생성(`GENERATION_BASE` · `GENERATION_TUNED`) · `JUDGE` 는 `http` 가 구현됨. 재순위는 `local` 이 구현됨(`http` 미구현). 생성 · 임베딩 · `JUDGE` 의 `local` 은 미구현 |
+| `DECISION_*` · `COMPANY_DETECTION_THRESHOLD` (회사 판정, AIML API 사용 예) | `fake` | `DECISION_TRANSPORT=http`, `DECISION_BASE_URL=https://api.aimlapi.com/v1/decisions`(엔드포인트 전체 주소, https), `DECISION_MODEL_NAME`(기본 `typesafe/jev-1.14`, 버전이 고정되는 이름), `DECISION_TIMEOUT_SECONDS`, `DECISION_API_TOKEN` 은 `.env`에만 적는다. `POST` 로 `state`(질문)와 `questions`(판정 지시)를 보내 예/아니오 확률(`noul`)을 받는다. OpenRouter(`https://openrouter.ai/api/alpha/decisions`) 응답도 읽는다. TypeSafe 직접 API 는 `DECISION_BASE_URL=https://api.typesafe.ai/v1/systemone`, `DECISION_MODEL_NAME=jev-1.14.0` 을 쓴다(모델 이름이 `typesafe/` 없이 다르다). 429 · 5xx · 타임아웃 · 연결 오류는 최대 3회 시도하고 그 밖의 4xx 는 재시도하지 않는다. `COMPANY_DETECTION_THRESHOLD`(기본 `0.5`, 0~1)는 `noul` 이 이 값 이상이면 회사 있음으로 보는 기준 |
 | `RERANK_*` (로컬 모델 사용 예) | `fake` | `RERANK_TRANSPORT=local`, `RERANK_MODEL_NAME=BAAI/bge-reranker-v2-m3`(HF repo id 또는 경로, 로컬 HF 캐시에 있으면 그대로 쓰고 없으면 내려받는다), `RERANK_MAX_INPUT_TOKENS`(질문 + 본문 쌍 잘림 길이, 기본 512). 첫 재순위 호출 때 모델을 한 번 불러온다. `uv sync --group rerank-local` 로 torch · transformers 를 설치해야 하며, 없으면 설치 명령이 담긴 오류가 난다. 장치는 cuda 가 있으면 cuda, 없으면 cpu |
 | `GENERATION_*` · `JUDGE_*` (HF Inference Endpoint 사용 예) | `fake` | `GENERATION_BASE_TRANSPORT=http`, `GENERATION_BASE_BASE_URL=https://<이름>.endpoints.huggingface.cloud`(https, 경로 · 쿼리 없이 기본 주소만), `GENERATION_BASE_MODEL_NAME`=Endpoint 가 서빙하는 모델 이름, `GENERATION_BASE_API_TOKEN` 은 `.env`에만 적는다. `/v1/chat/completions`(vLLM, OpenAI 호환)를 부른다. `/userquery` 기본 경로는 `GENERATION_BASE_*` 를 읽고, `GENERATION_TUNED_*` 는 비교용 별도 역할이라 기본 경로에서는 읽히지 않는다. 팀 Endpoint 는 입력 + 출력 합계 한도가 4,096 토큰이다(기본 2,048, 요청하면 4,096) |
 | `EMBEDDING_*` (OpenAI 사용 예) | `fake` | `EMBEDDING_TRANSPORT=http`, `EMBEDDING_BASE_URL=https://api.openai.com/v1`, `EMBEDDING_MODEL_NAME=text-embedding-3-small`, `EMBEDDING_DIMENSION=1536`, `EMBEDDING_MAX_INPUT_TOKENS=8191`, `EMBEDDING_QUERY_PREFIX` · `EMBEDDING_DOCUMENT_PREFIX`는 빈 값(접두 없음. 변수를 아예 안 적으면 e5용 기본값 `query: ` · `passage: ` 가 붙는다), `EMBEDDING_API_TOKEN`은 `.env`에만 적고 커밋하지 않는다, `EMBEDDING_TOKENIZER_FILE` 은 아래 안내를 따른다 |

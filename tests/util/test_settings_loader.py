@@ -40,6 +40,7 @@ COMPOSE_ONLY_VARIABLE_NAMES = frozenset(
         "QDRANT_GRPC_PORT",
         "REDIS_PORT",
         "POSTGRES_PORT",
+        "HF_CACHE_DIR",
     }
 )
 

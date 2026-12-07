@@ -15,6 +15,10 @@ DEFAULT_RERANK_MAX_INPUT_TOKENS = 512
 DEFAULT_BASE_MODEL_NAME = "fake-base"
 DEFAULT_TUNED_MODEL_NAME = "fake-tuned"
 DEFAULT_JUDGE_MODEL_NAME = "fake-judge"
+DEFAULT_DECISION_MODEL_NAME = "typesafe/jev-1.14"
+DEFAULT_COMPANY_DETECTION_THRESHOLD = 0.5
+MIN_PROBABILITY = 0.0
+MAX_PROBABILITY = 1.0
 DEFAULT_RETRIEVAL_COUNT = 5
 MIN_RETRIEVAL_COUNT = 1
 MAX_RETRIEVAL_COUNT = 50
@@ -128,6 +132,19 @@ class GenerationSettings(SettingsModel):
     )
 
 
+class DecisionSettings(SettingsModel):
+    endpoint: ModelEndpointSettings = Field(
+        default_factory=lambda: build_default_endpoint_settings(
+            DEFAULT_DECISION_MODEL_NAME
+        )
+    )
+    company_detection_threshold: float = Field(
+        default=DEFAULT_COMPANY_DETECTION_THRESHOLD,
+        ge=MIN_PROBABILITY,
+        le=MAX_PROBABILITY,
+    )
+
+
 class RetrievalSettings(SettingsModel):
     default_count: int = Field(
         default=DEFAULT_RETRIEVAL_COUNT,
@@ -217,6 +234,7 @@ class Settings(SettingsModel):
             DEFAULT_JUDGE_MODEL_NAME
         )
     )
+    decision: DecisionSettings = Field(default_factory=DecisionSettings)
     retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     chunking: ChunkingSettings = Field(default_factory=ChunkingSettings)

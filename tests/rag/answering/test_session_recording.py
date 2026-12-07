@@ -124,18 +124,6 @@ async def test_abstained_answer_is_recorded() -> None:
     assert [turn.status for _, turn in recorder.recorded] == [AnswerStatus.ABSTAINED]
 
 
-async def test_needs_clarification_answer_is_recorded() -> None:
-    reply = build_json_reply(status="needs_clarification", source_ids=())
-    harness = build_service_harness(transport=FakeChatTransport(replies=[reply]))
-    recorder = RecordingSessionRecorder()
-    await build_recording_service(harness.service, recorder).answer_question(
-        build_session_request(), build_request_context()
-    )
-    assert [turn.status for _, turn in recorder.recorded] == [
-        AnswerStatus.NEEDS_CLARIFICATION
-    ]
-
-
 async def test_error_response_is_not_recorded() -> None:
     harness = build_service_harness(retriever_failure=RetrievalError("검색 실패"))
     recorder = RecordingSessionRecorder()
