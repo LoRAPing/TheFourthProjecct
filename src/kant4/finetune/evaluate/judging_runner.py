@@ -19,6 +19,7 @@ from kant4.finetune.evaluate.output_checks import (
     extract_answer_field_or_raw_text,
     select_judged_model_answer,
 )
+from kant4.finetune.train.conversation_turns import read_clarification_reply
 from kant4.finetune.train.jsonl_source import JsonObject, QaRecord
 from kant4.model_client.transports import (
     ChatAuthenticationError,
@@ -86,6 +87,7 @@ def build_answer_to_judge(record: QaRecord, model_answer: str) -> AnswerToJudge:
     return AnswerToJudge(
         record_id=require_record_id(record),
         question=record.question,
+        clarification_reply=read_clarification_reply(record.clarification),
         passage=record.context,
         reference_answer=extract_answer_field_or_raw_text(record.reference_answer),
         model_answer=model_answer,

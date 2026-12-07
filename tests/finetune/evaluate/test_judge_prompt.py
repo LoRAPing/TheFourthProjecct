@@ -16,11 +16,13 @@ from kant4.finetune.evaluate.judge_prompt import (
 from kant4.finetune.evaluate.judge_prompt_text import (
     CRITERION_KEYS,
     JUDGE_PROMPT_VERSION,
+    NO_CLARIFICATION_REPLY_TEXT,
     QUALITY_KEY,
 )
 from kant4.shared_model.errors import InvalidInputError
 from kant4.shared_model.types import ChatMessage
 from tests.finetune.evaluate.builders import (
+    SAMPLE_CLARIFICATION_REPLY,
     SAMPLE_METRICS_DOCUMENT,
     SAMPLE_MODEL_ANSWER,
     SAMPLE_PASSAGE,
@@ -39,12 +41,15 @@ def test_render_judge_system_prompt_includes_metrics_document_and_output_keys() 
     assert "경계 사례" in system_prompt
 
 
-def test_render_judge_user_prompt_places_four_items_in_order() -> None:
-    user_prompt = render_judge_user_prompt(build_answer_to_judge())
+def test_render_judge_user_prompt_places_five_items_in_conversation_order() -> None:
+    user_prompt = render_judge_user_prompt(
+        build_answer_to_judge(clarification_reply=SAMPLE_CLARIFICATION_REPLY)
+    )
     positions = [
         user_prompt.index(item)
         for item in (
             SAMPLE_QUESTION,
+            f"<사용자_보완_답변>\n{SAMPLE_CLARIFICATION_REPLY}\n</사용자_보완_답변>",
             SAMPLE_PASSAGE,
             SAMPLE_REFERENCE_ANSWER,
             SAMPLE_MODEL_ANSWER,
@@ -52,6 +57,41 @@ def test_render_judge_user_prompt_places_four_items_in_order() -> None:
     ]
     assert positions == sorted(positions)
     assert SAMPLE_RECORD_ID not in user_prompt
+
+
+def test_render_judge_user_prompt_fills_missing_clarification_reply() -> None:
+    user_prompt = render_judge_user_prompt(build_answer_to_judge())
+    assert (
+        f"<사용자_보완_답변>\n{NO_CLARIFICATION_REPLY_TEXT}\n</사용자_보완_답변>"
+        in user_prompt
+    )
+
+
+def test_render_judge_system_prompt_lists_five_slots_and_company_rule() -> None:
+    system_prompt = render_judge_system_prompt(SAMPLE_METRICS_DOCUMENT)
+    assert (
+        "<질문> · <사용자_보완_답변> · <지문> · <기준_정답> · <모델_답변> 다섯 칸"
+        in system_prompt
+    )
+    assert "<사용자_보완_답변> 에 나온 회사를 질문의 대상 회사로" in system_prompt
+    assert NO_CLARIFICATION_REPLY_TEXT in system_prompt
+
+
+def test_judge_prompt_version_is_judge_v2() -> None:
+    assert JUDGE_PROMPT_VERSION == "judge-v2"
+
+
+def test_build_judge_model_input_changes_hash_when_clarification_reply_changes() -> (
+    None
+):
+    without_reply = build_judge_model_input(
+        build_answer_to_judge(), SAMPLE_METRICS_DOCUMENT
+    )
+    with_reply = build_judge_model_input(
+        build_answer_to_judge(clarification_reply=SAMPLE_CLARIFICATION_REPLY),
+        SAMPLE_METRICS_DOCUMENT,
+    )
+    assert without_reply.input_hash != with_reply.input_hash
 
 
 def test_render_judge_user_prompt_keeps_dollar_signs_in_answer() -> None:

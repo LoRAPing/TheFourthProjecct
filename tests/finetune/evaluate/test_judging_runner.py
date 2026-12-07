@@ -14,7 +14,7 @@ from kant4.finetune.evaluate.judging_runner import (
     build_answer_to_judge,
     judge_all_targets,
 )
-from kant4.finetune.train.jsonl_source import JsonObject
+from kant4.finetune.train.jsonl_source import JsonObject, QaRecord
 from kant4.model_client.judge import TransportBackedJudge
 from kant4.model_client.transports import (
     ChatAuthenticationError,
@@ -24,9 +24,11 @@ from kant4.model_client.transports import (
     ChatResponseFormatError,
     FakeChatTransport,
 )
+from kant4.rag.prompting.instructions import COMPANY_NAME_CLARIFICATION_MESSAGE
 from kant4.shared_model.errors import ModelCallError
 from kant4.shared_model.types import GenConfig, ModelRef, ModelRole
 from tests.finetune.evaluate.builders import (
+    SAMPLE_CLARIFICATION_REPLY,
     SAMPLE_METRICS_DOCUMENT,
     build_judgement_reply_text,
 )
@@ -176,6 +178,42 @@ def test_build_answer_to_judge_uses_plain_reference_answer() -> None:
     assert answer.reference_answer == "1조원"
     assert answer.passage == record.context
     assert answer.model_answer == "모델 답"
+
+
+def build_clarified_qa_record(record_id: str) -> QaRecord:
+    return dataclasses.replace(
+        build_qa_record(record_id),
+        question="2023년 매출액은?",
+        clarification={
+            "assistant": COMPANY_NAME_CLARIFICATION_MESSAGE,
+            "user_reply": SAMPLE_CLARIFICATION_REPLY,
+        },
+    )
+
+
+def test_build_answer_to_judge_reads_clarification_reply() -> None:
+    clarified = build_answer_to_judge(build_clarified_qa_record("q1"), "모델 답")
+    plain = build_answer_to_judge(build_qa_record("q2"), "모델 답")
+    assert clarified.clarification_reply == SAMPLE_CLARIFICATION_REPLY
+    assert plain.clarification_reply is None
+
+
+async def test_judge_all_targets_sends_clarification_reply_to_judge(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    write_generations(target, ["q1"])
+    judge, transport = build_judge([build_judgement_reply_text()])
+    inputs = build_eval_inputs([target], [build_clarified_qa_record("q1")])
+    await judge_all_targets(inputs, judge, GEN_CONFIG, SAMPLE_METRICS_DOCUMENT)
+    sent_user_prompt = transport.received_requests[0].messages[-1].content
+    assert (
+        f"<사용자_보완_답변>\n{SAMPLE_CLARIFICATION_REPLY}\n</사용자_보완_답변>"
+        in sent_user_prompt
+    )
+    assert sent_user_prompt.index("2023년 매출액은?") < sent_user_prompt.index(
+        SAMPLE_CLARIFICATION_REPLY
+    )
 
 
 def read_judged_lines_by_id(target: EvalTarget) -> dict[str, JsonObject]:
