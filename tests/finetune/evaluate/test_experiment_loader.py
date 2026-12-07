@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from kant4.finetune.evaluate.experiment_loader import (
 from kant4.finetune.train.manifests import DATASET_MANIFEST_FILENAME, RunStatus
 from kant4.rag.prompting import PROMPT_VERSION
 from tests.finetune.evaluate.run_dir_builders import (
+    FINAL_ADAPTER_FILES,
     SAMPLE_EVAL_DIRNAME,
     SAMPLE_EXPERIMENT_ID,
     SAMPLE_MODEL_ID,
@@ -35,6 +37,15 @@ def test_load_eval_target_builds_generation_settings_from_actual_config(
     assert target.generation_config["training_prompt"] == (
         build_current_training_prompt_record()
     )
+
+
+def test_load_eval_target_hashes_each_final_adapter_file(tmp_path: Path) -> None:
+    run_dir = create_run_dir(tmp_path / "run")
+    target = load_eval_target(run_dir, "dev.jsonl", SAMPLE_EVAL_DIRNAME)
+    expected_sha256 = hashlib.sha256(b"{}").hexdigest()
+    assert target.final_adapter_file_sha256 == {
+        file_name: expected_sha256 for file_name in FINAL_ADAPTER_FILES
+    }
 
 
 def rewrite_dataset_manifest(

@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from kant4.finetune.evaluate.eval_conditions import EvalConditionsMismatchError
 from kant4.finetune.evaluate.eval_storage import append_jsonl_record, read_jsonl_records
 from kant4.finetune.evaluate.experiment_loader import EvalTarget
 from kant4.finetune.evaluate.judging_runner import (
-    JudgementMismatchError,
     JudgeSettingsRejectedError,
     build_answer_to_judge,
     judge_all_targets,
@@ -26,7 +26,7 @@ from kant4.model_client.transports import (
 )
 from kant4.rag.prompting.instructions import COMPANY_NAME_CLARIFICATION_MESSAGE
 from kant4.shared_model.errors import ModelCallError
-from kant4.shared_model.types import GenConfig, ModelRef, ModelRole
+from kant4.shared_model.types import ModelRef, ModelRole
 from tests.finetune.evaluate.builders import (
     SAMPLE_CLARIFICATION_REPLY,
     SAMPLE_METRICS_DOCUMENT,
@@ -36,10 +36,13 @@ from tests.finetune.evaluate.run_dir_builders import (
     build_eval_inputs,
     build_eval_target,
     build_generation_line,
+    build_judge_settings,
     build_qa_record,
+    record_generation_conditions,
 )
 
-GEN_CONFIG = GenConfig(do_sample=False, max_new_tokens=256)
+JUDGE_SETTINGS = build_judge_settings()
+OTHER_METRICS_DOCUMENT = "# 지표 문서\n\nC1 수치 일치 기준을 바꾼 판"
 JUDGE_TIMEOUT_SECONDS = 10.0
 
 
@@ -74,6 +77,7 @@ def build_failing_judge(
 
 
 def write_generations(target: EvalTarget, record_ids: list[str]) -> None:
+    record_generation_conditions(target)
     for record_id in record_ids:
         append_jsonl_record(
             target.eval_paths.generations_path, build_generation_line(record_id)
@@ -88,7 +92,7 @@ async def test_judge_all_targets_writes_one_line_per_generated_record(
     judge, transport = build_judge([build_judgement_reply_text()] * 2)
     inputs = build_eval_inputs([target], [build_qa_record("q1"), build_qa_record("q2")])
     reports = await judge_all_targets(
-        inputs, judge, GEN_CONFIG, SAMPLE_METRICS_DOCUMENT
+        inputs, judge, JUDGE_SETTINGS, SAMPLE_METRICS_DOCUMENT
     )
     lines = read_jsonl_records(target.eval_paths.judgements_path)
     assert sorted(str(line["record_id"]) for line in lines) == ["q1", "q2"]
@@ -108,14 +112,14 @@ async def test_judge_all_targets_resumes_without_rejudging_recorded_ids(
     await judge_all_targets(
         build_eval_inputs([target], records[:1]),
         first_judge,
-        GEN_CONFIG,
+        JUDGE_SETTINGS,
         SAMPLE_METRICS_DOCUMENT,
     )
     second_judge, second_transport = build_judge([build_judgement_reply_text()])
     reports = await judge_all_targets(
         build_eval_inputs([target], records),
         second_judge,
-        GEN_CONFIG,
+        JUDGE_SETTINGS,
         SAMPLE_METRICS_DOCUMENT,
     )
     assert reports[0].already_judged == 1
@@ -128,7 +132,7 @@ async def test_judge_all_targets_records_parse_failure_and_counts_skips(
     tmp_path: Path,
 ) -> None:
     target = build_eval_target(tmp_path / "run")
-    append_jsonl_record(target.eval_paths.generations_path, build_generation_line("q1"))
+    write_generations(target, ["q1"])
     append_jsonl_record(
         target.eval_paths.generations_path,
         build_generation_line("q2", skip_reason="예산 부족"),
@@ -136,7 +140,10 @@ async def test_judge_all_targets_records_parse_failure_and_counts_skips(
     judge, _ = build_judge(["채점 불가"])
     records = [build_qa_record(record_id) for record_id in ("q1", "q2", "q3")]
     reports = await judge_all_targets(
-        build_eval_inputs([target], records), judge, GEN_CONFIG, SAMPLE_METRICS_DOCUMENT
+        build_eval_inputs([target], records),
+        judge,
+        JUDGE_SETTINGS,
+        SAMPLE_METRICS_DOCUMENT,
     )
     lines = read_jsonl_records(target.eval_paths.judgements_path)
     assert reports[0].newly_failed == 1
@@ -145,7 +152,7 @@ async def test_judge_all_targets_records_parse_failure_and_counts_skips(
     assert lines[0]["raw_text"] == "채점 불가"
 
 
-async def test_judge_all_targets_rejects_existing_lines_of_other_judge_model(
+async def test_judge_all_targets_stops_when_judge_model_changes(
     tmp_path: Path,
 ) -> None:
     target = build_eval_target(tmp_path / "run")
@@ -155,15 +162,114 @@ async def test_judge_all_targets_rejects_existing_lines_of_other_judge_model(
     await judge_all_targets(
         build_eval_inputs([target], records[:1]),
         old_judge,
-        GEN_CONFIG,
+        build_judge_settings("old-judge"),
         SAMPLE_METRICS_DOCUMENT,
     )
-    new_judge, _ = build_judge([build_judgement_reply_text()], "new-judge")
-    with pytest.raises(JudgementMismatchError, match="old-judge"):
+    new_judge, new_transport = build_judge([build_judgement_reply_text()], "new-judge")
+    with pytest.raises(
+        EvalConditionsMismatchError,
+        match="judge_model_name: 기록 'old-judge' / 지금 'new-judge'",
+    ):
         await judge_all_targets(
             build_eval_inputs([target], records),
             new_judge,
-            GEN_CONFIG,
+            build_judge_settings("new-judge"),
+            SAMPLE_METRICS_DOCUMENT,
+        )
+    assert new_transport.received_requests == []
+    assert len(read_jsonl_records(target.eval_paths.judgements_path)) == 1
+
+
+async def test_judge_all_targets_stops_when_metrics_document_changes(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    write_generations(target, ["q1"])
+    records = [build_qa_record("q1")]
+    first_judge, _ = build_judge([build_judgement_reply_text()])
+    await judge_all_targets(
+        build_eval_inputs([target], records),
+        first_judge,
+        JUDGE_SETTINGS,
+        SAMPLE_METRICS_DOCUMENT,
+    )
+    second_judge, _ = build_judge([build_judgement_reply_text()])
+    with pytest.raises(EvalConditionsMismatchError, match="metrics_document_sha256"):
+        await judge_all_targets(
+            build_eval_inputs([target], records),
+            second_judge,
+            JUDGE_SETTINGS,
+            OTHER_METRICS_DOCUMENT,
+        )
+
+
+async def test_judge_all_targets_rejudges_all_rows_after_archiving_judgements(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    write_generations(target, ["q1", "q2"])
+    records = [build_qa_record("q1"), build_qa_record("q2")]
+    first_judge, _ = build_judge([build_judgement_reply_text()] * 2)
+    await judge_all_targets(
+        build_eval_inputs([target], records),
+        first_judge,
+        JUDGE_SETTINGS,
+        SAMPLE_METRICS_DOCUMENT,
+    )
+    generations_before = target.eval_paths.generations_path.read_text("utf-8")
+    second_judge, second_transport = build_judge([build_judgement_reply_text()] * 2)
+    with pytest.raises(EvalConditionsMismatchError, match=r"judgements\.archived-"):
+        await judge_all_targets(
+            build_eval_inputs([target], records),
+            second_judge,
+            build_judge_settings(max_new_tokens=512),
+            SAMPLE_METRICS_DOCUMENT,
+        )
+    archived_path = target.eval_paths.eval_dir / "judgements.archived-old.jsonl"
+    target.eval_paths.judgements_path.rename(archived_path)
+    reports = await judge_all_targets(
+        build_eval_inputs([target], records),
+        second_judge,
+        build_judge_settings(max_new_tokens=512),
+        SAMPLE_METRICS_DOCUMENT,
+    )
+    recorded = json.loads(target.eval_paths.eval_conditions_path.read_text("utf-8"))
+    assert reports[0].newly_judged == 2
+    assert len(second_transport.received_requests) == 2
+    assert len(read_jsonl_records(archived_path)) == 2
+    assert target.eval_paths.generations_path.read_text("utf-8") == generations_before
+    assert recorded["judging"]["judge_max_new_tokens"] == 512
+
+
+async def test_judge_all_targets_stops_when_dev_changed_after_generation(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    write_generations(target, ["q1"])
+    judge, transport = build_judge([build_judgement_reply_text()])
+    with pytest.raises(EvalConditionsMismatchError, match="dev_file_sha256"):
+        await judge_all_targets(
+            build_eval_inputs(
+                [target], [build_qa_record("q1")], dev_file_sha256="3" * 64
+            ),
+            judge,
+            JUDGE_SETTINGS,
+            SAMPLE_METRICS_DOCUMENT,
+        )
+    assert transport.received_requests == []
+
+
+async def test_judge_all_targets_stops_for_results_without_conditions_record(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    append_jsonl_record(target.eval_paths.generations_path, build_generation_line("q1"))
+    judge, _ = build_judge([build_judgement_reply_text()])
+    with pytest.raises(EvalConditionsMismatchError, match="이전 버전"):
+        await judge_all_targets(
+            build_eval_inputs([target], [build_qa_record("q1")]),
+            judge,
+            JUDGE_SETTINGS,
             SAMPLE_METRICS_DOCUMENT,
         )
 
@@ -205,7 +311,7 @@ async def test_judge_all_targets_sends_clarification_reply_to_judge(
     write_generations(target, ["q1"])
     judge, transport = build_judge([build_judgement_reply_text()])
     inputs = build_eval_inputs([target], [build_clarified_qa_record("q1")])
-    await judge_all_targets(inputs, judge, GEN_CONFIG, SAMPLE_METRICS_DOCUMENT)
+    await judge_all_targets(inputs, judge, JUDGE_SETTINGS, SAMPLE_METRICS_DOCUMENT)
     sent_user_prompt = transport.received_requests[0].messages[-1].content
     assert (
         f"<사용자_보완_답변>\n{SAMPLE_CLARIFICATION_REPLY}\n</사용자_보완_답변>"
@@ -233,7 +339,10 @@ async def test_judge_all_targets_records_unusable_reply_and_judges_other_rows(
     )
     records = [build_qa_record(record_id) for record_id in ("q1", "q2", "q3")]
     reports = await judge_all_targets(
-        build_eval_inputs([target], records), judge, GEN_CONFIG, SAMPLE_METRICS_DOCUMENT
+        build_eval_inputs([target], records),
+        judge,
+        JUDGE_SETTINGS,
+        SAMPLE_METRICS_DOCUMENT,
     )
     lines_by_id = read_judged_lines_by_id(target)
     assert sorted(lines_by_id) == ["q1", "q2", "q3"]
@@ -267,7 +376,7 @@ async def test_judge_all_targets_leaves_transient_failure_unjudged_for_rerun(
     first_reports = await judge_all_targets(
         build_eval_inputs([target], records),
         busy_judge,
-        GEN_CONFIG,
+        JUDGE_SETTINGS,
         SAMPLE_METRICS_DOCUMENT,
     )
     assert sorted(read_judged_lines_by_id(target)) == ["q1", "q3"]
@@ -278,7 +387,7 @@ async def test_judge_all_targets_leaves_transient_failure_unjudged_for_rerun(
     rerun_reports = await judge_all_targets(
         build_eval_inputs([target], records),
         rerun_judge,
-        GEN_CONFIG,
+        JUDGE_SETTINGS,
         SAMPLE_METRICS_DOCUMENT,
     )
     assert sorted(read_judged_lines_by_id(target)) == ["q1", "q2", "q3"]
@@ -302,7 +411,7 @@ async def test_judge_all_targets_stops_on_rejected_settings_and_keeps_written_li
         await judge_all_targets(
             build_eval_inputs([target], records),
             judge,
-            GEN_CONFIG,
+            JUDGE_SETTINGS,
             SAMPLE_METRICS_DOCUMENT,
         )
     assert sorted(read_judged_lines_by_id(target)) == ["q1"]
@@ -322,7 +431,7 @@ async def test_judge_all_targets_sends_no_more_requests_after_rejected_settings(
         await judge_all_targets(
             build_eval_inputs([target], records, judge_max_concurrency=1),
             judge,
-            GEN_CONFIG,
+            JUDGE_SETTINGS,
             SAMPLE_METRICS_DOCUMENT,
         )
     assert len(transport.received_requests) == 1
@@ -363,7 +472,7 @@ async def test_judge_all_targets_records_pending_row_after_rejected_settings(
         await judge_all_targets(
             build_eval_inputs([target], records, judge_max_concurrency=2),
             judge,
-            GEN_CONFIG,
+            JUDGE_SETTINGS,
             SAMPLE_METRICS_DOCUMENT,
         )
     assert sorted(read_judged_lines_by_id(target)) == ["q1"]

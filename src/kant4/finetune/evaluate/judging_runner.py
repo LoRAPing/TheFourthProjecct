@@ -4,6 +4,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from kant4.finetune.evaluate.dev_input import require_record_id
+from kant4.finetune.evaluate.eval_conditions import (
+    JudgingConditions,
+    build_generation_conditions,
+    build_judging_conditions,
+    confirm_judging_conditions,
+)
 from kant4.finetune.evaluate.eval_preparation import EvalInputs
 from kant4.finetune.evaluate.eval_storage import (
     append_jsonl_record,
@@ -13,7 +19,10 @@ from kant4.finetune.evaluate.eval_storage import (
 )
 from kant4.finetune.evaluate.experiment_loader import EvalTarget
 from kant4.finetune.evaluate.judge_prompt import AnswerToJudge
-from kant4.finetune.evaluate.judge_prompt_text import JUDGE_PROMPT_VERSION
+from kant4.finetune.evaluate.judge_settings import (
+    JudgeRunSettings,
+    build_judge_gen_config,
+)
 from kant4.finetune.evaluate.judging import JudgingOutcome, judge_answer
 from kant4.finetune.evaluate.output_checks import (
     extract_answer_field_or_raw_text,
@@ -27,7 +36,7 @@ from kant4.model_client.transports import (
 )
 from kant4.shared_model.errors import ModelCallError
 from kant4.shared_model.interfaces import Judge
-from kant4.shared_model.types import GenConfig, ModelRef
+from kant4.shared_model.types import GenConfig
 
 JUDGE_TARGET_ACTION = "judge_target_generations"
 SETTINGS_REJECTED_ERRORS = (ChatAuthenticationError, ChatRequestRejectedError)
@@ -35,10 +44,6 @@ SETTINGS_REJECTED_ERRORS = (ChatAuthenticationError, ChatRequestRejectedError)
 logger = logging.getLogger(__name__)
 
 RowJudgingResult = JudgingOutcome | ModelCallError | None
-
-
-class JudgementMismatchError(ValueError):
-    pass
 
 
 class JudgeSettingsRejectedError(RuntimeError):
@@ -64,23 +69,6 @@ class JudgingRunReport:
     truncated_partial_line: bool
     rerun_needed_rows: int
     rerun_error: str | None
-
-
-def require_matching_judgements(
-    judgement_lines: Sequence[JsonObject], judge_model: ModelRef
-) -> None:
-    for line in judgement_lines:
-        recorded = JudgingOutcome.model_validate(line)
-        if (
-            recorded.judge_model.model_name != judge_model.model_name
-            or recorded.prompt_version != JUDGE_PROMPT_VERSION
-        ):
-            raise JudgementMismatchError(
-                "judgements.jsonl 에 다른 채점 모델·프롬프트 버전의 결과가 있다 "
-                f"(기록 {recorded.judge_model.model_name}/{recorded.prompt_version}, "
-                f"현재 {judge_model.model_name}/{JUDGE_PROMPT_VERSION}). "
-                "eval_dirname 을 바꾸거나 기존 파일을 옮긴다."
-            )
 
 
 def build_answer_to_judge(record: QaRecord, model_answer: str) -> AnswerToJudge:
@@ -250,7 +238,6 @@ async def judge_target_generations(
 ) -> JudgingRunReport:
     truncated = truncate_partial_last_line(target.eval_paths.judgements_path)
     judgement_lines = read_jsonl_records(target.eval_paths.judgements_path)
-    require_matching_judgements(judgement_lines, call.judge.model_ref)
     plan = plan_judging_requests(
         records,
         index_records_by_id(read_jsonl_records(target.eval_paths.generations_path)),
@@ -261,15 +248,31 @@ async def judge_target_generations(
     return build_judging_run_report(target, plan, row_results, truncated)
 
 
+def confirm_all_judging_conditions(
+    inputs: EvalInputs, judging_conditions: JudgingConditions
+) -> None:
+    for target in inputs.targets:
+        confirm_judging_conditions(
+            target.eval_paths,
+            build_generation_conditions(
+                target, inputs.dev_dataset, inputs.settings.field_mapping
+            ),
+            judging_conditions,
+        )
+
+
 async def judge_all_targets(
     inputs: EvalInputs,
     judge: Judge,
-    gen_config: GenConfig,
+    judge_settings: JudgeRunSettings,
     metrics_document: str,
 ) -> list[JudgingRunReport]:
+    confirm_all_judging_conditions(
+        inputs, build_judging_conditions(judge_settings, metrics_document)
+    )
     call = JudgingCall(
         judge=judge,
-        gen_config=gen_config,
+        gen_config=build_judge_gen_config(judge_settings),
         metrics_document=metrics_document,
         concurrency_limit=asyncio.Semaphore(inputs.settings.judge_max_concurrency),
     )

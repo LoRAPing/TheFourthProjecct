@@ -2,6 +2,10 @@ import json
 from pathlib import Path
 
 from kant4.finetune.evaluate.dev_input import DevDataset
+from kant4.finetune.evaluate.eval_conditions import (
+    build_generation_conditions,
+    confirm_generation_conditions,
+)
 from kant4.finetune.evaluate.eval_preparation import EvalInputs
 from kant4.finetune.evaluate.eval_settings import EvalRunSettings
 from kant4.finetune.evaluate.experiment_loader import (
@@ -9,6 +13,7 @@ from kant4.finetune.evaluate.experiment_loader import (
     build_current_training_prompt_record,
     load_eval_target,
 )
+from kant4.finetune.evaluate.judge_settings import JudgeRunSettings
 from kant4.finetune.train.jsonl_source import JsonObject, QaRecord
 from kant4.finetune.train.manifests import (
     DATASET_MANIFEST_FILENAME,
@@ -20,11 +25,14 @@ from kant4.finetune.train.settings import (
     build_actual_config,
     build_train_profile,
 )
+from kant4.util import ModelEndpointSettings, TransportKind
 
 SAMPLE_MODEL_ID = "unsloth/Qwen3-14B"
 SAMPLE_TOTAL_STEPS = 3
 SAMPLE_EXPERIMENT_ID = "LJS-20261208-093000-curated-b8x2-r64"
 SAMPLE_EVAL_DIRNAME = "evaluation/dev"
+SAMPLE_DEV_FILE_SHA256 = "2" * 64
+SAMPLE_JUDGE_MODEL_NAME = "judge-model"
 FINAL_ADAPTER_FILES = (
     "adapter_model.safetensors",
     "adapter_config.json",
@@ -162,20 +170,46 @@ def build_eval_inputs(
     targets: list[EvalTarget],
     records: list[QaRecord],
     judge_max_concurrency: int = 2,
+    dev_file_sha256: str = SAMPLE_DEV_FILE_SHA256,
+    field_mapping: dict[str, str] | None = None,
 ) -> EvalInputs:
     return EvalInputs(
         settings=EvalRunSettings(
             dev_path="dev.jsonl",
             run_dirs=tuple(str(target.run_dir) for target in targets),
-            judge_model_name="judge-model",
+            field_mapping=field_mapping or {},
+            judge_model_name=SAMPLE_JUDGE_MODEL_NAME,
             judge_max_concurrency=judge_max_concurrency,
         ),
         dev_dataset=DevDataset(
-            path=Path("dev.jsonl"), file_sha256="2" * 64, records=records
+            path=Path("dev.jsonl"), file_sha256=dev_file_sha256, records=records
         ),
         records=records,
         targets=targets,
         rejected_run_dirs=[],
+    )
+
+
+def record_generation_conditions(
+    target: EvalTarget, dev_file_sha256: str = SAMPLE_DEV_FILE_SHA256
+) -> None:
+    inputs = build_eval_inputs([target], [], dev_file_sha256=dev_file_sha256)
+    confirm_generation_conditions(
+        target.eval_paths,
+        build_generation_conditions(target, inputs.dev_dataset, {}),
+    )
+
+
+def build_judge_settings(
+    model_name: str = SAMPLE_JUDGE_MODEL_NAME, max_new_tokens: int = 256
+) -> JudgeRunSettings:
+    return JudgeRunSettings(
+        endpoint=ModelEndpointSettings(
+            transport=TransportKind.OPENAI,
+            base_url="https://api.openai.invalid",
+            model_name=model_name,
+        ),
+        max_new_tokens=max_new_tokens,
     )
 
 

@@ -20,8 +20,9 @@
    - `REPO_BRANCH`: `"feat/finetuning-model-devaluation"` (develop 에 머지된 뒤에는 `"develop"`)
    - `run_dirs`: 1번에서 확인한 내 실행 폴더 경로들(여러 개 가능). Colab 왼쪽 파일 탐색기에서 폴더 우클릭 → `경로 복사` 로도 얻는다
 4. `max_eval_rows` 를 `5` 로 두고 `런타임` → `모두 실행`. Drive 연결 창이 뜨면 학습 때와 같은 계정으로 허용한다. 5번 셀 출력의 `rejected_run_dirs` 가 비어 있는지 본다(아니면 2.4 · 6장).
-5. 실행 폴더 안에 `evaluation/dev/` 가 생겼으면 `max_eval_rows` 를 `None` 으로 바꿔 다시 `모두 실행` 한다. 앞의 5행은 건너뛰고 이어서 한다.
+5. 실행 폴더 안에 `evaluation/dev/` 가 생겼으면 `max_eval_rows` 를 `None` 으로 바꿔 다시 `모두 실행` 한다. 앞의 5행은 건너뛰고 이어서 한다(`max_eval_rows` 는 조건 기록 `eval_conditions.json` 에 들어가지 않아 바꿔도 멈추지 않는다).
 6. 7번 결과의 `rerun_needed_rows` 가 0 보다 크면 7번 셀만 다시 실행한 뒤 8번을 실행한다.
+   - 6 · 7 · 8번이 「다른 생성 조건」 · 「다른 채점 조건」 으로 멈추면 6장을 본다.
 7. 실행 폴더의 `evaluation/dev/summary.md` 를 열어 결과를 팀 실험표에 적는다.
 
 아래 1~7장은 각 단계의 자세한 설명이다.
@@ -102,8 +103,8 @@ JSONL 한 줄이 한 문항이다.
 | `judge_temperature` | `None` | `None` 이면 보내지 않는다. `gpt-6-luna` 처럼 추론을 켠 추론형 모델은 온도 지정을 거절하므로 `None` 으로 둔다 |
 | `judge_api_key_secret_name` | `"OPENAI_API_KEY"` | 2.2 의 Secrets 이름 |
 | `judge_max_concurrency` | `4` | 동시에 보내는 채점 요청 수. 속도 제한(429)이 나면 줄인다 |
-| `eval_dirname` | `"evaluation/dev"` | 실행 폴더 안 결과 폴더 이름 |
-| `max_eval_rows` | `None` | 앞에서부터 이 행 수만 평가. 처음 시험할 때 `5` 처럼 작게 둔다 |
+| `eval_dirname` | `"evaluation/dev"` | 실행 폴더 안 결과 폴더 이름. dev · 어댑터 · 생성 설정을 바꿔 새로 평가할 때만 새 이름으로 바꾼다 |
+| `max_eval_rows` | `None` | 앞에서부터 이 행 수만 평가. 처음 시험할 때 `5` 처럼 작게 둔다. 조건 기록에 들어가지 않아 바꿔도 이어서 한다 |
 
 생성 설정(모델 id · `max_total_tokens` 등)은 적지 않는다. 각 실행 폴더의 `run_manifest.json` 에서 읽는다.
 
@@ -113,6 +114,7 @@ JSONL 한 줄이 한 문항이다.
 - 다른 공급자: `judge_transport` · `judge_base_url` · `judge_api_key_secret_name` 도 바꾼다.
 - 채점 프롬프트 문구: `judge_prompt_text.py` 한 파일에 있다. 고치면 같은 파일의 `JUDGE_PROMPT_VERSION` 을 올린다.
 - 채점 기준: `data/finetune/evaluate/evaluation_metrics.md` 를 고친다. 실행할 때 파일에서 읽는다.
+- 위 어느 것이든(채점 모델 · transport · `JUDGE_PROMPT_VERSION` · 지표 문서 · `judge_max_new_tokens` · `judge_temperature`) 바꾼 뒤 같은 결과 폴더에서 7번을 실행하면 채점 조건이 기록과 달라 멈춘다. `eval_dirname` 은 그대로 두고 `judgements.jsonl` 이름만 바꿔 다시 채점한다(4장 「채점만 다시」).
 
 ## 4. 실행 순서
 
@@ -122,15 +124,16 @@ JSONL 한 줄이 한 문항이다.
 | 2. 설치 | `lora_sft.ipynb` 와 같은 고정 버전 + `httpx` | - |
 | 3. 저장소 준비 | clone(이미 있으면 브랜치 확인 뒤 `git pull --ff-only`), `src` 경로 추가, Drive 연결 | - |
 | 4. import | `unsloth` 먼저, 그다음 평가 모듈 | - |
-| 5. 평가 준비 | dev 검사, 실행 폴더 확인, 평가 대상 표 | 안 씀 |
-| 6. dev 답변 생성 | 폴더마다 `final_adapter/` 를 불러와 greedy 생성 → `generations.jsonl` | 씀 |
-| 7. 출력 검사 · 채점 | 기계 검사, 채점 모델 호출 → `judgements.jsonl` | 안 씀 |
-| 8. 집계 · 저장 | `summary.json` · `summary.md` · `eval_manifest.json` | 안 씀 |
+| 5. 평가 준비 | dev 검사, 실행 폴더 확인, `final_adapter/` 파일별 sha256 계산(실행 폴더마다 한 번), 평가 대상 표 | 안 씀 |
+| 6. dev 답변 생성 | 생성 조건 확인 · 기록 → 폴더마다 `final_adapter/` 를 불러와 greedy 생성 → `generations.jsonl` | 씀 |
+| 7. 출력 검사 · 채점 | 기계 검사, 생성 · 채점 조건 확인 · 기록, 채점 모델 호출 → `judgements.jsonl` | 안 씀 |
+| 8. 집계 · 저장 | 생성 · 채점 조건 확인, `summary.json` · `summary.md` · `eval_manifest.json` | 안 씀 |
 
 - 처음: `max_eval_rows=5` 로 1~8 을 돌려 결과 폴더가 생기는지 본 뒤 `None` 으로 바꿔 다시 돌린다.
 - 중간에 끊겼을 때: 같은 설정으로 다시 돌린다. 6 · 7 번은 이미 기록된 `id` 를 건너뛰고 이어 한다.
+- 조건 확인: 6 번은 이어 쓰기 전에 생성 조건을, 7 · 8 번은 생성 · 채점 조건을 결과 폴더의 `eval_conditions.json` 과 비교한다. 같으면 이어 하고, 다르면 키마다 `기록 <값> / 지금 <값>` 을 보여 주고 멈춘다(6장). 기록이 없고 결과 파일도 없으면 새로 기록한다. `max_eval_rows` 는 조건이 아니다.
 - 7 번 결과의 `rerun_needed_rows` 가 0 보다 크면: 일시적 오류로 채점하지 못한 행이 남았다. 7 번을 다시 실행한다(6장).
-- 채점만 다시: 1~5 → 7 → 8. 7 번은 `generations.jsonl` 을 파일에서 읽는다. 채점 모델이나 프롬프트를 바꿨다면 `eval_dirname` 을 새 이름(예: `evaluation/dev-judge2`)으로 바꾼다. 같은 파일에 다른 채점 결과가 섞이면 7 번이 멈춘다.
+- 채점만 다시: 1~5 → 7 → 8. 7 번은 같은 결과 폴더의 `generations.jsonl` 을 파일에서 읽으므로 `eval_dirname` 은 바꾸지 않는다. 채점 조건을 바꿨다면 7 번이 멈추며 보관 이름(예: `judgements.archived-20261208T010203Z.jsonl`)을 알려 준다. Colab 파일 탐색기에서 `judgements.jsonl` 을 그 이름으로 바꾼 뒤 7 번을 다시 실행하면 모든 행을 새 조건으로 채점하고 `eval_conditions.json` 의 채점 조건을 바꾼다. 옛 점수는 보관 파일에 남는다.
 
 ## 5. 결과 파일 (`<실행 폴더>/evaluation/dev/`)
 
@@ -139,6 +142,7 @@ JSONL 한 줄이 한 문항이다.
 | `summary.md` | 사람이 읽는 보고서. 지표별 합격률 · Q 평균 · 기계 검사 |
 | `summary.json` | `summary.md` 와 같은 내용의 JSON. 실험끼리 비교할 때 읽는다 |
 | `eval_manifest.json` | 이 평가를 어떤 입력 · 설정으로 했는지 |
+| `eval_conditions.json` | 결과를 만든 생성 · 채점 조건 기록. 6 · 7 · 8 번이 이어 쓰기 전에 비교한다 |
 | `generations.jsonl` | 문항별 모델 답변 |
 | `judgements.jsonl` | 문항별 채점 결과 |
 
@@ -154,12 +158,22 @@ JSONL 한 줄이 한 문항이다.
 | 필드 | 내용 |
 |---|---|
 | `run_dir` · `experiment_id` | 평가한 실행 폴더와 학습 실행 ID |
-| `dev` | dev 경로 · sha256 · 전체 행 수 · 평가 행 수 · `max_eval_rows` · `field_mapping` |
-| `generation_config` | 생성에 쓴 설정. `defaulted_keys` 는 `run_manifest.json` 에 없어 기본값을 쓴 키. `training_prompt` 는 학습 · 생성에 쓴 `prompt_version` · `system_instruction_sha256` · `clarification_message_sha256`(2.4 에서 학습 기록과 같다고 확인한 값) |
-| `judge` | 채점 모델(`model_ref`) · 호출 방식 · `prompt_version` · 토큰 상한 · 온도 |
-| `metrics_document_sha256` | 채점에 쓴 지표 문서의 해시 |
+| `dev` | dev 경로 · 전체 행 수 · 평가 행 수 · `max_eval_rows` |
+| `conditions` | 8 번이 `eval_conditions.json` 과 비교해 통과한 생성 · 채점 조건. `eval_conditions.json` 과 같은 함수로 만들어 같은 값이다(아래 표) |
+| `judge_model_ref` | 채점 모델 `ModelRef` |
 | `code_git_commit` | 평가 코드 커밋 |
 | `created_at` | 저장 시각(UTC) |
+
+### `eval_conditions.json`
+
+| 필드 | 내용 |
+|---|---|
+| `generation.dev_file_sha256` · `generation.field_mapping` | dev 파일 해시와 필드 이름 바꾸기 |
+| `generation.final_adapter_file_sha256` | `final_adapter/` 파일 이름별 sha256(5 번에서 실행 폴더마다 한 번 계산) |
+| `generation.generation_config` | 생성에 쓴 설정. `defaulted_keys` 는 `run_manifest.json` 에 없어 기본값을 쓴 키. `training_prompt` 는 학습 · 생성에 쓴 `prompt_version` · `system_instruction_sha256` · `clarification_message_sha256`(2.4 에서 학습 기록과 같다고 확인한 값) |
+| `judging` | 채점 모델 이름 `judge_model_name` · `judge_transport` · `judge_prompt_version` · 지표 문서 `metrics_document_sha256` · `judge_max_new_tokens` · `judge_temperature`. 7 번 전에는 `null` |
+
+6 번이 처음 쓰기 전에 `generation` 을, 7 번이 `judging` 을 기록한다. `judgements.jsonl` 이 없거나 비어 있을 때만 7 번이 `judging` 을 지금 값으로 바꾼다.
 
 ### `generations.jsonl` (한 줄 = 한 문항)
 
@@ -171,7 +185,7 @@ JSONL 한 줄이 한 문항이다.
 - `judgement`: C1~C4 는 각각 `evidence`(근거) · `verdict`(pass/fail/na) · `reason`, Q 는 `evidence` · `score`
 - `failure`: 채점하지 못했을 때 `kind` 와 `detail`. 이때 `judgement` 는 `null`
   - `empty_reply` · `json_invalid` · `schema_invalid`: 응답은 받았지만 채점 JSON 으로 해석하지 못함
-  - `reply_unusable`: 채점 서버 응답에 쓸 내용이 없음(추론형 모델이 토큰 상한을 추론에 다 써 빈 `content`, 거절로 `content: null`, `finish_reason` 이 `stop` · `length` 가 아님 등). `detail` 에 오류 이름과 메시지, `raw_text` 는 빈 문자열, `response_status` 는 `unusable`. 같은 행은 다시 보내도 같은 결과라 기록하고 넘어간다. 빈 응답이 많으면 `judge_max_new_tokens` 를 늘리고 `eval_dirname` 을 바꿔 다시 채점한다
+  - `reply_unusable`: 채점 서버 응답에 쓸 내용이 없음(추론형 모델이 토큰 상한을 추론에 다 써 빈 `content`, 거절로 `content: null`, `finish_reason` 이 `stop` · `length` 가 아님 등). `detail` 에 오류 이름과 메시지, `raw_text` 는 빈 문자열, `response_status` 는 `unusable`. 같은 행은 다시 보내도 같은 결과라 기록하고 넘어간다. 빈 응답이 많으면 `judge_max_new_tokens` 를 늘리고 7 번을 실행한다. 채점 조건이 달라 멈추면 안내대로 `judgements.jsonl` 이름을 바꾼 뒤 7 번을 다시 실행해 모든 행을 새 조건으로 채점한다(4장 「채점만 다시」)
 
 ## 6. 멈추는 경우
 
@@ -183,7 +197,9 @@ JSONL 한 줄이 한 문항이다.
 | 5 | 평가할 수 있는 실행 폴더가 하나도 없음 | `rejected_run_dirs` 의 이유를 보고 경로 · 권한 · 학습 프롬프트 버전(2.4)을 확인한다 |
 | 7 | `judge_model_name` 이 비어 있음 | 설정 셀을 채운다 |
 | 7 | 채점 서버가 설정 문제로 요청을 거절(`JudgeSettingsRejectedError`: 키 인증 실패 401 · 403, 잘못된 모델 이름 · 주소 · 온도 400 · 404) | 모든 행이 같이 실패하므로 그 자리에서 멈추고 남은 요청을 보내지 않는다. 키 · `judge_base_url` · `judge_model_name` · `judge_temperature` 를 고치고 7 번을 다시 실행한다. 이미 쓴 줄은 남는다 |
-| 7 | 같은 결과 폴더에 다른 채점 모델 · 프롬프트 결과가 있음 | `eval_dirname` 을 바꾼다 |
+| 6 · 7 · 8 | 다른 생성 조건: dev 파일 · `field_mapping` · `final_adapter/` 파일 · 생성 설정이 `eval_conditions.json` 기록과 다름 | 메시지의 `기록 <값> / 지금 <값>` 을 본다. 새 조건으로 평가하려면 `eval_dirname` 을 새 이름으로 바꾸거나 기존 결과 폴더를 다른 이름으로 옮긴다. 이어 하려면 설정 · 파일을 기록과 같게 되돌린다 |
+| 7 · 8 | 다른 채점 조건: `judgements.jsonl` 이 있는데 채점 모델 · transport · `JUDGE_PROMPT_VERSION` · 지표 문서 · `judge_max_new_tokens` · `judge_temperature` 가 기록과 다름 | 생성 결과는 그대로 두고 `judgements.jsonl` 을 메시지의 보관 이름으로 바꾼 뒤 7 번부터 다시 실행한다. 이어 채점하려면 채점 설정을 기록과 같게 되돌린다 |
+| 6 · 7 · 8 | 결과 파일(`generations.jsonl` · `judgements.jsonl`)은 있는데 `eval_conditions.json` 이 없음(이전 버전 코드의 결과) | 어떤 조건의 결과인지 알 수 없다. `eval_dirname` 을 새 이름으로 바꾸거나 기존 결과 폴더를 옮긴 뒤 다시 실행한다 |
 
 7 번이 멈추지 않고 넘어가는 경우
 
@@ -206,5 +222,6 @@ JSONL 한 줄이 한 문항이다.
 | `judging.py` | 채점 한 건 호출 · 응답 해석 |
 | `judging_runner.py` | 7 번 셀: 동시 채점 · 이어 쓰기 |
 | `summary.py` | 집계와 `summary.md` 문장 |
+| `eval_conditions.py` | `eval_conditions.json` 조건 만들기 · 비교 · 기록 |
 | `eval_manifest.py` · `code_version.py` | `eval_manifest.json` 필드, 코드 커밋 읽기 |
 | `eval_storage.py` · `result_saving.py` | 결과 폴더 경로 · JSONL 이어 쓰기 · 파일 저장 |

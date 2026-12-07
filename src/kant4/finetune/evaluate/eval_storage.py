@@ -12,6 +12,7 @@ JUDGEMENTS_FILENAME = "judgements.jsonl"
 SUMMARY_JSON_FILENAME = "summary.json"
 SUMMARY_MARKDOWN_FILENAME = "summary.md"
 EVAL_MANIFEST_FILENAME = "eval_manifest.json"
+EVAL_CONDITIONS_FILENAME = "eval_conditions.json"
 RECORD_ID_KEY = "record_id"
 LINE_BREAK = b"\n"
 
@@ -28,6 +29,7 @@ class EvalPaths:
     summary_json_path: Path
     summary_markdown_path: Path
     eval_manifest_path: Path
+    eval_conditions_path: Path
 
 
 def require_eval_dir_outside_final_adapter(run_dir: Path, eval_dir: Path) -> None:
@@ -55,6 +57,7 @@ def build_eval_paths(run_dir: str | Path, eval_dirname: str) -> EvalPaths:
         summary_json_path=eval_dir / SUMMARY_JSON_FILENAME,
         summary_markdown_path=eval_dir / SUMMARY_MARKDOWN_FILENAME,
         eval_manifest_path=eval_dir / EVAL_MANIFEST_FILENAME,
+        eval_conditions_path=eval_dir / EVAL_CONDITIONS_FILENAME,
     )
 
 
@@ -107,6 +110,10 @@ def read_record_id(record: Mapping[str, JsonValue]) -> str:
     if not isinstance(record_id, str):
         raise EvalStorageError(f"줄에 문자열 {RECORD_ID_KEY} 가 없다: {record_id!r}")
     return record_id
+
+
+def has_file_content(path: Path) -> bool:
+    return path.is_file() and path.stat().st_size > 0
 
 
 def index_records_by_id(records: list[JsonObject]) -> dict[str, JsonObject]:

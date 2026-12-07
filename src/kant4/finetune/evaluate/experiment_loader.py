@@ -15,6 +15,7 @@ from kant4.finetune.train.conversation_turns import (
     compute_clarification_message_sha256,
 )
 from kant4.finetune.train.hub_publishing import find_missing_final_model_files
+from kant4.finetune.train.jsonl_source import compute_file_sha256
 from kant4.finetune.train.manifests import (
     DATASET_MANIFEST_FILENAME,
     RUN_MANIFEST_FILENAME,
@@ -69,6 +70,7 @@ class EvalTarget:
     run_dir: Path
     experiment_id: str
     final_adapter_dir: Path
+    final_adapter_file_sha256: dict[str, str]
     generation_settings: SftRunSettings
     generation_config: GenerationConfigRecord
     eval_paths: EvalPaths
@@ -201,6 +203,22 @@ def require_final_adapter(run_dir: Path) -> Path:
     return final_adapter_dir
 
 
+def compute_final_adapter_file_sha256(final_adapter_dir: Path) -> dict[str, str]:
+    try:
+        return {
+            file_path.relative_to(final_adapter_dir).as_posix(): compute_file_sha256(
+                file_path
+            )
+            for file_path in sorted(final_adapter_dir.rglob("*"))
+            if file_path.is_file()
+        }
+    except OSError as error:
+        raise RunDirNotEvaluableError(
+            f"{FINAL_ADAPTER_DIRNAME}/ 파일 해시를 계산하지 못했다"
+            f"({type(error).__name__}: {error})"
+        ) from error
+
+
 def read_eval_manifests(run_dir: Path) -> tuple[RunManifest, DatasetManifest]:
     try:
         return (
@@ -226,15 +244,18 @@ def load_eval_target(run_dir: Path, dev_path: str, eval_dirname: str) -> EvalTar
         raise RunDirNotEvaluableError(
             f"run_manifest 에 생성 설정 필드가 없다({error})"
         ) from error
+    final_adapter_dir = require_final_adapter(run_dir)
+    eval_paths = build_eval_paths(run_dir, eval_dirname)
     return EvalTarget(
         run_dir=run_dir,
         experiment_id=run_manifest["experiment_id"],
-        final_adapter_dir=require_final_adapter(run_dir),
+        final_adapter_dir=final_adapter_dir,
+        final_adapter_file_sha256=compute_final_adapter_file_sha256(final_adapter_dir),
         generation_settings=generation_settings,
         generation_config=build_generation_config_record(
             generation_settings, training_prompt
         ),
-        eval_paths=build_eval_paths(run_dir, eval_dirname),
+        eval_paths=eval_paths,
     )
 
 

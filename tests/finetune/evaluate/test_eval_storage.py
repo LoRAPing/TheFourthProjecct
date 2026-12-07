@@ -20,6 +20,7 @@ def test_build_eval_paths_places_all_files_under_eval_dir(tmp_path: Path) -> Non
         eval_paths.summary_json_path,
         eval_paths.summary_markdown_path,
         eval_paths.eval_manifest_path,
+        eval_paths.eval_conditions_path,
     ]
     assert eval_paths.eval_dir == tmp_path / "evaluation" / "dev"
     assert all(path.parent == eval_paths.eval_dir for path in file_paths)

@@ -2,6 +2,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from kant4.finetune.evaluate.dev_input import require_record_id
+from kant4.finetune.evaluate.eval_conditions import (
+    EvalConditions,
+    build_generation_conditions,
+    build_judging_conditions,
+    confirm_judging_conditions,
+)
 from kant4.finetune.evaluate.eval_manifest import EvalProvenance, build_eval_manifest
 from kant4.finetune.evaluate.eval_preparation import EvalInputs
 from kant4.finetune.evaluate.eval_storage import read_jsonl_records
@@ -38,17 +44,33 @@ def summarize_target_files(
     )
 
 
+def confirm_saved_conditions(
+    target: EvalTarget, provenance: EvalProvenance
+) -> EvalConditions:
+    return confirm_judging_conditions(
+        target.eval_paths,
+        build_generation_conditions(
+            target, provenance.dev_dataset, provenance.field_mapping
+        ),
+        build_judging_conditions(
+            provenance.judge_settings, provenance.metrics_document
+        ),
+    )
+
+
 def save_target_evaluation(
     target: EvalTarget, records: Sequence[QaRecord], provenance: EvalProvenance
 ) -> SavedEvaluation:
     eval_paths = target.eval_paths
+    conditions = confirm_saved_conditions(target, provenance)
     summary = summarize_target_files(target, records)
     write_json_atomically(eval_paths.summary_json_path, summary)
     eval_paths.summary_markdown_path.write_text(
         render_summary_markdown(summary), encoding="utf-8"
     )
     write_json_atomically(
-        eval_paths.eval_manifest_path, build_eval_manifest(target, provenance)
+        eval_paths.eval_manifest_path,
+        build_eval_manifest(target, provenance, conditions),
     )
     return SavedEvaluation(
         summary=summary,

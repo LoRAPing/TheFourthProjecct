@@ -3,6 +3,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from kant4.finetune.evaluate.dev_input import require_record_id
+from kant4.finetune.evaluate.eval_conditions import (
+    build_generation_conditions,
+    confirm_generation_conditions,
+)
 from kant4.finetune.evaluate.eval_preparation import EvalInputs
 from kant4.finetune.evaluate.eval_storage import (
     append_jsonl_record,
@@ -88,7 +92,18 @@ def generate_target_answers(
     )
 
 
+def confirm_all_generation_conditions(inputs: EvalInputs) -> None:
+    for target in inputs.targets:
+        confirm_generation_conditions(
+            target.eval_paths,
+            build_generation_conditions(
+                target, inputs.dev_dataset, inputs.settings.field_mapping
+            ),
+        )
+
+
 def run_dev_generation(inputs: EvalInputs) -> list[GenerationRunReport]:
+    confirm_all_generation_conditions(inputs)
     reports: list[GenerationRunReport] = []
     for target in inputs.targets:
         release_gpu_memory()

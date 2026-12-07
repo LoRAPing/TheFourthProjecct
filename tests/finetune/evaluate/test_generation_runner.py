@@ -1,16 +1,21 @@
+import dataclasses
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from kant4.finetune.evaluate import eval_storage, generation_runner
+from kant4.finetune.evaluate.eval_conditions import EvalConditionsMismatchError
 from kant4.finetune.evaluate.eval_storage import read_jsonl_records
+from kant4.finetune.evaluate.experiment_loader import load_eval_target
 from kant4.finetune.evaluate.generation_runner import run_dev_generation
 from kant4.finetune.train import smoke_pipeline
 from kant4.finetune.train.answer_generation import GenerationResult
 from kant4.finetune.train.jsonl_source import QaRecord
 from kant4.finetune.train.settings import SftRunSettings
 from tests.finetune.evaluate.run_dir_builders import (
+    SAMPLE_EVAL_DIRNAME,
     build_eval_inputs,
     build_eval_target,
     build_qa_record,
@@ -102,6 +107,67 @@ def test_run_dev_generation_regenerates_partially_written_last_line(
     lines = read_jsonl_records(target.eval_paths.generations_path)
     assert reports[0].truncated_partial_line is True
     assert [line["record_id"] for line in lines] == ["q1", "q2"]
+
+
+def test_run_dev_generation_records_conditions_before_first_line(
+    tmp_path: Path, fake_stack: FakeGenerationStack
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    run_dev_generation(build_eval_inputs([target], [build_qa_record("q1")]))
+    recorded = json.loads(target.eval_paths.eval_conditions_path.read_text("utf-8"))
+    assert recorded["generation"]["dev_file_sha256"] == "2" * 64
+    assert recorded["generation"]["final_adapter_file_sha256"] == (
+        target.final_adapter_file_sha256
+    )
+    assert recorded["judging"] is None
+
+
+def test_run_dev_generation_stops_when_dev_content_changes(
+    tmp_path: Path, fake_stack: FakeGenerationStack
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    records = [build_qa_record("q1"), build_qa_record("q2")]
+    run_dev_generation(build_eval_inputs([target], records[:1]))
+    with pytest.raises(EvalConditionsMismatchError, match="dev_file_sha256"):
+        run_dev_generation(
+            build_eval_inputs([target], records, dev_file_sha256="3" * 64)
+        )
+    assert fake_stack.generated_record_ids == ["q1"]
+
+
+def test_run_dev_generation_stops_when_adapter_file_changes(
+    tmp_path: Path, fake_stack: FakeGenerationStack
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    records = [build_qa_record("q1"), build_qa_record("q2")]
+    run_dev_generation(build_eval_inputs([target], records[:1]))
+    (target.final_adapter_dir / "adapter_model.safetensors").write_text(
+        "retrained", encoding="utf-8"
+    )
+    reloaded_target = load_eval_target(target.run_dir, "dev.jsonl", SAMPLE_EVAL_DIRNAME)
+    with pytest.raises(
+        EvalConditionsMismatchError,
+        match=r"final_adapter_file_sha256\.adapter_model\.safetensors",
+    ):
+        run_dev_generation(build_eval_inputs([reloaded_target], records))
+    assert fake_stack.generated_record_ids == ["q1"]
+
+
+def test_run_dev_generation_stops_when_generation_config_changes(
+    tmp_path: Path, fake_stack: FakeGenerationStack
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    records = [build_qa_record("q1"), build_qa_record("q2")]
+    run_dev_generation(build_eval_inputs([target], records[:1]))
+    changed_target = dataclasses.replace(
+        target,
+        generation_config={**target.generation_config, "max_new_tokens": 1024},
+    )
+    with pytest.raises(
+        EvalConditionsMismatchError, match=r"generation_config\.max_new_tokens"
+    ):
+        run_dev_generation(build_eval_inputs([changed_target], records))
+    assert fake_stack.generated_record_ids == ["q1"]
 
 
 def test_final_adapter_dirname_matches_training_pipeline() -> None:

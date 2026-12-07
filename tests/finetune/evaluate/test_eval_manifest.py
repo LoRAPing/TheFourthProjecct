@@ -1,15 +1,18 @@
-import hashlib
 from pathlib import Path
 
 from pydantic import SecretStr
 
+from kant4.finetune.evaluate.eval_conditions import (
+    EvalConditions,
+    build_generation_conditions,
+    build_judging_conditions,
+)
 from kant4.finetune.evaluate.eval_manifest import (
     EvalManifest,
     build_eval_manifest,
     build_eval_provenance,
 )
 from kant4.finetune.evaluate.eval_settings import build_judge_run_settings
-from kant4.finetune.evaluate.judge_prompt_text import JUDGE_PROMPT_VERSION
 from kant4.shared_model.types import ModelRef, ModelRole
 from tests.finetune.evaluate.builders import SAMPLE_METRICS_DOCUMENT
 from tests.finetune.evaluate.run_dir_builders import (
@@ -33,17 +36,16 @@ def test_build_eval_manifest_records_provenance_fields(tmp_path: Path) -> None:
     provenance = build_eval_provenance(
         inputs, judge_model, judge_settings, SAMPLE_METRICS_DOCUMENT, REPOSITORY_ROOT
     )
-    manifest = build_eval_manifest(target, provenance)
+    conditions = EvalConditions(
+        generation=build_generation_conditions(target, inputs.dev_dataset, {}),
+        judging=build_judging_conditions(judge_settings, SAMPLE_METRICS_DOCUMENT),
+    )
+    manifest = build_eval_manifest(target, provenance, conditions)
     assert set(manifest) == EvalManifest.__required_keys__
     assert manifest["run_dir"] == str(target.run_dir)
     assert manifest["experiment_id"] == SAMPLE_EXPERIMENT_ID
-    assert manifest["dev"]["file_sha256"] == "2" * 64
     assert manifest["dev"]["eval_rows"] == 1
-    assert manifest["generation_config"] == target.generation_config
-    assert manifest["judge"]["model_ref"]["model_name"] == "judge-model"
-    assert manifest["judge"]["prompt_version"] == JUDGE_PROMPT_VERSION
-    assert manifest["metrics_document_sha256"] == (
-        hashlib.sha256(SAMPLE_METRICS_DOCUMENT.encode("utf-8")).hexdigest()
-    )
+    assert manifest["conditions"] == conditions
+    assert manifest["judge_model_ref"]["model_name"] == "judge-model"
     assert manifest["code_git_commit"] is not None
     assert API_KEY_MARKER not in str(manifest)
