@@ -16,10 +16,9 @@
 
 1. 평가할 내 실행 폴더 경로를 확인한다. 학습 노트북 14번 요약 셀의 `run_dir` 값이다. 예: `/content/drive/MyDrive/TheFourthProjecct/finetune_runs/<이름>/<날짜>/<시각-데이터-프로필>`
 2. Colab 에서 `파일` → `노트북 업로드` 로 `src/kant4/finetune/evaluate/finetuning_model_evaluation.ipynb` 를 연다. `런타임` → `런타임 유형 변경` 에서 GPU 를 A100 으로 고른다.
-3. 1번 설정 셀에서 세 가지를 채운다. 나머지는 기본값 그대로 둔다(`dev_path` 는 저장소의 dev 셋을 가리킨다).
+3. 1번 설정 셀에서 두 가지를 채운다. 나머지는 기본값 그대로 둔다(`dev_path` 는 저장소의 dev 셋, `judge_model_name` 은 `gpt-6-luna`).
    - `REPO_BRANCH`: `"feat/finetuning-model-devaluation"` (develop 에 머지된 뒤에는 `"develop"`)
    - `run_dirs`: 1번에서 확인한 내 실행 폴더 경로들(여러 개 가능). Colab 왼쪽 파일 탐색기에서 폴더 우클릭 → `경로 복사` 로도 얻는다
-   - `judge_model_name`: 채점 모델(Luna) id
 4. `max_eval_rows` 를 `5` 로 두고 `런타임` → `모두 실행`. Drive 연결 창이 뜨면 학습 때와 같은 계정으로 허용한다. 5번 셀 출력의 `rejected_run_dirs` 가 비어 있는지 본다(아니면 2.4 · 6장).
 5. 실행 폴더 안에 `evaluation/dev/` 가 생겼으면 `max_eval_rows` 를 `None` 으로 바꿔 다시 `모두 실행` 한다. 앞의 5행은 건너뛰고 이어서 한다.
 6. 7번 결과의 `rerun_needed_rows` 가 0 보다 크면 7번 셀만 다시 실행한 뒤 8번을 실행한다.
@@ -97,10 +96,10 @@ JSONL 한 줄이 한 문항이다.
 | `run_dirs` | 예시 경로 | 내가 평가할 실행 폴더 목록 |
 | `judge_transport` | `"openai"` | 채점 모델 호출 방식. `openai` 또는 `http`(OpenAI 호환 자체 서버) |
 | `judge_base_url` | `"https://api.openai.com"` | 채점 서버 주소. `/v1/chat/completions` 앞까지 |
-| `judge_model_name` | `""` | 채점 모델 id. **반드시 채운다**. 비어 있으면 7번 셀이 멈춘다 |
+| `judge_model_name` | `"gpt-6-luna"` | 채점 모델 id(OpenAI Luna, 추론형). 비어 있으면 7번 셀이 멈춘다 |
 | `judge_timeout_seconds` | `120.0` | 채점 요청 하나의 제한 시간 |
 | `judge_max_new_tokens` | `8192` | 채점 응답 토큰 상한. 추론형 모델은 추론 토큰도 여기에 든다 |
-| `judge_temperature` | `None` | `None` 이면 보내지 않는다. 온도 지정을 거절하는 추론형 모델은 `None` 으로 둔다 |
+| `judge_temperature` | `None` | `None` 이면 보내지 않는다. `gpt-6-luna` 처럼 추론을 켠 추론형 모델은 온도 지정을 거절하므로 `None` 으로 둔다 |
 | `judge_api_key_secret_name` | `"OPENAI_API_KEY"` | 2.2 의 Secrets 이름 |
 | `judge_max_concurrency` | `4` | 동시에 보내는 채점 요청 수. 속도 제한(429)이 나면 줄인다 |
 | `eval_dirname` | `"evaluation/dev"` | 실행 폴더 안 결과 폴더 이름 |
