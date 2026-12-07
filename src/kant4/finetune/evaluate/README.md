@@ -6,6 +6,28 @@
 - 채점 기준: `data/finetune/evaluate/evaluation_metrics.md` (C1~C4 = pass/fail/na, Q = 1~5점)
 - 결과 위치: `<실행 폴더>/evaluation/dev/`
 
+## 빠른 시작
+
+### 처음 한 번만
+
+1. Colab Secrets(왼쪽 열쇠 아이콘)에 `OPENAI_API_KEY` 를 등록한다.
+2. 다른 사람의 실행 폴더를 평가한다면 폴더 주인에게 그 폴더를 **편집 권한**으로 공유받고, Drive 에서 `바로가기 추가` 로 내 드라이브에 둔다.
+
+### 평가할 때마다
+
+1. 팀 실험표에서 내가 맡은 실행 폴더를 확인한다.
+2. Colab 에서 `파일` → `노트북 업로드` 로 `src/kant4/finetune/evaluate/finetuning_model_evaluation.ipynb` 를 연다. `런타임` → `런타임 유형 변경` 에서 GPU 를 A100 으로 고른다.
+3. 1번 설정 셀에서 세 가지를 채운다. 나머지는 기본값 그대로 둔다(`dev_path` 는 저장소의 dev 셋을 가리킨다).
+   - `REPO_BRANCH`: `"feat/finetuning-model-devaluation"` (develop 에 머지된 뒤에는 `"develop"`)
+   - `run_dirs`: 맡은 실행 폴더 경로들. Colab 왼쪽 파일 탐색기에서 폴더 우클릭 → `경로 복사`
+   - `judge_model_name`: 채점 모델(Luna) id
+4. `max_eval_rows` 를 `5` 로 두고 `런타임` → `모두 실행`. Drive 연결 창이 뜨면 허용한다. 5번 셀 출력의 `rejected_run_dirs` 가 비어 있는지 본다(아니면 2.4 · 6장).
+5. 실행 폴더 안에 `evaluation/dev/` 가 생겼으면 `max_eval_rows` 를 `None` 으로 바꿔 다시 `모두 실행` 한다. 앞의 5행은 건너뛰고 이어서 한다.
+6. 7번 결과의 `rerun_needed_rows` 가 0 보다 크면 7번 셀만 다시 실행한 뒤 8번을 실행한다.
+7. 실행 폴더의 `evaluation/dev/summary.md` 를 열어 결과를 팀 실험표에 적는다.
+
+아래 1~7장은 각 단계의 자세한 설명이다.
+
 ## 1. 평가 나누기
 
 실행 폴더가 많으므로 사람마다 맡은 폴더만 평가한다.
