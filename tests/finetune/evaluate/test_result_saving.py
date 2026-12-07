@@ -84,6 +84,24 @@ def test_save_evaluation_results_stops_when_dev_changed_after_generation(
     assert not target.eval_paths.eval_manifest_path.exists()
 
 
+def test_save_evaluation_results_saves_nothing_when_any_target_mismatches(
+    tmp_path: Path,
+) -> None:
+    first_target = build_eval_target(tmp_path / "first")
+    second_target = build_eval_target(tmp_path / "second")
+    record_generation_conditions(first_target)
+    record_generation_conditions(second_target, dev_file_sha256="3" * 64)
+    for target in (first_target, second_target):
+        append_jsonl_record(
+            target.eval_paths.generations_path, build_generation_line("q1")
+        )
+    inputs = build_eval_inputs([first_target, second_target], [build_qa_record("q1")])
+    with pytest.raises(EvalConditionsMismatchError, match="dev_file_sha256"):
+        save_evaluation_results(inputs, build_sample_provenance(inputs, tmp_path))
+    assert not first_target.eval_paths.eval_manifest_path.exists()
+    assert not first_target.eval_paths.summary_json_path.exists()
+
+
 def test_summarize_machine_checks_by_run_reads_generation_file(
     tmp_path: Path,
 ) -> None:

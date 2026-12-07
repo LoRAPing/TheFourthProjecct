@@ -59,10 +59,12 @@ def confirm_saved_conditions(
 
 
 def save_target_evaluation(
-    target: EvalTarget, records: Sequence[QaRecord], provenance: EvalProvenance
+    target: EvalTarget,
+    records: Sequence[QaRecord],
+    provenance: EvalProvenance,
+    conditions: EvalConditions,
 ) -> SavedEvaluation:
     eval_paths = target.eval_paths
-    conditions = confirm_saved_conditions(target, provenance)
     summary = summarize_target_files(target, records)
     write_json_atomically(eval_paths.summary_json_path, summary)
     eval_paths.summary_markdown_path.write_text(
@@ -85,9 +87,12 @@ def save_target_evaluation(
 def save_evaluation_results(
     inputs: EvalInputs, provenance: EvalProvenance
 ) -> list[SavedEvaluation]:
+    confirmed_conditions = [
+        confirm_saved_conditions(target, provenance) for target in inputs.targets
+    ]
     return [
-        save_target_evaluation(target, inputs.records, provenance)
-        for target in inputs.targets
+        save_target_evaluation(target, inputs.records, provenance, conditions)
+        for target, conditions in zip(inputs.targets, confirmed_conditions, strict=True)
     ]
 
 

@@ -131,7 +131,7 @@ JSONL 한 줄이 한 문항이다.
 
 - 처음: `max_eval_rows=5` 로 1~8 을 돌려 결과 폴더가 생기는지 본 뒤 `None` 으로 바꿔 다시 돌린다.
 - 중간에 끊겼을 때: 같은 설정으로 다시 돌린다. 6 · 7 번은 이미 기록된 `id` 를 건너뛰고 이어 한다.
-- 조건 확인: 6 번은 이어 쓰기 전에 생성 조건을, 7 · 8 번은 생성 · 채점 조건을 결과 폴더의 `eval_conditions.json` 과 비교한다. 같으면 이어 하고, 다르면 키마다 `기록 <값> / 지금 <값>` 을 보여 주고 멈춘다(6장). 기록이 없고 결과 파일도 없으면 새로 기록한다. `max_eval_rows` 는 조건이 아니다.
+- 조건 확인: 6 번은 이어 쓰기 전에 생성 조건을, 7 · 8 번은 생성 · 채점 조건을 결과 폴더의 `eval_conditions.json` 과 비교한다. 같으면 이어 하고, 다르면 키마다 `기록 <값> / 지금 <값>` 을 보여 주고 멈춘다(6장). 결과 파일(`generations.jsonl` · `judgements.jsonl`)이 없거나 비어 있으면 기록이 있든 없든 지금 조건으로 새로 기록한다. `max_eval_rows` 는 조건이 아니다.
 - 7 번 결과의 `rerun_needed_rows` 가 0 보다 크면: 일시적 오류로 채점하지 못한 행이 남았다. 7 번을 다시 실행한다(6장).
 - 채점만 다시: 1~5 → 7 → 8. 7 번은 같은 결과 폴더의 `generations.jsonl` 을 파일에서 읽으므로 `eval_dirname` 은 바꾸지 않는다. 채점 조건을 바꿨다면 7 번이 멈추며 보관 이름(예: `judgements.archived-20261208T010203Z.jsonl`)을 알려 준다. Colab 파일 탐색기에서 `judgements.jsonl` 을 그 이름으로 바꾼 뒤 7 번을 다시 실행하면 모든 행을 새 조건으로 채점하고 `eval_conditions.json` 의 채점 조건을 바꾼다. 옛 점수는 보관 파일에 남는다.
 
@@ -173,7 +173,7 @@ JSONL 한 줄이 한 문항이다.
 | `generation.generation_config` | 생성에 쓴 설정. `defaulted_keys` 는 `run_manifest.json` 에 없어 기본값을 쓴 키. `training_prompt` 는 학습 · 생성에 쓴 `prompt_version` · `system_instruction_sha256` · `clarification_message_sha256`(2.4 에서 학습 기록과 같다고 확인한 값) |
 | `judging` | 채점 모델 이름 `judge_model_name` · `judge_transport` · `judge_prompt_version` · 지표 문서 `metrics_document_sha256` · `judge_max_new_tokens` · `judge_temperature`. 7 번 전에는 `null` |
 
-6 번이 처음 쓰기 전에 `generation` 을, 7 번이 `judging` 을 기록한다. `judgements.jsonl` 이 없거나 비어 있을 때만 7 번이 `judging` 을 지금 값으로 바꾼다.
+6 번이 처음 쓰기 전에 `generation` 을, 7 번이 채점 전에 `judging` 을 기록한다. 결과 파일이 모두 없거나 비어 있으면 6 · 7 · 8 번이 기록 전체를 지금 값으로 바꾸고, `judgements.jsonl` 만 없거나 비어 있으면 7 · 8 번이 `judging` 을 지금 값으로 바꾼다.
 
 ### `generations.jsonl` (한 줄 = 한 문항)
 

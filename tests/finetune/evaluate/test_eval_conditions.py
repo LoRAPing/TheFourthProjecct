@@ -115,11 +115,25 @@ def test_confirm_generation_conditions_stops_on_field_mapping_change(
     confirm_generation_conditions(
         target.eval_paths, build_sample_generation_conditions(target)
     )
+    append_jsonl_record(target.eval_paths.generations_path, build_generation_line("q1"))
     with pytest.raises(EvalConditionsMismatchError, match=r"field_mapping\.q"):
         confirm_generation_conditions(
             target.eval_paths,
             build_sample_generation_conditions(target, field_mapping={"q": "a"}),
         )
+
+
+def test_confirm_generation_conditions_replaces_record_when_no_results_remain(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    confirm_generation_conditions(
+        target.eval_paths, build_sample_generation_conditions(target)
+    )
+    changed = build_sample_generation_conditions(target, field_mapping={"q": "a"})
+    confirm_generation_conditions(target.eval_paths, changed)
+    recorded = read_recorded_conditions(target.eval_paths.eval_conditions_path)
+    assert recorded == {"generation": json.loads(json.dumps(changed)), "judging": None}
 
 
 def test_confirm_generation_conditions_stops_for_results_without_record(

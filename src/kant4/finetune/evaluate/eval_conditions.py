@@ -134,10 +134,16 @@ def format_differences(differences: list[str]) -> str:
     return "\n".join(f"  - {difference}" for difference in differences)
 
 
-def require_no_unrecorded_results(eval_paths: EvalPaths) -> None:
+def find_existing_result_names(eval_paths: EvalPaths) -> list[str]:
     result_paths = [eval_paths.generations_path, eval_paths.judgements_path]
-    existing_names = [path.name for path in result_paths if has_file_content(path)]
-    if existing_names:
+    return [path.name for path in result_paths if has_file_content(path)]
+
+
+def read_conditions_of_existing_results(
+    eval_paths: EvalPaths, existing_names: list[str]
+) -> JsonObject:
+    recorded = read_recorded_conditions(eval_paths.eval_conditions_path)
+    if recorded is None:
         raise EvalConditionsMismatchError(
             f"{eval_paths.eval_dir} 에 결과 파일({', '.join(existing_names)})이 "
             f"있지만 조건 기록({eval_paths.eval_conditions_path.name})이 없다. "
@@ -145,6 +151,7 @@ def require_no_unrecorded_results(eval_paths: EvalPaths) -> None:
             "만들었는지 확인할 수 없어 멈춘다. 1번 설정의 eval_dirname 을 새 "
             "이름으로 바꾸거나 기존 결과 폴더를 다른 이름으로 옮긴 뒤 다시 실행한다."
         )
+    return recorded
 
 
 def require_matching_generation_conditions(
@@ -206,11 +213,11 @@ def write_eval_conditions(conditions_path: Path, conditions: EvalConditions) -> 
 def confirm_generation_conditions(
     eval_paths: EvalPaths, current_generation: GenerationConditions
 ) -> None:
-    recorded = read_recorded_conditions(eval_paths.eval_conditions_path)
-    if recorded is not None:
+    existing_names = find_existing_result_names(eval_paths)
+    if existing_names:
+        recorded = read_conditions_of_existing_results(eval_paths, existing_names)
         require_matching_generation_conditions(eval_paths, recorded, current_generation)
         return
-    require_no_unrecorded_results(eval_paths)
     write_eval_conditions(
         eval_paths.eval_conditions_path,
         EvalConditions(generation=current_generation, judging=None),
@@ -222,10 +229,9 @@ def confirm_judging_conditions(
     current_generation: GenerationConditions,
     current_judging: JudgingConditions,
 ) -> EvalConditions:
-    recorded = read_recorded_conditions(eval_paths.eval_conditions_path)
-    if recorded is None:
-        require_no_unrecorded_results(eval_paths)
-    else:
+    existing_names = find_existing_result_names(eval_paths)
+    if existing_names:
+        recorded = read_conditions_of_existing_results(eval_paths, existing_names)
         require_matching_generation_conditions(eval_paths, recorded, current_generation)
         if has_file_content(eval_paths.judgements_path):
             require_matching_judging_conditions(eval_paths, recorded, current_judging)
