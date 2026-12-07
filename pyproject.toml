@@ -71,19 +71,19 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
+"src/kant4/finetune/evaluate/rag/evaluator.py" = ["BLE001"]
+"src/kant4/finetune/evaluate/rag/judge_prompt.py" = ["E501"]
+"src/kant4/finetune/evaluate/rag/answer_collection.py" = ["BLE001"]
+"src/kant4/finetune/evaluate/rag/ragas_metrics.py" = ["BLE001"]
+"tests/finetune/evaluate/rag/builders.py" = ["PLR0913"]
 "src/kant4/finetune/train/settings.py" = ["S105"]
 "src/kant4/finetune/train/hub_publishing.py" = ["S105"]
 "src/kant4/finetune/train/chat_tokenization.py" = ["S311"]
 "src/kant4/finetune/train/session_check.py" = ["S603"]
 "src/kant4/finetune/train/optimizer_comparison.py" = ["BLE001"]
-"src/kant4/finetune/evaluate/evaluator.py" = ["BLE001"]
-"src/kant4/finetune/evaluate/judge_prompt.py" = ["E501"]
-"src/kant4/finetune/evaluate/answer_collection.py" = ["BLE001"]
-"src/kant4/finetune/evaluate/ragas_metrics.py" = ["BLE001"]
 "src/kant4/finetune/train/lora_sft.ipynb" = ["F401", "S105", "S603", "S607"]
 "tests/finetune/**" = ["S105", "S106", "PLR2004"]
 "tests/finetune/train/test_lora_sft_notebook.py" = ["S102"]
-"tests/finetune/evaluate/builders.py" = ["PLR0913"]
 
 [tool.mypy]
 strict = true
@@ -112,7 +112,7 @@ module = ["openai", "openai.*", "ragas", "ragas.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = "kant4.finetune.evaluate.ragas_metrics"
+module = "kant4.finetune.evaluate.rag.ragas_metrics"
 disallow_subclassing_any = false
 
 [tool.pydantic-mypy]
@@ -134,7 +134,7 @@ root = "src/kant4/rag/session"
 reportUnknownMemberType = "none"
 
 [[tool.pyright.executionEnvironments]]
-root = "src/kant4/finetune/evaluate"
+root = "src/kant4/finetune/evaluate/rag"
 reportMissingImports = "none"
 reportMissingTypeStubs = "none"
 reportUnknownArgumentType = "none"
@@ -152,7 +152,7 @@ reportUnknownMemberType = "none"
 reportUnknownVariableType = "none"
 
 [[tool.pyright.executionEnvironments]]
-root = "tests/finetune/evaluate"
+root = "tests/finetune/evaluate/rag"
 extraPaths = ["src", "."]
 reportMissingImports = "none"
 reportUnknownArgumentType = "none"
