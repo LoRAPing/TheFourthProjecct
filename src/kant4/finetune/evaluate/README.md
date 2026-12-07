@@ -1,6 +1,6 @@
 # 파인튜닝 모델 dev 평가
 
-`lora_sft.ipynb` 로 학습을 마친 실행 폴더를 받아 dev 셋 답변을 만들고, 채점 모델(LLM)로 평가해 그 실행 폴더 안에 보고서를 남긴다.
+각자 `lora_sft.ipynb` 로 학습해 **자기 Google Drive** 에 저장한 실행 폴더를, 같은 Drive 에서 평가한다. 그 폴더의 `final_adapter/` 로 dev 셋 답변을 만들고 채점 모델(LLM)로 평가해 그 실행 폴더 안에 보고서를 남긴다.
 
 - 노트북: `finetuning_model_evaluation.ipynb` (Colab 진입점. 로직은 이 폴더의 `*.py`)
 - 채점 기준: `data/finetune/evaluate/evaluation_metrics.md` (C1~C4 = pass/fail/na, Q = 1~5점)
@@ -11,30 +11,29 @@
 ### 처음 한 번만
 
 1. Colab Secrets(왼쪽 열쇠 아이콘)에 `OPENAI_API_KEY` 를 등록한다.
-2. 다른 사람의 실행 폴더를 평가한다면 폴더 주인에게 그 폴더를 **편집 권한**으로 공유받고, Drive 에서 `바로가기 추가` 로 내 드라이브에 둔다.
 
 ### 평가할 때마다
 
-1. 팀 실험표에서 내가 맡은 실행 폴더를 확인한다.
+1. 평가할 내 실행 폴더 경로를 확인한다. 학습 노트북 14번 요약 셀의 `run_dir` 값이다. 예: `/content/drive/MyDrive/TheFourthProjecct/finetune_runs/<이름>/<날짜>/<시각-데이터-프로필>`
 2. Colab 에서 `파일` → `노트북 업로드` 로 `src/kant4/finetune/evaluate/finetuning_model_evaluation.ipynb` 를 연다. `런타임` → `런타임 유형 변경` 에서 GPU 를 A100 으로 고른다.
 3. 1번 설정 셀에서 세 가지를 채운다. 나머지는 기본값 그대로 둔다(`dev_path` 는 저장소의 dev 셋을 가리킨다).
    - `REPO_BRANCH`: `"feat/finetuning-model-devaluation"` (develop 에 머지된 뒤에는 `"develop"`)
-   - `run_dirs`: 맡은 실행 폴더 경로들. Colab 왼쪽 파일 탐색기에서 폴더 우클릭 → `경로 복사`
+   - `run_dirs`: 1번에서 확인한 내 실행 폴더 경로들(여러 개 가능). Colab 왼쪽 파일 탐색기에서 폴더 우클릭 → `경로 복사` 로도 얻는다
    - `judge_model_name`: 채점 모델(Luna) id
-4. `max_eval_rows` 를 `5` 로 두고 `런타임` → `모두 실행`. Drive 연결 창이 뜨면 허용한다. 5번 셀 출력의 `rejected_run_dirs` 가 비어 있는지 본다(아니면 2.4 · 6장).
+4. `max_eval_rows` 를 `5` 로 두고 `런타임` → `모두 실행`. Drive 연결 창이 뜨면 학습 때와 같은 계정으로 허용한다. 5번 셀 출력의 `rejected_run_dirs` 가 비어 있는지 본다(아니면 2.4 · 6장).
 5. 실행 폴더 안에 `evaluation/dev/` 가 생겼으면 `max_eval_rows` 를 `None` 으로 바꿔 다시 `모두 실행` 한다. 앞의 5행은 건너뛰고 이어서 한다.
 6. 7번 결과의 `rerun_needed_rows` 가 0 보다 크면 7번 셀만 다시 실행한 뒤 8번을 실행한다.
 7. 실행 폴더의 `evaluation/dev/summary.md` 를 열어 결과를 팀 실험표에 적는다.
 
 아래 1~7장은 각 단계의 자세한 설명이다.
 
-## 1. 평가 나누기
+## 1. 누가 무엇을 평가하나
 
-실행 폴더가 많으므로 사람마다 맡은 폴더만 평가한다.
+각자 자기 실험을 자기 Drive 에서 평가한다.
 
-- 각자 노트북 설정 셀의 `run_dirs` 에 **자기가 맡은 실행 폴더만** 적는다. 적지 않은 폴더는 건드리지 않는다.
-- 같은 실행 폴더를 두 사람이 동시에 평가하지 않는다. 두 사람이 같은 `generations.jsonl` · `judgements.jsonl` 에 이어 쓰게 된다.
-- 누가 어느 폴더를 맡았는지는 팀 실험표에 적는다.
+- 학습한 사람이 자기 Drive 의 실행 폴더 경로를 `run_dirs` 에 적는다. 적지 않은 폴더는 건드리지 않는다.
+- 결과(`evaluation/dev/`)도 그 실행 폴더 안, 즉 자기 Drive 에 생긴다.
+- 같은 실행 폴더를 두 노트북에서 동시에 평가하지 않는다. 같은 `generations.jsonl` · `judgements.jsonl` 에 이어 쓰게 된다.
 
 ## 2. 실행 전 준비
 
@@ -54,10 +53,9 @@
 
 ### 2.3 Google Drive 접근
 
-노트북은 `/content/drive/MyDrive/...` 경로로 파일을 읽고 쓴다.
+3번 셀이 노트북을 실행한 사람의 Drive 를 `/content/drive` 에 연결하고, `/content/drive/MyDrive/...` 경로로 읽고 쓴다.
 
-- **내 실행 폴더**: 학습 때 쓴 경로 그대로 쓴다. 예: `/content/drive/MyDrive/TheFourthProjecct/finetune_runs/<이름>/<날짜>/<시각-데이터-프로필>`
-- **다른 사람의 실행 폴더**: 주인이 그 폴더를 **편집 권한**으로 공유해야 한다(보고서를 그 폴더에 쓰기 때문). 공유받은 폴더를 Drive 에서 `바로가기 추가` → 내 드라이브에 둔 뒤, 그 바로가기 경로를 적는다.
+- **실행 폴더**: 학습 때 쓴 경로 그대로 쓴다. 학습과 같은 Google 계정으로 Drive 를 연결해야 보인다. 예: `/content/drive/MyDrive/TheFourthProjecct/finetune_runs/<이름>/<날짜>/<시각-데이터-프로필>`
 - **dev 셋**: 저장소에 커밋된 `data/finetune/evaluate/dataset/dev.jsonl`(1,040행)을 clone 한 저장소에서 바로 읽는다. Drive 에 둘 필요가 없다.
 - 경로 확인: Colab 왼쪽 파일 탐색기에서 폴더를 우클릭 → `경로 복사`.
 
