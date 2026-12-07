@@ -77,6 +77,21 @@ def test_detection_instruction_explains_the_false_cases(required_text: str) -> N
     assert required_text in COMPANY_DETECTION_INSTRUCTION
 
 
+@pytest.mark.parametrize(
+    "required_text",
+    [
+        "서비스·상품 이름의 일부",
+        "KB스타기업뱅킹",
+        "대소문자를 구분하지 않습니다",
+        "'SK그룹'",
+    ],
+)
+def test_detection_instruction_covers_service_names_case_and_group_names(
+    required_text: str,
+) -> None:
+    assert required_text in COMPANY_DETECTION_INSTRUCTION
+
+
 def test_detection_question_has_criteria_for_both_answers() -> None:
     assert COMPANY_DETECTION_QUESTION.true_criterion
     assert COMPANY_DETECTION_QUESTION.false_criterion
