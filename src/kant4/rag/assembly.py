@@ -28,6 +28,7 @@ from kant4.rag.answering import (
     AnswerDefaults,
     CachingAnswerService,
     ClarificationMetaBasis,
+    ClarificationSessionAccess,
     CompanyClarifyingAnswerService,
     CompanyDetector,
     RagAnswerService,
@@ -78,6 +79,7 @@ from kant4.util import (
     ContextSettings,
     IndexSettings,
     IndexStoreKind,
+    SessionStoreKind,
     Settings,
     TransportKind,
 )
@@ -304,7 +306,9 @@ def create_answer_service(
     answer_service = CompanyClarifyingAnswerService(
         answer_service,
         create_company_detector(settings),
-        session_store,
+        ClarificationSessionAccess(
+            session_store, settings.session.store is not SessionStoreKind.NONE
+        ),
         trace_recorder,
         ClarificationMetaBasis(generator.model_ref, defaults.retrieval_mode),
     )

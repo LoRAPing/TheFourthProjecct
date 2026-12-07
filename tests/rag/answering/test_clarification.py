@@ -107,7 +107,7 @@ async def test_question_without_company_gets_fixed_message_without_calls() -> No
         build_service_harness(), [NO_COMPANY_PROBABILITY]
     )
     result = await harness.service.answer_question(
-        build_request(FIRST_QUESTION), build_request_context(TRACE_ID)
+        build_request(FIRST_QUESTION, SESSION_ID), build_request_context(TRACE_ID)
     )
     response = result.response
     assert response.status is AnswerStatus.NEEDS_CLARIFICATION

@@ -2,6 +2,7 @@ from kant4.rag.answering.caching import CachingAnswerService
 from kant4.rag.answering.citations import CitationMapper
 from kant4.rag.answering.clarification import (
     ClarificationMetaBasis,
+    ClarificationSessionAccess,
     CompanyClarifyingAnswerService,
 )
 from kant4.rag.answering.company_detection import CompanyDetector
@@ -16,6 +17,7 @@ __all__ = [
     "CachingAnswerService",
     "CitationMapper",
     "ClarificationMetaBasis",
+    "ClarificationSessionAccess",
     "CompanyClarifyingAnswerService",
     "CompanyDetector",
     "FollowUpQueryRequest",

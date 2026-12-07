@@ -9,6 +9,7 @@ from kant4.model_client.transports import (
 )
 from kant4.rag.answering import (
     ClarificationMetaBasis,
+    ClarificationSessionAccess,
     CompanyClarifyingAnswerService,
     CompanyDetector,
 )
@@ -127,11 +128,12 @@ def build_clarifying_service(
     transport: DecisionTransport,
     session_reader: SessionService,
     trace_recorder: TraceRecorder,
+    session_enabled: bool = True,
 ) -> CompanyClarifyingAnswerService:
     return CompanyClarifyingAnswerService(
         answer_service,
         build_detector(transport),
-        session_reader,
+        ClarificationSessionAccess(session_reader, session_enabled),
         trace_recorder,
         ClarificationMetaBasis(build_chat_model_ref(), RetrievalMode.HYBRID),
     )

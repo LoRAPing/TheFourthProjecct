@@ -6,6 +6,11 @@ COMPANY_NAME_CLARIFICATION_MESSAGE = (
     "어느 회사에 대한 질문인지 회사 이름을 알려 주세요."
 )
 
+COMPANY_NAME_CLARIFICATION_STATELESS_MESSAGE = (
+    "질문에 회사 정보가 없어 답변하기 어렵습니다. "
+    "회사 이름과 원래 질문을 함께 다시 보내 주세요."
+)
+
 SUPPORTED_COMPANY_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("한국전력", ("한국전력", "한국전력공사", "한전", "KEPCO", "한국전기")),
     ("LG전자", ("LG전자", "LG", "엘지", "엘지전자")),
