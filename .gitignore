@@ -236,6 +236,7 @@ data/raw/*
 
 # 파인튜닝 데이터 — jsonl · zip 은 커밋하지 않는다. 분할 목록(final_eval_list.json 등)은 커밋한다
 data/finetune/**/*.jsonl
+!data/finetune/evaluate/dataset/dev.jsonl
 data/finetune/**/*.zip
 
 # 파인튜닝 결과물 — 어댑터 · 체크포인트 · zip 은 HF Hub / Google Drive 에 둔다. 리포트(json · md · txt)는 커밋한다

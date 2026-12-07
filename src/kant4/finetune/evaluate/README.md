@@ -36,7 +36,7 @@
 
 - **내 실행 폴더**: 학습 때 쓴 경로 그대로 쓴다. 예: `/content/drive/MyDrive/TheFourthProjecct/finetune_runs/<이름>/<날짜>/<시각-데이터-프로필>`
 - **다른 사람의 실행 폴더**: 주인이 그 폴더를 **편집 권한**으로 공유해야 한다(보고서를 그 폴더에 쓰기 때문). 공유받은 폴더를 Drive 에서 `바로가기 추가` → 내 드라이브에 둔 뒤, 그 바로가기 경로를 적는다.
-- **dev 셋**: 팀이 공유한 dev JSONL 도 같은 방법으로 내 드라이브에서 보이게 한다.
+- **dev 셋**: 저장소에 커밋된 `data/finetune/evaluate/dataset/dev.jsonl`(1,040행)을 clone 한 저장소에서 바로 읽는다. Drive 에 둘 필요가 없다.
 - 경로 확인: Colab 왼쪽 파일 탐색기에서 폴더를 우클릭 → `경로 복사`.
 
 ### 2.4 평가할 실행 폴더 조건
@@ -72,7 +72,7 @@ JSONL 한 줄이 한 문항이다.
 | 키 | 기본값 | 설명 |
 |---|---|---|
 | `REPO_BRANCH` | `""` | clone 할 브랜치. 이 평가 코드가 들어 있는 브랜치를 적는다 |
-| `dev_path` | `.../data/dev.jsonl` | dev JSONL 경로 |
+| `dev_path` | `f"{REPO_DIR}/data/finetune/evaluate/dataset/dev.jsonl"` | dev JSONL 경로. 기본값은 저장소의 팀 공용 dev 셋이라 바꾸지 않는다 |
 | `field_mapping` | `{}` | 필드 이름 바꾸기. 같으면 비운다 |
 | `run_dirs` | 예시 경로 | 내가 평가할 실행 폴더 목록 |
 | `judge_transport` | `"openai"` | 채점 모델 호출 방식. `openai` 또는 `http`(OpenAI 호환 자체 서버) |

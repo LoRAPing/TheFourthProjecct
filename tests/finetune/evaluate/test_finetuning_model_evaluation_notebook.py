@@ -94,7 +94,11 @@ def test_settings_cell_builds_eval_settings_with_secret_name_only() -> None:
     assert settings.max_eval_rows is None
     assert settings.judge_temperature is None
     assert settings.judge_api_key_secret_name == "OPENAI_API_KEY"
-    assert settings.dev_path.startswith("/content/drive/MyDrive/TheFourthProjecct/")
+    repo_dir = cell_namespace["REPO_DIR"]
+    assert isinstance(repo_dir, str)
+    dev_relative_path = Path(settings.dev_path).relative_to(repo_dir)
+    assert dev_relative_path == Path("data/finetune/evaluate/dataset/dev.jsonl")
+    assert (SOURCE_ROOT.parents[2] / dev_relative_path).is_file()
     assert "REPO_BRANCH" in cell_namespace
 
 
