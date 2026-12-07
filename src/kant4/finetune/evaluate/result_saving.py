@@ -1,0 +1,83 @@
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from kant4.finetune.evaluate.dev_input import require_record_id
+from kant4.finetune.evaluate.eval_manifest import EvalProvenance, build_eval_manifest
+from kant4.finetune.evaluate.eval_preparation import EvalInputs
+from kant4.finetune.evaluate.eval_storage import read_jsonl_records
+from kant4.finetune.evaluate.experiment_loader import EvalTarget
+from kant4.finetune.evaluate.output_checks import (
+    MachineCheckSummary,
+    summarize_machine_checks,
+)
+from kant4.finetune.evaluate.summary import (
+    EvalSummary,
+    build_eval_summary,
+    keep_selected_lines,
+    render_summary_markdown,
+)
+from kant4.finetune.train.jsonl_source import QaRecord
+from kant4.finetune.train.manifests import write_json_atomically
+
+
+@dataclass(frozen=True)
+class SavedEvaluation:
+    summary: EvalSummary
+    saved_files: list[str]
+
+
+def summarize_target_files(
+    target: EvalTarget, records: Sequence[QaRecord]
+) -> EvalSummary:
+    return build_eval_summary(
+        run_dir=str(target.run_dir),
+        experiment_id=target.experiment_id,
+        selected_ids={require_record_id(record) for record in records},
+        generation_lines=read_jsonl_records(target.eval_paths.generations_path),
+        judgement_lines=read_jsonl_records(target.eval_paths.judgements_path),
+    )
+
+
+def save_target_evaluation(
+    target: EvalTarget, records: Sequence[QaRecord], provenance: EvalProvenance
+) -> SavedEvaluation:
+    eval_paths = target.eval_paths
+    summary = summarize_target_files(target, records)
+    write_json_atomically(eval_paths.summary_json_path, summary)
+    eval_paths.summary_markdown_path.write_text(
+        render_summary_markdown(summary), encoding="utf-8"
+    )
+    write_json_atomically(
+        eval_paths.eval_manifest_path, build_eval_manifest(target, provenance)
+    )
+    return SavedEvaluation(
+        summary=summary,
+        saved_files=[
+            str(eval_paths.summary_json_path),
+            str(eval_paths.summary_markdown_path),
+            str(eval_paths.eval_manifest_path),
+        ],
+    )
+
+
+def save_evaluation_results(
+    inputs: EvalInputs, provenance: EvalProvenance
+) -> list[SavedEvaluation]:
+    return [
+        save_target_evaluation(target, inputs.records, provenance)
+        for target in inputs.targets
+    ]
+
+
+def summarize_machine_checks_by_run(
+    inputs: EvalInputs,
+) -> dict[str, MachineCheckSummary]:
+    selected_ids = {require_record_id(record) for record in inputs.records}
+    return {
+        str(target.run_dir): summarize_machine_checks(
+            keep_selected_lines(
+                read_jsonl_records(target.eval_paths.generations_path), selected_ids
+            )
+        )
+        for target in inputs.targets
+    }

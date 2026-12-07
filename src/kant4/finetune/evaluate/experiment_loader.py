@@ -1,0 +1,201 @@
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TypedDict
+
+from kant4.finetune.evaluate.eval_storage import (
+    FINAL_ADAPTER_DIRNAME,
+    EvalPaths,
+    EvalStorageError,
+    build_eval_paths,
+)
+from kant4.finetune.train.hub_publishing import find_missing_final_model_files
+from kant4.finetune.train.manifests import (
+    DATASET_MANIFEST_FILENAME,
+    RUN_MANIFEST_FILENAME,
+    DatasetManifest,
+    RunManifest,
+    read_dataset_manifest,
+    read_run_manifest,
+)
+from kant4.finetune.train.settings import (
+    DATASET_TYPES,
+    ActualConfig,
+    DatasetType,
+    SftRunSettings,
+)
+
+COMPLETED_RUN_STATUS = "completed"
+DEFAULTED_GENERATION_KEYS = (
+    "end_of_turn_token",
+    "enable_thinking",
+    "max_new_tokens",
+    "min_new_tokens",
+)
+MANIFEST_READ_ERRORS = (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError)
+
+
+class GenerationConfigRecord(TypedDict):
+    model_id: str
+    model_revision: str | None
+    tokenizer_id: str | None
+    tokenizer_revision: str | None
+    use_exact_model_name: bool
+    max_total_tokens: int
+    bf16: bool
+    end_of_turn_token: str
+    enable_thinking: bool
+    max_new_tokens: int
+    min_new_tokens: int
+    do_sample: bool
+    defaulted_keys: list[str]
+
+
+@dataclass(frozen=True)
+class EvalTarget:
+    run_dir: Path
+    experiment_id: str
+    final_adapter_dir: Path
+    generation_settings: SftRunSettings
+    generation_config: GenerationConfigRecord
+    eval_paths: EvalPaths
+
+
+@dataclass(frozen=True)
+class RejectedRunDir:
+    run_dir: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class EvalTargetSelection:
+    targets: list[EvalTarget]
+    rejected: list[RejectedRunDir]
+
+
+class RunDirNotEvaluableError(ValueError):
+    pass
+
+
+def read_dataset_type(dataset_type_text: str) -> DatasetType:
+    for dataset_type in DATASET_TYPES:
+        if dataset_type == dataset_type_text:
+            return dataset_type
+    raise RunDirNotEvaluableError(
+        f"dataset_manifest 의 dataset_type 을 알 수 없다: {dataset_type_text!r}"
+    )
+
+
+def require_completed_training(run_manifest: RunManifest) -> None:
+    training_steps = run_manifest["training_steps"]
+    total_steps = run_manifest["actual_config"]["total_steps"]
+    if (
+        run_manifest["status"] != COMPLETED_RUN_STATUS
+        or training_steps is None
+        or training_steps < total_steps
+    ):
+        raise RunDirNotEvaluableError(
+            f"학습이 완료되지 않았다(status={run_manifest['status']}, "
+            f"training_steps={training_steps}/{total_steps})"
+        )
+
+
+def build_generation_settings(
+    actual_config: ActualConfig, dataset_type: DatasetType, dev_path: str
+) -> SftRunSettings:
+    return SftRunSettings(
+        dataset_path=dev_path,
+        dataset_type=dataset_type,
+        model_id=actual_config["model_id"],
+        model_revision=actual_config["model_revision"],
+        tokenizer_id=actual_config["tokenizer_id"],
+        tokenizer_revision=actual_config["tokenizer_revision"],
+        use_exact_model_name=actual_config["use_exact_model_name"],
+        max_total_tokens=actual_config["max_total_tokens"],
+        bf16=actual_config["bf16"],
+        gradient_checkpointing=actual_config["gradient_checkpointing"],
+    )
+
+
+def build_generation_config_record(
+    settings: SftRunSettings,
+) -> GenerationConfigRecord:
+    return GenerationConfigRecord(
+        model_id=settings.model_id,
+        model_revision=settings.model_revision,
+        tokenizer_id=settings.tokenizer_id,
+        tokenizer_revision=settings.tokenizer_revision,
+        use_exact_model_name=settings.use_exact_model_name,
+        max_total_tokens=settings.max_total_tokens,
+        bf16=settings.bf16,
+        end_of_turn_token=settings.end_of_turn_token,
+        enable_thinking=settings.enable_thinking,
+        max_new_tokens=settings.max_new_tokens,
+        min_new_tokens=settings.min_new_tokens,
+        do_sample=False,
+        defaulted_keys=list(DEFAULTED_GENERATION_KEYS),
+    )
+
+
+def require_final_adapter(run_dir: Path) -> Path:
+    final_adapter_dir = run_dir / FINAL_ADAPTER_DIRNAME
+    if not final_adapter_dir.is_dir():
+        raise RunDirNotEvaluableError(f"{FINAL_ADAPTER_DIRNAME}/ 가 없다")
+    missing_files = find_missing_final_model_files(final_adapter_dir)
+    if missing_files:
+        raise RunDirNotEvaluableError(
+            f"{FINAL_ADAPTER_DIRNAME}/ 에 파일이 없다: {missing_files}"
+        )
+    return final_adapter_dir
+
+
+def read_eval_manifests(run_dir: Path) -> tuple[RunManifest, DatasetManifest]:
+    try:
+        return (
+            read_run_manifest(run_dir / RUN_MANIFEST_FILENAME),
+            read_dataset_manifest(run_dir / DATASET_MANIFEST_FILENAME),
+        )
+    except MANIFEST_READ_ERRORS as error:
+        raise RunDirNotEvaluableError(
+            f"매니페스트를 읽지 못했다({type(error).__name__}: {error})"
+        ) from error
+
+
+def load_eval_target(run_dir: Path, dev_path: str, eval_dirname: str) -> EvalTarget:
+    run_manifest, dataset_manifest = read_eval_manifests(run_dir)
+    dataset_type = read_dataset_type(dataset_manifest["dataset_type"])
+    try:
+        require_completed_training(run_manifest)
+        generation_settings = build_generation_settings(
+            run_manifest["actual_config"], dataset_type, dev_path
+        )
+    except KeyError as error:
+        raise RunDirNotEvaluableError(
+            f"run_manifest 에 생성 설정 필드가 없다({error})"
+        ) from error
+    return EvalTarget(
+        run_dir=run_dir,
+        experiment_id=run_manifest["experiment_id"],
+        final_adapter_dir=require_final_adapter(run_dir),
+        generation_settings=generation_settings,
+        generation_config=build_generation_config_record(generation_settings),
+        eval_paths=build_eval_paths(run_dir, eval_dirname),
+    )
+
+
+def select_eval_targets(
+    run_dirs: Sequence[str], dev_path: str, eval_dirname: str
+) -> EvalTargetSelection:
+    targets: list[EvalTarget] = []
+    rejected: list[RejectedRunDir] = []
+    for run_dir in run_dirs:
+        try:
+            targets.append(load_eval_target(Path(run_dir), dev_path, eval_dirname))
+        except (RunDirNotEvaluableError, EvalStorageError) as error:
+            rejected.append(RejectedRunDir(run_dir=run_dir, reason=str(error)))
+    if not targets:
+        raise RunDirNotEvaluableError(
+            f"평가할 수 있는 실행 폴더가 없다: {[item.reason for item in rejected]}"
+        )
+    return EvalTargetSelection(targets=targets, rejected=rejected)
