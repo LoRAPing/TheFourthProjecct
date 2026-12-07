@@ -50,6 +50,7 @@ class TransportKind(StrEnum):
     FAKE = "fake"
     HTTP = "http"
     LOCAL = "local"
+    OPENAI = "openai"
 
 
 class IndexStoreKind(StrEnum):
