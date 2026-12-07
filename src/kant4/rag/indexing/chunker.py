@@ -111,6 +111,25 @@ def is_splittable_table_row(row_line: str) -> bool:
     return "\n" not in row_line.strip() and len(split_row_into_cells(row_line)) > 1
 
 
+def pick_aligned_header_cell_rows(
+    header_lines: list[str], cell_count: int
+) -> list[list[str]]:
+    header_cell_rows = [split_row_into_cells(line) for line in header_lines]
+    if any(len(header_cells) != cell_count for header_cells in header_cell_rows):
+        return []
+    return header_cell_rows
+
+
+def build_cell_fragment(
+    header_cell_rows: list[list[str]], cells: list[str], start: int, end: int
+) -> str:
+    header_rows = [
+        join_cells_into_row(header_cells[start:end])
+        for header_cells in header_cell_rows
+    ]
+    return "\n".join([*header_rows, join_cells_into_row(cells[start:end])])
+
+
 def split_into_clauses(text: str) -> list[str]:
     return keep_non_blank_pieces(CLAUSE_BOUNDARY_PATTERN.split(text))
 
@@ -195,7 +214,11 @@ class DocumentChunker:
             return [text]
         if is_table_text(text) and len(text.split("\n")) > 1:
             return self._split_table(text, doc_id)
-        if level > CLAUSE_LEVEL and allow_cell_split and is_splittable_table_row(text):
+        if (
+            level == SENTENCE_LEVEL
+            and allow_cell_split
+            and self._needs_cell_split(text, doc_id)
+        ):
             return self._split_row_by_cells(split_row_into_cells(text), [], doc_id)
         if level > CLAUSE_LEVEL:
             raise IngestError(
@@ -276,31 +299,41 @@ class DocumentChunker:
     def _split_row_by_cells(
         self, cells: list[str], header_lines: list[str], doc_id: str
     ) -> list[str]:
+        header_cell_rows = pick_aligned_header_cell_rows(header_lines, len(cells))
         fragments: list[str] = []
-        current_cells: list[str] = []
-        for cell in cells:
-            if self._is_row_too_long_with_header(
-                header_lines, join_cells_into_row([cell])
-            ):
-                fragments.extend(self._flush_cells(header_lines, current_cells))
-                current_cells = []
+        start = 0
+        for index, cell in enumerate(cells):
+            single_cell_fragment = build_cell_fragment(
+                header_cell_rows, cells, index, index + 1
+            )
+            if self._find_exceeded_limit_message(single_cell_fragment):
+                fragments.extend(
+                    self._flush_cells(header_cell_rows, cells, start, index)
+                )
+                start = index + 1
                 fragments.extend(self._split_text(cell.strip(), SENTENCE_LEVEL, doc_id))
                 continue
-            candidate_cells = [*current_cells, cell]
-            candidate_text = "\n".join(
-                [*header_lines, join_cells_into_row(candidate_cells)]
+            candidate_fragment = build_cell_fragment(
+                header_cell_rows, cells, start, index + 1
             )
-            if current_cells and self._exceeds_target(candidate_text):
-                fragments.extend(self._flush_cells(header_lines, current_cells))
-                candidate_cells = [cell]
-            current_cells = candidate_cells
-        fragments.extend(self._flush_cells(header_lines, current_cells))
+            if start < index and self._exceeds_target(candidate_fragment):
+                fragments.extend(
+                    self._flush_cells(header_cell_rows, cells, start, index)
+                )
+                start = index
+        fragments.extend(self._flush_cells(header_cell_rows, cells, start, len(cells)))
         return fragments
 
-    def _flush_cells(self, header_lines: list[str], cells: list[str]) -> list[str]:
-        if not cells:
+    def _flush_cells(
+        self,
+        header_cell_rows: list[list[str]],
+        cells: list[str],
+        start: int,
+        end: int,
+    ) -> list[str]:
+        if start >= end:
             return []
-        return self._flush_rows(header_lines, [join_cells_into_row(cells)])
+        return [build_cell_fragment(header_cell_rows, cells, start, end)]
 
     def _is_row_too_long_with_header(
         self, header_lines: list[str], row_line: str
