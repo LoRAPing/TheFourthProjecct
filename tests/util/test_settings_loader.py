@@ -13,6 +13,7 @@ from kant4.util import (
     Settings,
     SettingsError,
     TransportKind,
+    load_evaluation_settings,
     load_settings,
 )
 
@@ -31,7 +32,7 @@ SAMPLE_POOL_MAX = 6
 SAMPLE_DATABASE_URL = "postgresql://kant4:sample-credential-value@postgres:5432/kant4"
 SAMPLE_CREDENTIAL = "sample-credential-value"
 SAMPLE_KEY_NAME_PAIR = ("sample-public-value", "sample-private-value")
-COMPOSE_ONLY_VARIABLE_NAMES = frozenset(
+NON_LOADER_VARIABLE_NAMES = frozenset(
     {
         "POSTGRES_USER",
         "POSTGRES_PASSWORD",
@@ -41,6 +42,8 @@ COMPOSE_ONLY_VARIABLE_NAMES = frozenset(
         "REDIS_PORT",
         "POSTGRES_PORT",
         "HF_CACHE_DIR",
+        "OPENAI_API_KEY",
+        "RAGAS_DO_NOT_TRACK",
     }
 )
 
@@ -73,6 +76,7 @@ def read_env_example_entries() -> dict[str, str]:
 def read_names_the_loader_requests() -> set[str]:
     environment = RecordingEnvironment({})
     load_settings(environment)
+    load_evaluation_settings(environment)
     return environment.requested_names
 
 
@@ -463,9 +467,9 @@ def test_env_example_lists_every_variable_the_loader_reads() -> None:
     assert missing_names == set()
 
 
-def test_env_example_names_unread_by_the_loader_match_compose_only_names() -> None:
+def test_env_example_names_unread_by_the_loader_match_non_loader_names() -> None:
     ignored_names = set(read_env_example_entries()) - read_names_the_loader_requests()
-    assert ignored_names == COMPOSE_ONLY_VARIABLE_NAMES
+    assert ignored_names == NON_LOADER_VARIABLE_NAMES
 
 
 def test_env_example_leaves_every_value_blank() -> None:

@@ -40,6 +40,14 @@ MIN_CACHE_TTL_SECONDS = 1
 DEFAULT_API_PORT = 8000
 MIN_PORT = 1
 MAX_PORT = 65535
+DEFAULT_EVAL_MODEL_NAME = "gpt-6-luna"
+DEFAULT_EVAL_TIMEOUT_SECONDS = 60.0
+DEFAULT_EVAL_MAX_CONCURRENCY = 4
+DEFAULT_EVAL_MAX_TOKENS = 2048
+DEFAULT_EVAL_JUDGE_ATTEMPTS = 2
+MIN_EVAL_MAX_CONCURRENCY = 1
+MIN_EVAL_MAX_TOKENS = 256
+MIN_EVAL_JUDGE_ATTEMPTS = 1
 
 
 class SettingsModel(BaseModel):
@@ -223,6 +231,28 @@ class ObservabilitySettings(SettingsModel):
 
 class ApiSettings(SettingsModel):
     port: int = Field(default=DEFAULT_API_PORT, ge=MIN_PORT, le=MAX_PORT)
+
+
+class RagasExtraMetric(StrEnum):
+    ANSWER_RELEVANCY = "answer_relevancy"
+    CONTEXT_RECALL = "context_recall"
+    CONTEXT_PRECISION = "context_precision"
+
+
+DEFAULT_EVAL_RAGAS_EXTRA = frozenset({RagasExtraMetric.ANSWER_RELEVANCY})
+
+
+class EvaluationSettings(SettingsModel):
+    model_name: str = Field(default=DEFAULT_EVAL_MODEL_NAME, min_length=1)
+    timeout_seconds: float = Field(default=DEFAULT_EVAL_TIMEOUT_SECONDS, gt=0)
+    max_concurrency: int = Field(
+        default=DEFAULT_EVAL_MAX_CONCURRENCY, ge=MIN_EVAL_MAX_CONCURRENCY
+    )
+    max_tokens: int = Field(default=DEFAULT_EVAL_MAX_TOKENS, ge=MIN_EVAL_MAX_TOKENS)
+    judge_attempts: int = Field(
+        default=DEFAULT_EVAL_JUDGE_ATTEMPTS, ge=MIN_EVAL_JUDGE_ATTEMPTS
+    )
+    ragas_extra: frozenset[RagasExtraMetric] = DEFAULT_EVAL_RAGAS_EXTRA
 
 
 class Settings(SettingsModel):

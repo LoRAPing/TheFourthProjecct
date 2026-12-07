@@ -99,4 +99,4 @@ finetune  →  rag · model_client · observability
 
 - `src/<pkg>/` 아래 모든 `.py` 의 import 대상을 모아 3장의 허용 방향과 비교하고, 어긴 곳을 `파일:줄  출발 → 대상` 으로 모두 보여 준 뒤 실패한다.
 - `rag` 안쪽 칸 사이 방향(2장)도 같은 방식으로 검사한다.
-- 외부 패키지: `langfuse` 는 `observability` 에서만, `fastapi` 는 `app/api` 에서만, `qdrant_client` 는 `rag/indexing` 에서만, `psycopg` · `psycopg_pool` 은 `rag/session` 에서만, `redis` 는 `rag/session` · `rag/cache` 에서만, `tokenizers` 는 `model_client/token_counting` 에서만, `httpx` 는 `model_client/transports` 에서만 import 한다.
+- 외부 패키지: `langfuse` 는 `observability` 에서만, `fastapi` 는 `app/api` 에서만, `qdrant_client` 는 `rag/indexing` 에서만, `psycopg` · `psycopg_pool` 은 `rag/session` 에서만, `redis` 는 `rag/session` · `rag/cache` 에서만, `tokenizers` 는 `model_client/token_counting` 에서만, `httpx` 는 `model_client/transports` 에서만, `ragas` · `openai` 는 `finetune/evaluate` 에서만 import 한다.
