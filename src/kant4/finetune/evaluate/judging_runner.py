@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -19,11 +20,27 @@ from kant4.finetune.evaluate.output_checks import (
     select_judged_model_answer,
 )
 from kant4.finetune.train.jsonl_source import JsonObject, QaRecord
+from kant4.model_client.transports import (
+    ChatAuthenticationError,
+    ChatRequestRejectedError,
+)
+from kant4.shared_model.errors import ModelCallError
 from kant4.shared_model.interfaces import Judge
 from kant4.shared_model.types import GenConfig, ModelRef
 
+JUDGE_TARGET_ACTION = "judge_target_generations"
+SETTINGS_REJECTED_ERRORS = (ChatAuthenticationError, ChatRequestRejectedError)
+
+logger = logging.getLogger(__name__)
+
+RowJudgingResult = JudgingOutcome | ModelCallError | None
+
 
 class JudgementMismatchError(ValueError):
+    pass
+
+
+class JudgeSettingsRejectedError(RuntimeError):
     pass
 
 
@@ -44,6 +61,8 @@ class JudgingRunReport:
     skipped_generations: int
     missing_generations: int
     truncated_partial_line: bool
+    rerun_needed_rows: int
+    rerun_error: str | None
 
 
 def require_matching_judgements(
@@ -112,18 +131,114 @@ class JudgingCall:
     concurrency_limit: asyncio.Semaphore
 
 
-async def judge_and_record_answer(
-    call: JudgingCall, answer: AnswerToJudge, target: EvalTarget
-) -> JudgingOutcome:
+def describe_model_call_error(error: ModelCallError) -> str:
+    return f"{type(error).__name__}: {error.message}"
+
+
+async def request_row_judgement(
+    call: JudgingCall, answer: AnswerToJudge, stop_requested: asyncio.Event
+) -> RowJudgingResult:
     async with call.concurrency_limit:
-        outcome = await judge_answer(
-            call.judge, answer, call.metrics_document, call.gen_config
+        if stop_requested.is_set():
+            return None
+        try:
+            return await judge_answer(
+                call.judge, answer, call.metrics_document, call.gen_config
+            )
+        except SETTINGS_REJECTED_ERRORS as error:
+            stop_requested.set()
+            return error
+        except ModelCallError as error:
+            logger.warning(
+                "%s 채점 보류(다시 실행하면 채점): record_id=%s error=%s",
+                JUDGE_TARGET_ACTION,
+                answer.record_id,
+                type(error).__name__,
+            )
+            return error
+
+
+async def judge_and_record_answer(
+    call: JudgingCall,
+    answer: AnswerToJudge,
+    target: EvalTarget,
+    stop_requested: asyncio.Event,
+) -> RowJudgingResult:
+    row_result = await request_row_judgement(call, answer, stop_requested)
+    if isinstance(row_result, JudgingOutcome):
+        append_jsonl_record(
+            target.eval_paths.judgements_path,
+            row_result.model_dump(mode="json", by_alias=True),
         )
-    append_jsonl_record(
-        target.eval_paths.judgements_path,
-        outcome.model_dump(mode="json", by_alias=True),
+    return row_result
+
+
+async def judge_planned_answers(
+    target: EvalTarget, plan: JudgingRequestPlan, call: JudgingCall
+) -> list[RowJudgingResult]:
+    stop_requested = asyncio.Event()
+    async with asyncio.TaskGroup() as task_group:
+        judging_tasks = [
+            task_group.create_task(
+                judge_and_record_answer(call, answer, target, stop_requested)
+            )
+            for answer in plan.answers_to_judge
+        ]
+    return [task.result() for task in judging_tasks]
+
+
+def require_no_settings_rejected_error(
+    target: EvalTarget, row_results: Sequence[RowJudgingResult]
+) -> None:
+    rejected_errors = [
+        row_result
+        for row_result in row_results
+        if isinstance(row_result, SETTINGS_REJECTED_ERRORS)
+    ]
+    if not rejected_errors:
+        return
+    rejected_error_text = describe_model_call_error(rejected_errors[0])
+    recorded_count = sum(
+        isinstance(row_result, JudgingOutcome) for row_result in row_results
     )
-    return outcome
+    raise JudgeSettingsRejectedError(
+        f"채점 모델이 요청을 거절했다({rejected_error_text}). "
+        "모든 행이 같은 이유로 실패하므로 멈춘다. API 키(judge_api_key_secret_name) · "
+        "judge_base_url · judge_model_name · judge_temperature 를 확인하고 7번을 "
+        f"다시 실행한다. 이번에 채점한 {recorded_count}행을 포함해 이미 쓴 줄은 "
+        f"{target.eval_paths.judgements_path} 에 남아 있다."
+    ) from rejected_errors[0]
+
+
+def build_judging_run_report(
+    target: EvalTarget,
+    plan: JudgingRequestPlan,
+    row_results: Sequence[RowJudgingResult],
+    truncated_partial_line: bool,
+) -> JudgingRunReport:
+    outcomes = [
+        row_result
+        for row_result in row_results
+        if isinstance(row_result, JudgingOutcome)
+    ]
+    deferred_errors = [
+        row_result
+        for row_result in row_results
+        if isinstance(row_result, ModelCallError)
+    ]
+    return JudgingRunReport(
+        run_dir=str(target.run_dir),
+        already_judged=plan.already_judged,
+        newly_judged=len(outcomes),
+        newly_failed=sum(outcome.failure is not None for outcome in outcomes),
+        skipped_generations=plan.skipped_generations,
+        missing_generations=plan.missing_generations,
+        truncated_partial_line=truncated_partial_line,
+        rerun_needed_rows=len(deferred_errors),
+        rerun_error=(
+            describe_model_call_error(deferred_errors[0]) if deferred_errors else None
+        ),
+    )
 
 
 async def judge_target_generations(
@@ -139,21 +254,9 @@ async def judge_target_generations(
         index_records_by_id(read_jsonl_records(target.eval_paths.generations_path)),
         set(index_records_by_id(judgement_lines)),
     )
-    async with asyncio.TaskGroup() as task_group:
-        judging_tasks = [
-            task_group.create_task(judge_and_record_answer(call, answer, target))
-            for answer in plan.answers_to_judge
-        ]
-    outcomes = [task.result() for task in judging_tasks]
-    return JudgingRunReport(
-        run_dir=str(target.run_dir),
-        already_judged=plan.already_judged,
-        newly_judged=len(outcomes),
-        newly_failed=sum(outcome.failure is not None for outcome in outcomes),
-        skipped_generations=plan.skipped_generations,
-        missing_generations=plan.missing_generations,
-        truncated_partial_line=truncated,
-    )
+    row_results = await judge_planned_answers(target, plan, call)
+    require_no_settings_rejected_error(target, row_results)
+    return build_judging_run_report(target, plan, row_results, truncated)
 
 
 async def judge_all_targets(

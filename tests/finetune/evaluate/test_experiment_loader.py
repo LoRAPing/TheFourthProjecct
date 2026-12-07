@@ -6,10 +6,12 @@ import pytest
 from kant4.finetune.evaluate.experiment_loader import (
     DEFAULTED_GENERATION_KEYS,
     RunDirNotEvaluableError,
+    build_current_training_prompt_record,
     load_eval_target,
     select_eval_targets,
 )
-from kant4.finetune.train.manifests import RunStatus
+from kant4.finetune.train.manifests import DATASET_MANIFEST_FILENAME, RunStatus
+from kant4.rag.prompting import PROMPT_VERSION
 from tests.finetune.evaluate.run_dir_builders import (
     SAMPLE_EVAL_DIRNAME,
     SAMPLE_EXPERIMENT_ID,
@@ -30,6 +32,65 @@ def test_load_eval_target_builds_generation_settings_from_actual_config(
     assert target.generation_config["defaulted_keys"] == list(DEFAULTED_GENERATION_KEYS)
     assert target.generation_config["do_sample"] is False
     assert target.eval_paths.eval_dir == run_dir / SAMPLE_EVAL_DIRNAME
+    assert target.generation_config["training_prompt"] == (
+        build_current_training_prompt_record()
+    )
+
+
+def rewrite_dataset_manifest(
+    run_dir: Path, changed_values: dict[str, str], removed_keys: tuple[str, ...] = ()
+) -> None:
+    manifest_path = run_dir / DATASET_MANIFEST_FILENAME
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.update(changed_values)
+    for removed_key in removed_keys:
+        del manifest[removed_key]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_select_eval_targets_rejects_run_trained_with_other_prompt_version(
+    tmp_path: Path,
+) -> None:
+    good_run = create_run_dir(tmp_path / "good")
+    old_prompt_run = create_run_dir(tmp_path / "old-prompt")
+    rewrite_dataset_manifest(old_prompt_run, {"prompt_version": "v2"})
+    selection = select_eval_targets(
+        [str(good_run), str(old_prompt_run)], "dev.jsonl", SAMPLE_EVAL_DIRNAME
+    )
+    assert [target.run_dir for target in selection.targets] == [good_run]
+    assert [item.run_dir for item in selection.rejected] == [str(old_prompt_run)]
+    reason = selection.rejected[0].reason
+    assert f"prompt_version: 학습 'v2' / 지금 코드 {PROMPT_VERSION!r}" in (reason)
+    assert "system_instruction_sha256" not in reason
+
+
+@pytest.mark.parametrize(
+    "prompt_key", ["system_instruction_sha256", "clarification_message_sha256"]
+)
+def test_load_eval_target_rejects_changed_prompt_hash(
+    tmp_path: Path, prompt_key: str
+) -> None:
+    run_dir = create_run_dir(tmp_path / "run")
+    rewrite_dataset_manifest(run_dir, {prompt_key: "f" * 64})
+    with pytest.raises(RunDirNotEvaluableError, match=f"{prompt_key}: 학습 'f+'"):
+        load_eval_target(run_dir, "dev.jsonl", SAMPLE_EVAL_DIRNAME)
+
+
+def test_load_eval_target_rejects_manifest_without_prompt_record(
+    tmp_path: Path,
+) -> None:
+    run_dir = create_run_dir(tmp_path / "run")
+    rewrite_dataset_manifest(
+        run_dir,
+        {},
+        ("prompt_version", "system_instruction_sha256", "clarification_message_sha256"),
+    )
+    with pytest.raises(RunDirNotEvaluableError) as raised:
+        load_eval_target(run_dir, "dev.jsonl", SAMPLE_EVAL_DIRNAME)
+    reason = str(raised.value)
+    assert "prompt_version: 학습 기록 없음" in reason
+    assert "system_instruction_sha256: 학습 기록 없음" in reason
+    assert "clarification_message_sha256: 학습 기록 없음" in reason
 
 
 @pytest.mark.parametrize(

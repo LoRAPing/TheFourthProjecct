@@ -3,6 +3,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from kant4.finetune.train.chat_tokenization import build_prompt_messages
 from kant4.finetune.train.jsonl_source import (
     QaRecord,
     SourceRow,
@@ -11,6 +12,7 @@ from kant4.finetune.train.jsonl_source import (
     find_missing_required_fields,
     read_jsonl_rows,
 )
+from kant4.finetune.train.row_exclusions import ExcludedReason
 
 MAX_LISTED_PROBLEMS = 20
 
@@ -42,6 +44,13 @@ def check_dev_row(source_row: SourceRow) -> CheckedDevRow:
     record = build_qa_record(source_row.record)
     if record.record_id is None:
         return CheckedDevRow(None, f"{row_label}: record_id(id) 없음")
+    prompt_messages = build_prompt_messages(record)
+    if isinstance(prompt_messages, ExcludedReason):
+        return CheckedDevRow(
+            None,
+            f"{row_label}: 학습과 같은 프롬프트를 조립할 수 없다 "
+            f"({prompt_messages.code}: {prompt_messages.detail})",
+        )
     return CheckedDevRow(record, None)
 
 

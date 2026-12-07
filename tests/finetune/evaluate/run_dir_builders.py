@@ -4,7 +4,11 @@ from pathlib import Path
 from kant4.finetune.evaluate.dev_input import DevDataset
 from kant4.finetune.evaluate.eval_preparation import EvalInputs
 from kant4.finetune.evaluate.eval_settings import EvalRunSettings
-from kant4.finetune.evaluate.experiment_loader import EvalTarget, load_eval_target
+from kant4.finetune.evaluate.experiment_loader import (
+    EvalTarget,
+    build_current_training_prompt_record,
+    load_eval_target,
+)
 from kant4.finetune.train.jsonl_source import JsonObject, QaRecord
 from kant4.finetune.train.manifests import (
     DATASET_MANIFEST_FILENAME,
@@ -113,6 +117,7 @@ def build_dataset_manifest_payload() -> dict[str, object]:
         "excluded_rows": [],
         "required_fields": ["context", "question", "answer|reference_answer"],
         "max_total_tokens": 4096,
+        **build_current_training_prompt_record(),
         "created_at": "2026-12-08T00:00:00+00:00",
     }
 

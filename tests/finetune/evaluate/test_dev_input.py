@@ -53,6 +53,31 @@ def test_load_dev_dataset_rejects_row_without_record_id(tmp_path: Path) -> None:
         load_dev_dataset(dev_path, {})
 
 
+def test_load_dev_dataset_rejects_rows_that_training_prompt_cannot_use(
+    tmp_path: Path,
+) -> None:
+    pdf_source_row = build_dev_row("q2")
+    pdf_source_row["source"] = "가나전자_사업보고서.pdf"
+    other_clarification_row = build_dev_row("q3")
+    other_clarification_row["clarification"] = {
+        "assistant": "어느 회사를 말하는지 알려 주세요.",
+        "user_reply": "가나전자",
+    }
+    dev_path = write_jsonl(
+        tmp_path / "dev.jsonl",
+        [build_dev_row("q1"), pdf_source_row, other_clarification_row],
+    )
+    with pytest.raises(DevInputError) as raised:
+        load_dev_dataset(dev_path, {})
+    message = str(raised.value)
+    assert "검사 실패 2건" in message
+    assert "2행: 학습과 같은 프롬프트를 조립할 수 없다 (unconfirmed_source" in message
+    assert (
+        "3행: 학습과 같은 프롬프트를 조립할 수 없다 (invalid_clarification" in message
+    )
+    assert "1행" not in message
+
+
 def test_load_dev_dataset_rejects_broken_json_line(tmp_path: Path) -> None:
     dev_path = tmp_path / "dev.jsonl"
     dev_path.write_text('{"id": "q1"\n', encoding="utf-8")

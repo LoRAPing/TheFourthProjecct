@@ -16,7 +16,13 @@ from kant4.finetune.evaluate.judging import (
 )
 from kant4.model_client import factory
 from kant4.model_client.judge import TransportBackedJudge
-from kant4.model_client.transports import ChatReply, ChatTransport, FakeChatTransport
+from kant4.model_client.transports import (
+    ChatReply,
+    ChatRequest,
+    ChatResponseFormatError,
+    ChatTransport,
+    FakeChatTransport,
+)
 from kant4.shared_model.types import GenConfig, ModelRef, ModelRole
 from kant4.util import ChatModelSettings, ModelEndpointSettings, TransportKind
 from tests.finetune.evaluate.builders import (
@@ -110,6 +116,30 @@ async def test_judge_answer_returns_failure_for_unknown_verdict() -> None:
     assert outcome.failure is not None
     assert outcome.failure.kind == "schema_invalid"
     assert "C1.verdict" in outcome.failure.detail
+
+
+async def test_judge_answer_records_unusable_reply_as_failure() -> None:
+    def raise_format_error(request: ChatRequest) -> ChatReply:
+        raise ChatResponseFormatError("생성 응답 형식이 맞지 않는다 (빈 content)")
+
+    judge = TransportBackedJudge(
+        FakeChatTransport(reply_rule=raise_format_error),
+        ModelRef(role=ModelRole.JUDGE, model_name="fake-judge-model"),
+        JUDGE_TIMEOUT_SECONDS,
+    )
+    outcome = await judge_answer(
+        judge, build_answer_to_judge(), SAMPLE_METRICS_DOCUMENT, build_gen_config()
+    )
+    assert outcome.judgement is None
+    assert outcome.failure is not None
+    assert outcome.failure.kind == "reply_unusable"
+    assert "ChatResponseFormatError" in outcome.failure.detail
+    assert "빈 content" in outcome.failure.detail
+    assert outcome.raw_text == ""
+    assert outcome.response_status == "unusable"
+    assert outcome.prompt_version == JUDGE_PROMPT_VERSION
+    assert outcome.input_hash
+    assert outcome.judge_model.model_name == "fake-judge-model"
 
 
 async def test_judge_answer_continues_after_failed_reply() -> None:

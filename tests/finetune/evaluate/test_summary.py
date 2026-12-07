@@ -4,6 +4,7 @@ from kant4.finetune.evaluate.judging import (
     AnswerJudgement,
     CriterionJudgement,
     JudgingFailure,
+    JudgingFailureKind,
     JudgingOutcome,
     QualityJudgement,
 )
@@ -29,6 +30,7 @@ def build_outcome_line(
     record_id: str,
     numeric_verdict: str | None,
     quality_score: int = 4,
+    failure_kind: JudgingFailureKind = "json_invalid",
 ) -> JsonObject:
     judgement = (
         None
@@ -52,7 +54,7 @@ def build_outcome_line(
         raw_text="원문",
         judgement=judgement,
         failure=(
-            JudgingFailure(kind="json_invalid", detail="깨짐")
+            JudgingFailure(kind=failure_kind, detail="깨짐")
             if judgement is None
             else None
         ),
@@ -114,3 +116,20 @@ def test_render_summary_markdown_shows_rates_and_quality_mean() -> None:
     assert "| C1 | 100.0% | 1 | 0 | 0 |" in markdown
     assert "| C4 | - | 0 | 0 | 1 |" in markdown
     assert "Q 평균: 5.0" in markdown
+
+
+def test_build_eval_summary_counts_unusable_reply_failures_by_kind() -> None:
+    summary = build_eval_summary(
+        run_dir="run",
+        experiment_id="experiment",
+        selected_ids={"q1", "q2", "q3"},
+        generation_lines=[],
+        judgement_lines=[
+            build_outcome_line("q1", None, failure_kind="reply_unusable"),
+            build_outcome_line("q2", None),
+        ],
+    )
+    judging = summary["judging"]
+    assert judging["failed_rows"] == 2
+    assert judging["failure_kind_counts"] == {"json_invalid": 1, "reply_unusable": 1}
+    assert judging["not_judged_rows"] == 1

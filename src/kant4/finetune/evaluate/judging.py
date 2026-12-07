@@ -18,6 +18,7 @@ from kant4.finetune.evaluate.judge_prompt_text import (
     NUMERIC_MATCH_KEY,
     QUALITY_KEY,
 )
+from kant4.model_client.transports import ChatResponseFormatError
 from kant4.shared_model.interfaces import Judge
 from kant4.shared_model.types import GenConfig, ModelInput, ModelRef, ModelResponse
 
@@ -29,7 +30,10 @@ FENCED_JSON_PATTERN = re.compile(
 logger = logging.getLogger(__name__)
 
 CriterionVerdict = Literal["pass", "fail", "na"]
-JudgingFailureKind = Literal["empty_reply", "json_invalid", "schema_invalid"]
+JudgingFailureKind = Literal[
+    "empty_reply", "json_invalid", "schema_invalid", "reply_unusable"
+]
+JudgingResponseStatus = Literal["completed", "truncated", "unusable"]
 
 
 class CriterionJudgement(BaseModel):
@@ -71,7 +75,7 @@ class JudgingOutcome(BaseModel):
     judge_model: ModelRef
     prompt_version: str
     input_hash: str
-    response_status: Literal["completed", "truncated"]
+    response_status: JudgingResponseStatus
     raw_text: str
     judgement: AnswerJudgement | None
     failure: JudgingFailure | None
@@ -138,6 +142,32 @@ def build_judging_outcome(
     )
 
 
+def build_unusable_reply_outcome(
+    answer: AnswerToJudge,
+    judge_model: ModelRef,
+    model_input: ModelInput,
+    error: ChatResponseFormatError,
+) -> JudgingOutcome:
+    logger.warning(
+        "%s 응답 사용 불가: record_id=%s error=%s",
+        JUDGE_ACTION,
+        answer.record_id,
+        type(error).__name__,
+    )
+    return JudgingOutcome(
+        record_id=answer.record_id,
+        judge_model=judge_model,
+        prompt_version=model_input.prompt_version,
+        input_hash=model_input.input_hash,
+        response_status="unusable",
+        raw_text="",
+        judgement=None,
+        failure=JudgingFailure(
+            kind="reply_unusable", detail=f"{type(error).__name__}: {error.message}"
+        ),
+    )
+
+
 async def judge_answer(
     judge: Judge,
     answer: AnswerToJudge,
@@ -145,5 +175,8 @@ async def judge_answer(
     gen_config: GenConfig,
 ) -> JudgingOutcome:
     model_input = build_judge_model_input(answer, metrics_document)
-    response = await judge.request_judgement(model_input, gen_config)
+    try:
+        response = await judge.request_judgement(model_input, gen_config)
+    except ChatResponseFormatError as error:
+        return build_unusable_reply_outcome(answer, judge.model_ref, model_input, error)
     return build_judging_outcome(answer, judge.model_ref, model_input, response)

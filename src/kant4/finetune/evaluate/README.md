@@ -41,10 +41,11 @@
 
 ### 2.4 평가할 실행 폴더 조건
 
-아래를 모두 만족해야 평가한다. 아니면 5번 셀 결과의 `rejected_run_dirs` 에 이유가 나오고 그 폴더는 건너뛴다. `lora_sft.ipynb` 를 끝까지 돌린 폴더는 모두 만족한다.
+아래를 모두 만족해야 평가한다. 아니면 5번 셀 결과의 `rejected_run_dirs` 에 이유가 나오고 그 폴더는 건너뛴다. 지금 브랜치와 같은 모델 프롬프트로 `lora_sft.ipynb` 를 끝까지 돌린 폴더는 모두 만족한다.
 
 - `run_manifest.json` 의 `status` 가 `completed` 이고 `training_steps` 가 `total_steps` 이상
 - `dataset_manifest.json` 이 있음
+- `dataset_manifest.json` 의 학습 프롬프트 기록 `prompt_version` · `system_instruction_sha256` · `clarification_message_sha256` 이 셋 다 있고, 지금 코드 값(학습 코드가 쓰는 `PROMPT_VERSION` · 모델 지시문 해시 · 되묻기 고정 문구 해시)과 같음. 다르거나 없으면 이유에 키마다 `학습 <값> / 지금 코드 <값>` 이 나온다. 학습과 다른 프롬프트로 생성하지 않게 하려는 조건이다. 학습 때 프롬프트가 든 브랜치를 `REPO_BRANCH` 로 쓰거나 다시 학습한다
 - `final_adapter/` 에 어댑터 · 토크나이저 파일이 있음
 
 ### 2.5 dev 셋 형식
@@ -60,6 +61,11 @@ JSONL 한 줄이 한 문항이다.
 | `doc_id` · `source` · `company` · `doc_type` · `title` · `pages` · `chunk_id` · `clarification` | 선택 | 학습 데이터와 같은 뜻. 프롬프트 머리줄과 되묻기 대화에 쓴다 |
 
 필드 이름이 다르면 설정의 `field_mapping` 에 `{"원본 이름": "위 이름"}` 으로 적는다. 형식이 틀린 행이 하나라도 있으면 5번 셀이 행 번호를 보여 주고 멈춘다(평가 셋이 조용히 줄지 않게).
+
+5번 셀은 행마다 학습과 같은 함수(`build_prompt_messages`)로 프롬프트를 조립해 본다. 학습 데이터 준비가 빼던 행도 같은 이유로 멈추고, 메시지에 행 번호 · 사유 코드 · 상세가 나온다.
+
+- `unconfirmed_source`: `source` 가 `.md` 가 아니거나 파일 이름에 쓸 수 없는 문자가 있음. `source` 가 없으면 `company` · `doc_type` 이 비었거나 같은 문제가 있음
+- `invalid_clarification`: `clarification` 이 `null` 도 `assistant` · `user_reply` 두 키 객체도 아니거나, 두 값 중 빈 값이 있거나, `assistant` 가 고정 되묻기 문구와 다름
 
 ## 3. 설정 셀 (1번)
 
@@ -104,6 +110,7 @@ JSONL 한 줄이 한 문항이다.
 
 - 처음: `max_eval_rows=5` 로 1~8 을 돌려 결과 폴더가 생기는지 본 뒤 `None` 으로 바꿔 다시 돌린다.
 - 중간에 끊겼을 때: 같은 설정으로 다시 돌린다. 6 · 7 번은 이미 기록된 `id` 를 건너뛰고 이어 한다.
+- 7 번 결과의 `rerun_needed_rows` 가 0 보다 크면: 일시적 오류로 채점하지 못한 행이 남았다. 7 번을 다시 실행한다(6장).
 - 채점만 다시: 1~5 → 7 → 8. 7 번은 `generations.jsonl` 을 파일에서 읽는다. 채점 모델이나 프롬프트를 바꿨다면 `eval_dirname` 을 새 이름(예: `evaluation/dev-judge2`)으로 바꾼다. 같은 파일에 다른 채점 결과가 섞이면 7 번이 멈춘다.
 
 ## 5. 결과 파일 (`<실행 폴더>/evaluation/dev/`)
@@ -129,7 +136,7 @@ JSONL 한 줄이 한 문항이다.
 |---|---|
 | `run_dir` · `experiment_id` | 평가한 실행 폴더와 학습 실행 ID |
 | `dev` | dev 경로 · sha256 · 전체 행 수 · 평가 행 수 · `max_eval_rows` · `field_mapping` |
-| `generation_config` | 생성에 쓴 설정. `defaulted_keys` 는 `run_manifest.json` 에 없어 기본값을 쓴 키 |
+| `generation_config` | 생성에 쓴 설정. `defaulted_keys` 는 `run_manifest.json` 에 없어 기본값을 쓴 키. `training_prompt` 는 학습 · 생성에 쓴 `prompt_version` · `system_instruction_sha256` · `clarification_message_sha256`(2.4 에서 학습 기록과 같다고 확인한 값) |
 | `judge` | 채점 모델(`model_ref`) · 호출 방식 · `prompt_version` · 토큰 상한 · 온도 |
 | `metrics_document_sha256` | 채점에 쓴 지표 문서의 해시 |
 | `code_git_commit` | 평가 코드 커밋 |
@@ -141,19 +148,26 @@ JSONL 한 줄이 한 문항이다.
 
 ### `judgements.jsonl` (한 줄 = 한 문항)
 
-- `record_id`, 채점 모델 `judge_model`, `prompt_version`, 채점 입력 해시 `input_hash`, 채점 응답 원문 `raw_text`
+- `record_id`, 채점 모델 `judge_model`, `prompt_version`, 채점 입력 해시 `input_hash`, 응답 상태 `response_status`(`completed` · `truncated` · `unusable`), 채점 응답 원문 `raw_text`
 - `judgement`: C1~C4 는 각각 `evidence`(근거) · `verdict`(pass/fail/na) · `reason`, Q 는 `evidence` · `score`
-- `failure`: 채점 응답을 해석하지 못했을 때 `kind`(`empty_reply` · `json_invalid` · `schema_invalid`)와 `detail`. 이때 `judgement` 는 `null`
+- `failure`: 채점하지 못했을 때 `kind` 와 `detail`. 이때 `judgement` 는 `null`
+  - `empty_reply` · `json_invalid` · `schema_invalid`: 응답은 받았지만 채점 JSON 으로 해석하지 못함
+  - `reply_unusable`: 채점 서버 응답에 쓸 내용이 없음(추론형 모델이 토큰 상한을 추론에 다 써 빈 `content`, 거절로 `content: null`, `finish_reason` 이 `stop` · `length` 가 아님 등). `detail` 에 오류 이름과 메시지, `raw_text` 는 빈 문자열, `response_status` 는 `unusable`. 같은 행은 다시 보내도 같은 결과라 기록하고 넘어간다. 빈 응답이 많으면 `judge_max_new_tokens` 를 늘리고 `eval_dirname` 을 바꿔 다시 채점한다
 
 ## 6. 멈추는 경우
 
 | 셀 | 원인 | 할 일 |
 |---|---|---|
-| 5 | dev 형식 오류 · `id` 누락이나 중복 | 메시지의 행 번호를 dev 담당자에게 알린다 |
-| 5 | 평가할 수 있는 실행 폴더가 하나도 없음 | `rejected_run_dirs` 의 이유를 보고 경로 · 권한을 확인한다 |
+| 5 | dev 형식 오류 · `id` 누락이나 중복 · 학습 프롬프트를 조립할 수 없는 행(2.5) | 메시지의 행 번호 · 사유 코드를 dev 담당자에게 알린다 |
+| 5 | 평가할 수 있는 실행 폴더가 하나도 없음 | `rejected_run_dirs` 의 이유를 보고 경로 · 권한 · 학습 프롬프트 버전(2.4)을 확인한다 |
 | 7 | `judge_model_name` 이 비어 있음 | 설정 셀을 채운다 |
-| 7 | 채점 서버 호출이 재시도 뒤에도 실패(키 · 주소 · 속도 제한 · 빈 응답) | 원인을 고치고 7 번을 다시 실행한다. 이미 쓴 줄은 남는다 |
+| 7 | 채점 서버가 설정 문제로 요청을 거절(`JudgeSettingsRejectedError`: 키 인증 실패 401 · 403, 잘못된 모델 이름 · 주소 · 온도 400 · 404) | 모든 행이 같이 실패하므로 그 자리에서 멈추고 남은 요청을 보내지 않는다. 키 · `judge_base_url` · `judge_model_name` · `judge_temperature` 를 고치고 7 번을 다시 실행한다. 이미 쓴 줄은 남는다 |
 | 7 | 같은 결과 폴더에 다른 채점 모델 · 프롬프트 결과가 있음 | `eval_dirname` 을 바꾼다 |
+
+7 번이 멈추지 않고 넘어가는 경우
+
+- 일시적 오류(속도 제한 429 · 시간 초과 · 서버 오류 5xx · 연결 실패, 재시도 뒤에도 실패): 그 행은 기록하지 않고 미채점으로 남긴다. 다른 행 채점은 계속한다. 결과의 `rerun_needed_rows` 에 남은 행 수, `rerun_error` 에 대표 오류가 나온다. 7 번을 다시 실행하면 그 행부터 채점한다. 429 가 반복되면 `judge_max_concurrency` 를 줄인다
+- 응답에 쓸 내용이 없음: `failure.kind` = `reply_unusable` 로 기록하고 계속한다(5장). 다시 실행해도 기록된 행이라 다시 보내지 않는다
 
 ## 7. 코드 지도
 

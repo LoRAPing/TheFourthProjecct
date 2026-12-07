@@ -1,5 +1,7 @@
+import asyncio
 import dataclasses
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -8,11 +10,21 @@ from kant4.finetune.evaluate.eval_storage import append_jsonl_record, read_jsonl
 from kant4.finetune.evaluate.experiment_loader import EvalTarget
 from kant4.finetune.evaluate.judging_runner import (
     JudgementMismatchError,
+    JudgeSettingsRejectedError,
     build_answer_to_judge,
     judge_all_targets,
 )
+from kant4.finetune.train.jsonl_source import JsonObject
 from kant4.model_client.judge import TransportBackedJudge
-from kant4.model_client.transports import ChatReply, FakeChatTransport
+from kant4.model_client.transports import (
+    ChatAuthenticationError,
+    ChatRateLimitError,
+    ChatReply,
+    ChatRequest,
+    ChatResponseFormatError,
+    FakeChatTransport,
+)
+from kant4.shared_model.errors import ModelCallError
 from kant4.shared_model.types import GenConfig, ModelRef, ModelRole
 from tests.finetune.evaluate.builders import (
     SAMPLE_METRICS_DOCUMENT,
@@ -36,6 +48,24 @@ def build_judge(
     judge = TransportBackedJudge(
         transport,
         ModelRef(role=ModelRole.JUDGE, model_name=model_name),
+        JUDGE_TIMEOUT_SECONDS,
+    )
+    return judge, transport
+
+
+def build_failing_judge(
+    failing_record_ids: set[str], make_error: Callable[[], ModelCallError]
+) -> tuple[TransportBackedJudge, FakeChatTransport]:
+    def reply_or_raise(request: ChatRequest) -> ChatReply:
+        user_prompt = request.messages[-1].content
+        if any(f"{record_id} 답변" in user_prompt for record_id in failing_record_ids):
+            raise make_error()
+        return ChatReply(text=build_judgement_reply_text())
+
+    transport = FakeChatTransport(reply_rule=reply_or_raise)
+    judge = TransportBackedJudge(
+        transport,
+        ModelRef(role=ModelRole.JUDGE, model_name="judge-model"),
         JUDGE_TIMEOUT_SECONDS,
     )
     return judge, transport
@@ -146,3 +176,157 @@ def test_build_answer_to_judge_uses_plain_reference_answer() -> None:
     assert answer.reference_answer == "1조원"
     assert answer.passage == record.context
     assert answer.model_answer == "모델 답"
+
+
+def read_judged_lines_by_id(target: EvalTarget) -> dict[str, JsonObject]:
+    return {
+        str(line["record_id"]): line
+        for line in read_jsonl_records(target.eval_paths.judgements_path)
+    }
+
+
+async def test_judge_all_targets_records_unusable_reply_and_judges_other_rows(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    write_generations(target, ["q1", "q2", "q3"])
+    judge, _ = build_failing_judge(
+        {"q2"}, lambda: ChatResponseFormatError("생성 응답 형식이 맞지 않는다")
+    )
+    records = [build_qa_record(record_id) for record_id in ("q1", "q2", "q3")]
+    reports = await judge_all_targets(
+        build_eval_inputs([target], records), judge, GEN_CONFIG, SAMPLE_METRICS_DOCUMENT
+    )
+    lines_by_id = read_judged_lines_by_id(target)
+    assert sorted(lines_by_id) == ["q1", "q2", "q3"]
+    unusable_line = lines_by_id["q2"]
+    assert unusable_line["judgement"] is None
+    assert unusable_line["raw_text"] == ""
+    assert unusable_line["response_status"] == "unusable"
+    assert unusable_line["prompt_version"] == lines_by_id["q1"]["prompt_version"]
+    assert unusable_line["judge_model"] == lines_by_id["q1"]["judge_model"]
+    assert unusable_line["input_hash"]
+    failure = unusable_line["failure"]
+    assert isinstance(failure, dict)
+    assert failure["kind"] == "reply_unusable"
+    assert "생성 응답 형식이 맞지 않는다" in str(failure["detail"])
+    assert lines_by_id["q1"]["failure"] is None
+    assert lines_by_id["q3"]["failure"] is None
+    assert reports[0].newly_judged == 3
+    assert reports[0].newly_failed == 1
+    assert reports[0].rerun_needed_rows == 0
+
+
+async def test_judge_all_targets_leaves_transient_failure_unjudged_for_rerun(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    write_generations(target, ["q1", "q2", "q3"])
+    records = [build_qa_record(record_id) for record_id in ("q1", "q2", "q3")]
+    busy_judge, _ = build_failing_judge(
+        {"q2"}, lambda: ChatRateLimitError("요청 한도를 넘었다")
+    )
+    first_reports = await judge_all_targets(
+        build_eval_inputs([target], records),
+        busy_judge,
+        GEN_CONFIG,
+        SAMPLE_METRICS_DOCUMENT,
+    )
+    assert sorted(read_judged_lines_by_id(target)) == ["q1", "q3"]
+    assert first_reports[0].newly_judged == 2
+    assert first_reports[0].rerun_needed_rows == 1
+    assert first_reports[0].rerun_error == "ChatRateLimitError: 요청 한도를 넘었다"
+    rerun_judge, rerun_transport = build_judge([build_judgement_reply_text()])
+    rerun_reports = await judge_all_targets(
+        build_eval_inputs([target], records),
+        rerun_judge,
+        GEN_CONFIG,
+        SAMPLE_METRICS_DOCUMENT,
+    )
+    assert sorted(read_judged_lines_by_id(target)) == ["q1", "q2", "q3"]
+    assert len(rerun_transport.received_requests) == 1
+    assert "q2 답변" in rerun_transport.received_requests[0].messages[-1].content
+    assert rerun_reports[0].already_judged == 2
+    assert rerun_reports[0].rerun_needed_rows == 0
+    assert rerun_reports[0].rerun_error is None
+
+
+async def test_judge_all_targets_stops_on_rejected_settings_and_keeps_written_lines(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    write_generations(target, ["q1", "q2"])
+    judge, _ = build_failing_judge(
+        {"q2"}, lambda: ChatAuthenticationError("인증에 실패했다")
+    )
+    records = [build_qa_record("q1"), build_qa_record("q2")]
+    with pytest.raises(JudgeSettingsRejectedError, match="ChatAuthenticationError"):
+        await judge_all_targets(
+            build_eval_inputs([target], records),
+            judge,
+            GEN_CONFIG,
+            SAMPLE_METRICS_DOCUMENT,
+        )
+    assert sorted(read_judged_lines_by_id(target)) == ["q1"]
+
+
+async def test_judge_all_targets_sends_no_more_requests_after_rejected_settings(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    record_ids = ["q1", "q2", "q3"]
+    write_generations(target, record_ids)
+    judge, transport = build_failing_judge(
+        set(record_ids), lambda: ChatAuthenticationError("인증에 실패했다")
+    )
+    records = [build_qa_record(record_id) for record_id in record_ids]
+    with pytest.raises(JudgeSettingsRejectedError):
+        await judge_all_targets(
+            build_eval_inputs([target], records, judge_max_concurrency=1),
+            judge,
+            GEN_CONFIG,
+            SAMPLE_METRICS_DOCUMENT,
+        )
+    assert len(transport.received_requests) == 1
+    assert read_jsonl_records(target.eval_paths.judgements_path) == []
+
+
+class RejectWhileFirstRowPendingTransport:
+    def __init__(self) -> None:
+        self.first_row_sent = asyncio.Event()
+        self.rejection_raised = asyncio.Event()
+        self.received_requests: list[ChatRequest] = []
+
+    async def send_chat_request(self, request: ChatRequest) -> ChatReply:
+        self.received_requests.append(request)
+        if "q1 답변" in request.messages[-1].content:
+            self.first_row_sent.set()
+            await self.rejection_raised.wait()
+            return ChatReply(text=build_judgement_reply_text())
+        await self.first_row_sent.wait()
+        asyncio.get_running_loop().call_soon(self.rejection_raised.set)
+        raise ChatAuthenticationError("인증에 실패했다")
+
+
+async def test_judge_all_targets_records_pending_row_after_rejected_settings(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    record_ids = ["q1", "q2", "q3"]
+    write_generations(target, record_ids)
+    transport = RejectWhileFirstRowPendingTransport()
+    judge = TransportBackedJudge(
+        transport,
+        ModelRef(role=ModelRole.JUDGE, model_name="judge-model"),
+        JUDGE_TIMEOUT_SECONDS,
+    )
+    records = [build_qa_record(record_id) for record_id in record_ids]
+    with pytest.raises(JudgeSettingsRejectedError, match="이번에 채점한 1행"):
+        await judge_all_targets(
+            build_eval_inputs([target], records, judge_max_concurrency=2),
+            judge,
+            GEN_CONFIG,
+            SAMPLE_METRICS_DOCUMENT,
+        )
+    assert sorted(read_judged_lines_by_id(target)) == ["q1"]
+    assert len(transport.received_requests) == 2

@@ -1,5 +1,5 @@
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -9,6 +9,10 @@ from kant4.finetune.evaluate.eval_storage import (
     EvalPaths,
     EvalStorageError,
     build_eval_paths,
+)
+from kant4.finetune.train.chat_tokenization import compute_system_instruction_sha256
+from kant4.finetune.train.conversation_turns import (
+    compute_clarification_message_sha256,
 )
 from kant4.finetune.train.hub_publishing import find_missing_final_model_files
 from kant4.finetune.train.manifests import (
@@ -25,6 +29,7 @@ from kant4.finetune.train.settings import (
     DatasetType,
     SftRunSettings,
 )
+from kant4.rag.prompting import PROMPT_VERSION
 
 COMPLETED_RUN_STATUS = "completed"
 DEFAULTED_GENERATION_KEYS = (
@@ -34,6 +39,12 @@ DEFAULTED_GENERATION_KEYS = (
     "min_new_tokens",
 )
 MANIFEST_READ_ERRORS = (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError)
+
+
+class TrainingPromptRecord(TypedDict):
+    prompt_version: str
+    system_instruction_sha256: str
+    clarification_message_sha256: str
 
 
 class GenerationConfigRecord(TypedDict):
@@ -50,6 +61,7 @@ class GenerationConfigRecord(TypedDict):
     min_new_tokens: int
     do_sample: bool
     defaulted_keys: list[str]
+    training_prompt: TrainingPromptRecord
 
 
 @dataclass(frozen=True)
@@ -118,8 +130,46 @@ def build_generation_settings(
     )
 
 
+def build_current_training_prompt_record() -> TrainingPromptRecord:
+    return TrainingPromptRecord(
+        prompt_version=PROMPT_VERSION,
+        system_instruction_sha256=compute_system_instruction_sha256(),
+        clarification_message_sha256=compute_clarification_message_sha256(),
+    )
+
+
+def describe_training_prompt_differences(
+    dataset_manifest: Mapping[str, object], current_prompt: Mapping[str, object]
+) -> list[str]:
+    differences: list[str] = []
+    for prompt_key, current_value in current_prompt.items():
+        recorded_value = dataset_manifest.get(prompt_key)
+        if recorded_value == current_value:
+            continue
+        recorded_text = "기록 없음" if recorded_value is None else repr(recorded_value)
+        differences.append(
+            f"{prompt_key}: 학습 {recorded_text} / 지금 코드 {current_value!r}"
+        )
+    return differences
+
+
+def require_training_prompt_match(
+    dataset_manifest: DatasetManifest,
+) -> TrainingPromptRecord:
+    current_prompt = build_current_training_prompt_record()
+    differences = describe_training_prompt_differences(dataset_manifest, current_prompt)
+    if differences:
+        raise RunDirNotEvaluableError(
+            "dataset_manifest 의 학습 프롬프트가 지금 코드와 다르다("
+            + "; ".join(differences)
+            + "). 지금 코드로 생성하면 학습과 다른 프롬프트가 된다. 학습 때와 "
+            "같은 프롬프트가 든 브랜치를 REPO_BRANCH 로 쓰거나 다시 학습한다."
+        )
+    return current_prompt
+
+
 def build_generation_config_record(
-    settings: SftRunSettings,
+    settings: SftRunSettings, training_prompt: TrainingPromptRecord
 ) -> GenerationConfigRecord:
     return GenerationConfigRecord(
         model_id=settings.model_id,
@@ -135,6 +185,7 @@ def build_generation_config_record(
         min_new_tokens=settings.min_new_tokens,
         do_sample=False,
         defaulted_keys=list(DEFAULTED_GENERATION_KEYS),
+        training_prompt=training_prompt,
     )
 
 
@@ -165,6 +216,7 @@ def read_eval_manifests(run_dir: Path) -> tuple[RunManifest, DatasetManifest]:
 def load_eval_target(run_dir: Path, dev_path: str, eval_dirname: str) -> EvalTarget:
     run_manifest, dataset_manifest = read_eval_manifests(run_dir)
     dataset_type = read_dataset_type(dataset_manifest["dataset_type"])
+    training_prompt = require_training_prompt_match(dataset_manifest)
     try:
         require_completed_training(run_manifest)
         generation_settings = build_generation_settings(
@@ -179,7 +231,9 @@ def load_eval_target(run_dir: Path, dev_path: str, eval_dirname: str) -> EvalTar
         experiment_id=run_manifest["experiment_id"],
         final_adapter_dir=require_final_adapter(run_dir),
         generation_settings=generation_settings,
-        generation_config=build_generation_config_record(generation_settings),
+        generation_config=build_generation_config_record(
+            generation_settings, training_prompt
+        ),
         eval_paths=build_eval_paths(run_dir, eval_dirname),
     )
 
