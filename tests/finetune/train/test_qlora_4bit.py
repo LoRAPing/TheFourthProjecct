@@ -13,6 +13,7 @@ from transformers import PreTrainedTokenizerBase, PreTrainedTokenizerFast
 from kant4.finetune.train import (
     answer_generation,
     model_setup,
+    optimizer_comparison,
     qlora_4bit,
     smoke_pipeline,
 )
@@ -26,6 +27,7 @@ from kant4.finetune.train.model_setup import (
     TrainingSession,
     WeightIdentity,
 )
+from kant4.finetune.train.optimizer_comparison import OptimizerComparison
 from kant4.finetune.train.qlora_4bit import (
     Nf4QuantizationReport,
     build_nf4_actual_config,
@@ -34,6 +36,7 @@ from kant4.finetune.train.qlora_4bit import (
     is_nf4_bf16_report,
     record_nf4_loaded_model,
     resume_nf4_run,
+    run_nf4_optimizer_comparison,
     use_nf4_loading_path,
 )
 from kant4.finetune.train.session_check import PeakVramReading, SessionReport
@@ -69,6 +72,9 @@ REPLACED_ATTRIBUTES = (
     (smoke_pipeline, "TRAINING_METHOD"),
     (smoke_pipeline, "record_loaded_model"),
     (smoke_pipeline, "build_profile_run_label"),
+    (optimizer_comparison, "build_actual_config"),
+    (optimizer_comparison, "record_loaded_model"),
+    (optimizer_comparison, "build_profile_run_label"),
 )
 ORIGINAL_ATTRIBUTE_VALUES = [
     getattr(module, attribute_name) for module, attribute_name in REPLACED_ATTRIBUTES
@@ -78,6 +84,9 @@ NF4_ATTRIBUTE_VALUES = (
     qlora_4bit.load_nf4_base_model,
     build_nf4_actual_config,
     "4bit QLoRA SFT",
+    record_nf4_loaded_model,
+    build_nf4_profile_run_label,
+    build_nf4_actual_config,
     record_nf4_loaded_model,
     build_nf4_profile_run_label,
 )
@@ -117,7 +126,7 @@ def read_current_attribute_values() -> list[object]:
     ]
 
 
-def test_use_nf4_loading_path_swaps_six_attributes_and_restores_them() -> None:
+def test_use_nf4_loading_path_swaps_nine_attributes_and_restores_them() -> None:
     with use_nf4_loading_path():
         assert read_current_attribute_values() == list(NF4_ATTRIBUTE_VALUES)
 
@@ -128,6 +137,31 @@ def test_use_nf4_loading_path_restores_attributes_after_error() -> None:
     with pytest.raises(KeyError), use_nf4_loading_path():
         raise KeyError("boom")
 
+    assert read_current_attribute_values() == ORIGINAL_ATTRIBUTE_VALUES
+
+
+def test_run_nf4_optimizer_comparison_runs_comparison_inside_nf4_path(
+    monkeypatch: pytest.MonkeyPatch,
+    smoke_settings: SftRunSettings,
+    prepared: PreparedData,
+    session_report_stub: SessionReport,
+    tiny_chat_tokenizer: PreTrainedTokenizerFast,
+) -> None:
+    observed_attribute_values: list[list[object]] = []
+    fake_comparison = cast(OptimizerComparison, {"experiments": []})
+
+    def record_comparison_call(*comparison_arguments: object) -> OptimizerComparison:
+        observed_attribute_values.append(read_current_attribute_values())
+        return fake_comparison
+
+    monkeypatch.setattr(qlora_4bit, "run_optimizer_comparison", record_comparison_call)
+
+    comparison = run_nf4_optimizer_comparison(
+        smoke_settings, tiny_chat_tokenizer, prepared, session_report_stub, None
+    )
+
+    assert comparison is fake_comparison
+    assert observed_attribute_values == [list(NF4_ATTRIBUTE_VALUES)]
     assert read_current_attribute_values() == ORIGINAL_ATTRIBUTE_VALUES
 
 

@@ -7,7 +7,7 @@ from typing import cast
 import torch
 from transformers import PreTrainedModel, PreTrainedTokenizerBase
 
-from . import answer_generation, model_setup, smoke_pipeline
+from . import answer_generation, model_setup, optimizer_comparison, smoke_pipeline
 from .answer_generation import GenerationResult
 from .hub_publishing import configure_hub_timeout
 from .jsonl_source import JsonValue
@@ -22,6 +22,7 @@ from .model_setup import (
     reject_unsupported_sequence_length,
 )
 from .oom_search import is_out_of_memory_error
+from .optimizer_comparison import OptimizerComparison, run_optimizer_comparison
 from .session_check import SessionReport, read_peak_vram
 from .settings import ActualConfig, SftRunSettings, TrainProfile, build_actual_config
 from .smoke_pipeline import (
@@ -191,6 +192,9 @@ NF4_LOADING_REPLACEMENTS: tuple[tuple[ModuleType, str, object], ...] = (
     (smoke_pipeline, "TRAINING_METHOD", TRAINING_METHOD_4BIT),
     (smoke_pipeline, "record_loaded_model", record_nf4_loaded_model),
     (smoke_pipeline, "build_profile_run_label", build_nf4_profile_run_label),
+    (optimizer_comparison, "build_actual_config", build_nf4_actual_config),
+    (optimizer_comparison, "record_loaded_model", record_nf4_loaded_model),
+    (optimizer_comparison, "build_profile_run_label", build_nf4_profile_run_label),
 )
 
 
@@ -217,6 +221,19 @@ def run_nf4_profile_attempt(
 ) -> ProfileAttemptResult:
     with use_nf4_loading_path():
         return run_profile_attempt(settings, tokenizer, prepared, environment)
+
+
+def run_nf4_optimizer_comparison(
+    settings: SftRunSettings,
+    tokenizer: PreTrainedTokenizerBase,
+    prepared: PreparedData,
+    session_report: SessionReport,
+    attempt_result: ProfileAttemptResult | None,
+) -> OptimizerComparison:
+    with use_nf4_loading_path():
+        return run_optimizer_comparison(
+            settings, tokenizer, prepared, session_report, attempt_result
+        )
 
 
 def find_resume_run_manifest_path(
