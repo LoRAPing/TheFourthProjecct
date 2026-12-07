@@ -2,6 +2,7 @@ import pytest
 
 from kant4.model_client.transports import count_whitespace_tokens
 from kant4.rag.indexing import DocumentChunker
+from kant4.rag.indexing.chunker import split_row_into_cells
 from kant4.shared_model.errors import IngestError, InvalidInputError
 from kant4.shared_model.types import SourceDocument
 
@@ -380,3 +381,205 @@ def test_split_document_treats_a_hash_line_with_a_space_as_an_empty_heading() ->
     )
     assert len(chunks) == 1
     assert chunks[0].title is None
+
+
+LONG_ROW_LIMIT = 20
+LONG_ROW_CELL_COUNT = 30
+ESCAPED_PIPE = chr(92) + "|"
+LONG_ROW_HEADER_LINES = ["| 가 | 나 |", "| --- | --- |"]
+HEADER_CELL_LIMIT = 28
+PAIR_CELL_LIMIT = 36
+PERIOD_CELL_LIMIT = 8
+PERIOD_HEADER_LIMIT = 22
+PERIOD_CELL = "가 나 다 라 마 바 사 아. 자"
+
+
+def build_row(cells: list[str]) -> str:
+    return "| " + " | ".join(cells) + " |"
+
+
+def collect_cells(texts: list[str]) -> list[str]:
+    return [
+        cell.strip()
+        for text in texts
+        for line in text.split("\n")
+        for cell in split_row_into_cells(line)
+    ]
+
+
+def test_split_document_cuts_long_single_row_at_cell_boundaries() -> None:
+    cells = [f"셀{number}" for number in range(LONG_ROW_CELL_COUNT)]
+    chunks = build_chunker(LONG_ROW_LIMIT).split_document(
+        build_document(build_row(cells))
+    )
+    assert len(chunks) > 1
+    assert all(
+        count_whitespace_tokens(chunk.text) <= LONG_ROW_LIMIT for chunk in chunks
+    )
+    assert all(
+        chunk.text.startswith("|") and chunk.text.endswith("|") for chunk in chunks
+    )
+    assert collect_cells([chunk.text for chunk in chunks]) == cells
+
+
+def test_split_document_keeps_repeated_cells_of_long_row() -> None:
+    cells = ["", "**수준 1**", "**수준 2**", "**수준 3**", ""] * 12
+    chunks = build_chunker(LONG_ROW_LIMIT).split_document(
+        build_document("|" + "|".join(f" {cell} " for cell in cells) + "|")
+    )
+    assert len(chunks) > 1
+    assert all(
+        count_whitespace_tokens(chunk.text) <= LONG_ROW_LIMIT for chunk in chunks
+    )
+    assert collect_cells([chunk.text for chunk in chunks]) == cells
+
+
+def test_split_document_drops_header_when_cell_count_differs_from_row() -> None:
+    cells = [f"셀{number}" for number in range(LONG_ROW_CELL_COUNT)]
+    table_text = "\n".join([*LONG_ROW_HEADER_LINES, build_row(cells)])
+    chunks = build_chunker(LONG_ROW_LIMIT).split_document(build_document(table_text))
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert not any(line in chunk.text for line in LONG_ROW_HEADER_LINES)
+        assert count_whitespace_tokens(chunk.text) <= LONG_ROW_LIMIT
+    assert collect_cells([chunk.text for chunk in chunks]) == cells
+
+
+def build_words(prefix: str, word_count: int) -> str:
+    return " ".join(f"{prefix}{number}" for number in range(word_count))
+
+
+def test_split_document_attaches_only_header_cell_of_each_cut_cell() -> None:
+    cells = ["1분기 " + build_words("값", 11), "2002 " + build_words("억", 11)]
+    cells.append("비고 " + build_words("참", 11))
+    table_text = "\n".join(
+        ["| 분기 | 매출액 | 비고 |", "| --- | --- | --- |", build_row(cells)]
+    )
+    chunks = build_chunker(HEADER_CELL_LIMIT).split_document(build_document(table_text))
+    assert [chunk.text.split("\n") for chunk in chunks] == [
+        ["| 분기 |", "| --- |", build_row(cells[:1])],
+        ["| 매출액 |", "| --- |", build_row(cells[1:2])],
+        ["| 비고 |", "| --- |", build_row(cells[2:])],
+    ]
+
+
+def test_split_document_drops_header_when_header_cell_count_differs() -> None:
+    cells = [build_words(name, 9) for name in "가나다라"]
+    table_text = "\n".join(["| A | B | C |", "| --- | --- | --- |", build_row(cells)])
+    chunks = build_chunker(PAIR_CELL_LIMIT).split_document(build_document(table_text))
+    assert chunks
+    assert all("| A |" not in chunk.text for chunk in chunks)
+    assert collect_cells([chunk.text for chunk in chunks]) == cells
+
+
+def test_split_document_attaches_header_cells_of_consecutive_cells_in_order() -> None:
+    cells = [build_words(name, 9) for name in "가나다라"]
+    table_text = "\n".join(
+        [
+            "| A | B | C | D |",
+            "| --- | --- | --- | --- |",
+            build_row(cells),
+        ]
+    )
+    chunks = build_chunker(PAIR_CELL_LIMIT).split_document(build_document(table_text))
+    assert [chunk.text.split("\n") for chunk in chunks] == [
+        ["| A | B |", "| --- | --- |", build_row(cells[:2])],
+        ["| C | D |", "| --- | --- |", build_row(cells[2:])],
+    ]
+
+
+def test_split_document_cuts_oversized_cell_of_long_row_at_sentences() -> None:
+    sentence_cell = "첫째 문장 입니다. 둘째 문장 입니다. 셋째 문장 입니다."
+    cells = ["앞", sentence_cell, "뒤"]
+    chunks = build_chunker(SENTENCE_LIMIT).split_document(
+        build_document(build_row(cells))
+    )
+    assert all(
+        count_whitespace_tokens(chunk.text) <= SENTENCE_LIMIT for chunk in chunks
+    )
+    assert collect_words([chunk.text for chunk in chunks]) == (build_row(cells).split())
+
+
+def test_split_document_raises_ingest_error_when_one_cell_cannot_be_cut() -> None:
+    cells = ["앞", "끊을 곳 없는 아주 긴 칸 내용"]
+    with pytest.raises(IngestError, match="한 문장"):
+        build_chunker(SENTENCE_LIMIT).split_document(build_document(build_row(cells)))
+
+
+def test_split_document_keeps_row_within_limit_whole() -> None:
+    row = build_row(["가", "나", "다"])
+    chunks = build_chunker(LONG_ROW_LIMIT).split_document(build_document(row))
+    assert [chunk.text for chunk in chunks] == [row]
+
+
+def test_split_document_keeps_sentence_cut_of_long_row_under_header_table() -> None:
+    table_text = "\n".join([*LONG_ROW_HEADER_LINES, BREAK_TAG_ROW])
+    chunks = build_chunker(ROW_LIMIT).split_document(build_document(table_text))
+    assert collect_words([chunk.text for chunk in chunks]) == (
+        table_text.replace("<br>", "<br> ").split()
+    )
+
+
+def test_split_row_into_cells_keeps_escaped_pipe_inside_cell() -> None:
+    row = f"| 가{ESCAPED_PIPE}나 | 다 |  |"
+    assert split_row_into_cells(row) == [f" 가{ESCAPED_PIPE}나 ", " 다 ", "  "]
+
+
+def test_split_row_into_cells_rejects_row_ending_with_escaped_pipe() -> None:
+    assert split_row_into_cells(f"| 가 | 나{ESCAPED_PIPE}") == []
+
+
+def test_split_document_does_not_cut_long_row_at_escaped_pipe() -> None:
+    cells = [
+        f"셀{number}{ESCAPED_PIPE}값{number}" for number in range(LONG_ROW_CELL_COUNT)
+    ]
+    chunks = build_chunker(LONG_ROW_LIMIT).split_document(
+        build_document(build_row(cells))
+    )
+    assert len(chunks) > 1
+    assert collect_cells([chunk.text for chunk in chunks]) == cells
+
+
+def assert_period_row_cut_within_limit(text: str) -> list[str]:
+    chunks = build_chunker(PERIOD_CELL_LIMIT).split_document(build_document(text))
+    assert chunks
+    assert all(
+        count_whitespace_tokens(chunk.text) <= PERIOD_CELL_LIMIT for chunk in chunks
+    )
+    chunk_words = collect_words([chunk.text for chunk in chunks])
+    assert [word for word in chunk_words if word != "|"] == [
+        word for word in text.split() if word != "|"
+    ]
+    return [chunk.text for chunk in chunks]
+
+
+def test_split_document_cuts_single_row_with_period_in_cell_at_cells() -> None:
+    texts = assert_period_row_cut_within_limit(build_row(["앞", PERIOD_CELL, "뒤"]))
+    assert len(texts) > 1
+
+
+def test_split_document_cuts_headerless_table_row_with_period_in_cell() -> None:
+    table_text = "\n".join([build_row(["앞", "뒤"]), build_row(["앞", PERIOD_CELL])])
+    texts = assert_period_row_cut_within_limit(table_text)
+    assert len(texts) > 1
+
+
+def test_split_document_cuts_table_row_after_paragraph_with_period_in_cell() -> None:
+    text = "\n\n".join(["앞 설명 문장입니다", build_row(["앞", PERIOD_CELL, "뒤"])])
+    assert_period_row_cut_within_limit(text)
+
+
+def test_split_document_cuts_header_table_row_with_period_in_cell_by_header_cell() -> (
+    None
+):
+    long_cell = build_words("가", 21) + ". " + build_words("나", 5)
+    table_text = "\n".join(
+        ["| 분기 | 비고 |", "| --- | --- |", build_row(["1분기", long_cell])]
+    )
+    chunks = build_chunker(PERIOD_HEADER_LIMIT).split_document(
+        build_document(table_text)
+    )
+    assert chunks[0].text.split("\n") == ["| 분기 |", "| --- |", "| 1분기 |"]
+    assert all(
+        count_whitespace_tokens(chunk.text) <= PERIOD_HEADER_LIMIT for chunk in chunks
+    )
