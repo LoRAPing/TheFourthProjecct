@@ -1,6 +1,7 @@
 import ast
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -25,6 +26,7 @@ EXPECTED_SECTION_TITLES = [
 PACKAGE_SPEC_PATTERN = re.compile(r'"([^"]+)"')
 COLAB_FORM_COMMENT_PREFIX = "# @param"
 DRIVE_PATH = "/content/drive/MyDrive/TheFourthProjecct/finetune_runs/run"
+SAMPLE_REPO_BRANCH = "feat/finetuning-model-devaluation"
 
 
 def read_notebook(path: Path) -> dict[str, list[dict[str, object]]]:
@@ -149,8 +151,36 @@ class DriveRecorder:
         self.mounted_paths.append(mount_path)
 
 
+class GitRecorder:
+    def __init__(self, current_branch: str, pull_returncode: int = 0) -> None:
+        self.current_branch = current_branch
+        self.pull_returncode = pull_returncode
+        self.commands: list[list[str]] = []
+
+    def run(
+        self, command: list[str], **run_options: object
+    ) -> subprocess.CompletedProcess[str]:
+        self.commands.append(command)
+        if "rev-parse" in command:
+            return subprocess.CompletedProcess(command, 0, f"{self.current_branch}\n")
+        if "pull" in command:
+            return subprocess.CompletedProcess(
+                command, self.pull_returncode, "", "fatal: Not possible to fast-forward"
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def list_git_actions(self) -> list[str]:
+        return [
+            command[3] if command[1] == "-C" else command[1]
+            for command in self.commands
+        ]
+
+
 def run_repo_cell(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, run_dir: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    run_dir: str,
+    git_recorder: GitRecorder | None = None,
 ) -> DriveRecorder:
     drive_recorder = DriveRecorder()
     colab_module = ModuleType("google.colab")
@@ -160,10 +190,12 @@ def run_repo_cell(
     monkeypatch.setitem(sys.modules, "google", google_module)
     monkeypatch.setitem(sys.modules, "google.colab", colab_module)
     monkeypatch.setattr(sys, "path", list(sys.path))
+    recorder = git_recorder or GitRecorder(SAMPLE_REPO_BRANCH)
+    monkeypatch.setattr(subprocess, "run", recorder.run)
     cell_namespace: dict[str, object] = {
         "REPO_DIR": str(tmp_path),
         "REPO_URL": "unused",
-        "REPO_BRANCH": "unused",
+        "REPO_BRANCH": SAMPLE_REPO_BRANCH,
         "EVAL_SETTINGS": {"dev_path": "dev.jsonl", "run_dirs": (run_dir,)},
     }
     exec(read_code_cell_containing(NOTEBOOK_PATH, "git clone"), cell_namespace)
@@ -182,3 +214,48 @@ def test_repo_cell_skips_drive_when_no_setting_is_on_drive(
 ) -> None:
     drive_recorder = run_repo_cell(monkeypatch, tmp_path, str(tmp_path / "run"))
     assert drive_recorder.mounted_paths == []
+
+
+def test_repo_cell_pulls_existing_repo_on_same_branch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    git_recorder = GitRecorder(SAMPLE_REPO_BRANCH)
+    run_repo_cell(monkeypatch, tmp_path, DRIVE_PATH, git_recorder)
+    assert git_recorder.list_git_actions() == ["rev-parse", "pull"]
+    assert git_recorder.commands[-1] == [
+        "git",
+        "-C",
+        str(tmp_path),
+        "pull",
+        "--ff-only",
+    ]
+    assert f"{tmp_path}/src" in sys.path
+
+
+def test_repo_cell_stops_before_import_when_existing_repo_branch_differs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    git_recorder = GitRecorder("develop")
+    with pytest.raises(RuntimeError, match="런타임 연결 해제 및 삭제") as raised:
+        run_repo_cell(monkeypatch, tmp_path, DRIVE_PATH, git_recorder)
+    assert "'develop'" in str(raised.value)
+    assert git_recorder.list_git_actions() == ["rev-parse"]
+    assert f"{tmp_path}/src" not in sys.path
+
+
+def test_repo_cell_stops_when_existing_repo_cannot_fast_forward(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    git_recorder = GitRecorder(SAMPLE_REPO_BRANCH, pull_returncode=1)
+    with pytest.raises(RuntimeError, match="git pull --ff-only 실패"):
+        run_repo_cell(monkeypatch, tmp_path, DRIVE_PATH, git_recorder)
+    assert f"{tmp_path}/src" not in sys.path
+
+
+def test_repo_cell_clones_branch_when_repo_dir_is_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    git_recorder = GitRecorder(SAMPLE_REPO_BRANCH)
+    run_repo_cell(monkeypatch, tmp_path / "missing", DRIVE_PATH, git_recorder)
+    assert git_recorder.list_git_actions() == ["clone"]
+    assert SAMPLE_REPO_BRANCH in git_recorder.commands[0]
