@@ -11,6 +11,7 @@ from kant4.finetune.evaluate.rag.evaluation_types import (
     RunLabel,
     RunMeta,
 )
+from kant4.finetune.evaluate.rag.run_report import format_run_timestamp
 from kant4.model_client.factory import build_model_ref, select_generation_settings
 from kant4.rag.prompting import PROMPT_VERSION
 from kant4.shared_model.types import ModelRole
@@ -20,7 +21,6 @@ RUN_LABEL_ROLES: dict[RunLabel, ModelRole] = {
     RunLabel.BASE: ModelRole.BASE,
     RunLabel.TUNED: ModelRole.TUNED,
 }
-RUN_DATE_FORMAT = "%Y%m%d"
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ def find_generation_role(run_label: RunLabel) -> ModelRole:
 def build_default_run_name(
     run_label: RunLabel, split: EvaluationSplit, created_at: datetime
 ) -> str:
-    return f"{run_label.value}-{split.value}-{created_at.strftime(RUN_DATE_FORMAT)}"
+    return f"{run_label.value}-{split.value}-{format_run_timestamp(created_at)}"
 
 
 def check_session_store_ready(

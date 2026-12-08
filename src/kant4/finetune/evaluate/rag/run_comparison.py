@@ -1,8 +1,10 @@
+from datetime import datetime
 from pathlib import Path
 
 from kant4.finetune.evaluate.rag.errors import RunComparisonMismatchError
 from kant4.finetune.evaluate.rag.evaluation_types import (
     EvaluationRun,
+    EvaluationSplit,
     ItemEvaluation,
     MetricComparison,
     MetricName,
@@ -10,10 +12,17 @@ from kant4.finetune.evaluate.rag.evaluation_types import (
     RunLabel,
     ScoreState,
 )
-from kant4.finetune.evaluate.rag.run_report import JSON_INDENT, format_mean
+from kant4.finetune.evaluate.rag.run_report import (
+    JSON_INDENT,
+    create_new_output_directory,
+    format_mean,
+    format_run_timestamp,
+)
 
 COMPARISON_FILE_NAME = "comparison.json"
 COMPARISON_SUMMARY_FILE_NAME = "comparison.md"
+COMPARISON_NAME_PREFIX = "compare"
+COMPARISON_NAME_OPTION = "--name"
 DELTA_DIGITS = 3
 
 
@@ -93,6 +102,10 @@ def compare_runs(base: EvaluationRun, tuned: EvaluationRun) -> RunComparison:
     )
 
 
+def build_default_comparison_name(split: EvaluationSplit, created_at: datetime) -> str:
+    return f"{COMPARISON_NAME_PREFIX}-{split.value}-{format_run_timestamp(created_at)}"
+
+
 def format_delta(delta: float | None) -> str:
     return "-" if delta is None else f"{delta:+.{DELTA_DIGITS}f}"
 
@@ -123,8 +136,9 @@ def render_comparison_markdown(comparison: RunComparison) -> str:
 def write_comparison_files(
     comparison: RunComparison, output_root: Path, comparison_name: str
 ) -> Path:
-    comparison_directory = output_root / comparison_name
-    comparison_directory.mkdir(parents=True, exist_ok=True)
+    comparison_directory = create_new_output_directory(
+        output_root / comparison_name, COMPARISON_NAME_OPTION
+    )
     (comparison_directory / COMPARISON_FILE_NAME).write_text(
         comparison.model_dump_json(indent=JSON_INDENT), encoding="utf-8"
     )

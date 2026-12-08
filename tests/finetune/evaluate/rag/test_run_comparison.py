@@ -2,7 +2,10 @@ from pathlib import Path
 
 import pytest
 
-from kant4.finetune.evaluate.rag.errors import RunComparisonMismatchError
+from kant4.finetune.evaluate.rag.errors import (
+    OutputDirectoryExistsError,
+    RunComparisonMismatchError,
+)
 from kant4.finetune.evaluate.rag.evaluation_types import (
     EvaluationSplit,
     MetricName,
@@ -12,11 +15,12 @@ from kant4.finetune.evaluate.rag.evaluation_types import (
 from kant4.finetune.evaluate.rag.run_comparison import (
     COMPARISON_FILE_NAME,
     COMPARISON_SUMMARY_FILE_NAME,
+    build_default_comparison_name,
     compare_runs,
     render_comparison_markdown,
     write_comparison_files,
 )
-from tests.finetune.evaluate.rag.run_builders import build_run
+from tests.finetune.evaluate.rag.run_builders import CREATED_AT, build_run
 
 FAITHFULNESS = MetricName.FAITHFULNESS
 QUALITY = MetricName.QUALITY
@@ -121,3 +125,29 @@ def test_write_comparison_files_writes_json_and_markdown(tmp_path: Path) -> None
     assert markdown == render_comparison_markdown(comparison)
     assert "| faithfulness | 1 | 0.500 | 1.000 | +0.500 |" in markdown
     assert "adapter=abc123" in markdown
+
+
+def test_write_comparison_files_refuses_existing_directory_and_keeps_old_files(
+    tmp_path: Path,
+) -> None:
+    values = {"1": {FAITHFULNESS: 0.5, QUALITY: 2.0}}
+    comparison = compare_runs(
+        build_run(RunLabel.BASE, values), build_run(RunLabel.TUNED, values)
+    )
+    existing_directory = tmp_path / "compare-dev"
+    existing_directory.mkdir()
+    old_file = existing_directory / COMPARISON_FILE_NAME
+    old_file.write_text("old comparison", encoding="utf-8")
+
+    with pytest.raises(OutputDirectoryExistsError, match="--name") as raised:
+        write_comparison_files(comparison, tmp_path, "compare-dev")
+
+    assert str(existing_directory) in str(raised.value)
+    assert old_file.read_text(encoding="utf-8") == "old comparison"
+    assert not (existing_directory / COMPARISON_SUMMARY_FILE_NAME).exists()
+
+
+def test_build_default_comparison_name_includes_split_date_and_time() -> None:
+    name = build_default_comparison_name(EvaluationSplit.DEV, CREATED_AT)
+
+    assert name == "compare-dev-20261207-093000"

@@ -11,13 +11,13 @@ from kant4.finetune.evaluate.rag.command_output import (
 )
 from kant4.finetune.evaluate.rag.errors import EvaluationError
 from kant4.finetune.evaluate.rag.run_comparison import (
+    build_default_comparison_name,
     compare_runs,
     write_comparison_files,
 )
 from kant4.finetune.evaluate.rag.run_report import read_run_file
 
 DEFAULT_OUTPUT_DIRECTORY = Path("artifacts/finetune/evaluate")
-COMPARISON_NAME_PREFIX = "compare"
 
 
 class CompareArguments(argparse.Namespace):
@@ -51,9 +51,8 @@ def run_compare_command(argument_list: Sequence[str]) -> int:
         base_run = read_run_file(arguments.base)
         tuned_run = read_run_file(arguments.tuned)
         comparison = compare_runs(base_run, tuned_run)
-        comparison_name = arguments.name or (
-            f"{COMPARISON_NAME_PREFIX}-{base_run.meta.split.value}"
-            f"-{tuned_run.meta.created_at.strftime('%Y%m%d')}"
+        comparison_name = arguments.name or build_default_comparison_name(
+            base_run.meta.split, tuned_run.meta.created_at
         )
         comparison_directory = write_comparison_files(
             comparison, arguments.output_dir, comparison_name

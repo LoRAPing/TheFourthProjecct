@@ -1,10 +1,14 @@
 from collections import Counter
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from kant4.finetune.evaluate.rag.errors import RunFileReadError
+from kant4.finetune.evaluate.rag.errors import (
+    OutputDirectoryExistsError,
+    RunFileReadError,
+)
 from kant4.finetune.evaluate.rag.evaluation_types import (
     EvaluationRun,
     ItemEvaluation,
@@ -21,6 +25,8 @@ JSON_INDENT = 2
 MEAN_DIGITS = 3
 EMPTY_MEAN_TEXT = "-"
 NO_ANSWER_STATUS_TEXT = "none"
+RUN_TIMESTAMP_FORMAT = "%Y%m%d-%H%M%S"
+RUN_NAME_OPTION = "--run-name"
 
 
 def summarize_metric_scores(scores: Sequence[MetricScore]) -> MetricSummary:
@@ -115,9 +121,39 @@ def render_run_summary_markdown(run: EvaluationRun) -> str:
     return "\n".join(lines)
 
 
+def format_run_timestamp(created_at: datetime) -> str:
+    return created_at.strftime(RUN_TIMESTAMP_FORMAT)
+
+
+def build_directory_exists_message(directory: Path, rename_option: str) -> str:
+    return (
+        f"결과 폴더가 이미 있다: {directory}. "
+        f"덮어쓰지 않으니 {rename_option} 으로 다른 이름을 준다"
+    )
+
+
+def check_output_directory_absent(directory: Path, rename_option: str) -> None:
+    if directory.exists():
+        raise OutputDirectoryExistsError(
+            build_directory_exists_message(directory, rename_option)
+        )
+
+
+def create_new_output_directory(directory: Path, rename_option: str) -> Path:
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        directory.mkdir(exist_ok=False)
+    except FileExistsError as error:
+        raise OutputDirectoryExistsError(
+            build_directory_exists_message(directory, rename_option)
+        ) from error
+    return directory
+
+
 def write_run_files(run: EvaluationRun, output_root: Path) -> Path:
-    run_directory = output_root / run.meta.run_name
-    run_directory.mkdir(parents=True, exist_ok=True)
+    run_directory = create_new_output_directory(
+        output_root / run.meta.run_name, RUN_NAME_OPTION
+    )
     (run_directory / RESULTS_FILE_NAME).write_text(
         run.model_dump_json(indent=JSON_INDENT), encoding="utf-8"
     )

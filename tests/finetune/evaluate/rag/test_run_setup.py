@@ -1,3 +1,4 @@
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -28,10 +29,20 @@ TUNED_ENVIRONMENT = {
 }
 
 
-def test_build_default_run_name_joins_label_split_and_date() -> None:
+def test_build_default_run_name_joins_label_split_date_and_time() -> None:
     name = build_default_run_name(RunLabel.TUNED, EvaluationSplit.TEST, CREATED_AT)
 
-    assert name == "tuned-test-20261207"
+    assert name == "tuned-test-20261207-093000"
+
+
+def test_build_default_run_name_differs_for_runs_on_the_same_day() -> None:
+    later = CREATED_AT + timedelta(seconds=1)
+
+    first = build_default_run_name(RunLabel.BASE, EvaluationSplit.DEV, CREATED_AT)
+    second = build_default_run_name(RunLabel.BASE, EvaluationSplit.DEV, later)
+
+    assert first != second
+    assert second == "base-dev-20261207-093001"
 
 
 def test_find_generation_role_maps_labels_to_model_roles() -> None:
@@ -67,7 +78,7 @@ def test_check_session_store_ready_accepts_postgres_session_store() -> None:
 
 def test_build_run_meta_records_tuned_model_and_run_settings() -> None:
     identity = RunIdentity(
-        run_name="tuned-dev-20261207",
+        run_name="tuned-dev-20261207-093000",
         run_label=RunLabel.TUNED,
         split=EvaluationSplit.DEV,
         dataset_path=Path("elsewhere") / "dev.jsonl",

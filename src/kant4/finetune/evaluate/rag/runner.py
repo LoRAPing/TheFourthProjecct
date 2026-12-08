@@ -21,7 +21,11 @@ from kant4.finetune.evaluate.rag.evaluation_types import (
     RunLabel,
 )
 from kant4.finetune.evaluate.rag.evaluator_factory import create_answer_evaluator
-from kant4.finetune.evaluate.rag.run_report import write_run_files
+from kant4.finetune.evaluate.rag.run_report import (
+    RUN_NAME_OPTION,
+    check_output_directory_absent,
+    write_run_files,
+)
 from kant4.finetune.evaluate.rag.run_setup import (
     RunIdentity,
     build_default_run_name,
@@ -102,27 +106,34 @@ def create_relevancy_embedder(
     return create_embedder(settings)
 
 
+def build_run_identity(arguments: RunArguments, created_at: datetime) -> RunIdentity:
+    label = RunLabel(arguments.label)
+    split = EvaluationSplit.TEST if arguments.final_test else EvaluationSplit.DEV
+    return RunIdentity(
+        run_name=arguments.run_name or build_default_run_name(label, split, created_at),
+        run_label=label,
+        split=split,
+        dataset_path=arguments.dataset,
+        created_at=created_at,
+    )
+
+
 async def evaluate_and_write(
     arguments: RunArguments,
     settings: Settings,
     evaluation_settings: EvaluationSettings,
     items: list[EvaluationItem],
 ) -> Path:
-    label = RunLabel(arguments.label)
-    split = EvaluationSplit.TEST if arguments.final_test else EvaluationSplit.DEV
-    created_at = datetime.now(UTC)
+    identity = build_run_identity(arguments, datetime.now(UTC))
+    check_output_directory_absent(
+        arguments.output_dir / identity.run_name, RUN_NAME_OPTION
+    )
     evaluator = create_answer_evaluator(
         evaluation_settings, create_relevancy_embedder(settings, evaluation_settings)
     )
     collector = AnswerCollector(
-        load_answer_service(settings, label), create_trace_recorder(settings)
-    )
-    identity = RunIdentity(
-        run_name=arguments.run_name or build_default_run_name(label, split, created_at),
-        run_label=label,
-        split=split,
-        dataset_path=arguments.dataset,
-        created_at=created_at,
+        load_answer_service(settings, identity.run_label),
+        create_trace_recorder(settings),
     )
     meta = build_run_meta(
         identity,

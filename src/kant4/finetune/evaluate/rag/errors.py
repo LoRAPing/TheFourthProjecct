@@ -28,3 +28,7 @@ class RunComparisonMismatchError(EvaluationError):
 
 class RunFileReadError(EvaluationError):
     pass
+
+
+class OutputDirectoryExistsError(EvaluationError):
+    pass
