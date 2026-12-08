@@ -5,7 +5,10 @@ from kant4.finetune.evaluate.dev_input import (
     load_dev_dataset,
     select_eval_records,
 )
-from kant4.finetune.evaluate.eval_settings import EvalRunSettings
+from kant4.finetune.evaluate.eval_settings import (
+    DevEvalCommonSettings,
+    EvalRunSettings,
+)
 from kant4.finetune.evaluate.experiment_loader import (
     EvalTarget,
     RejectedRunDir,
@@ -16,7 +19,7 @@ from kant4.finetune.train.jsonl_source import QaRecord
 
 @dataclass(frozen=True)
 class EvalInputs:
-    settings: EvalRunSettings
+    settings: DevEvalCommonSettings
     dev_dataset: DevDataset
     records: list[QaRecord]
     targets: list[EvalTarget]

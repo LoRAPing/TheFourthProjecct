@@ -19,6 +19,7 @@ from kant4.finetune.train.answer_generation import (
     generate_answer,
     generate_with_saved_adapter,
     load_adapter_for_inference,
+    load_base_for_inference,
 )
 from kant4.finetune.train.chat_tokenization import PreparedRow, TrainingExample
 from kant4.finetune.train.jsonl_source import QaRecord
@@ -280,3 +281,46 @@ def test_generate_with_saved_adapter_returns_identity_and_generation(
     assert len(received_inputs) == 1
     assert received_inputs[0][0] is adapter_model
     assert received_inputs[0][1] is tiny_chat_tokenizer
+
+
+def test_load_base_for_inference_uses_base_model_and_approved_tokenizer(
+    monkeypatch: pytest.MonkeyPatch,
+    sft_settings: SftRunSettings,
+    tiny_chat_tokenizer: PreTrainedTokenizerFast,
+    tiny_base_model_factory: Callable[[], Qwen3ForCausalLM],
+) -> None:
+    base_model = tiny_base_model_factory()
+    calls: list[object] = []
+
+    def load_base_model(
+        settings: SftRunSettings, max_seq_length: int
+    ) -> LoadedBaseModel:
+        calls.append(max_seq_length)
+        return LoadedBaseModel(
+            base_model, tiny_chat_tokenizer, TRAINED_IDENTITY, QUANTIZATION_STUB
+        )
+
+    def load_approved_tokenizer(settings: SftRunSettings) -> PreTrainedTokenizerFast:
+        calls.append(settings)
+        return tiny_chat_tokenizer
+
+    fake_unsloth = ModuleType("unsloth")
+    monkeypatch.setattr(
+        fake_unsloth,
+        "FastLanguageModel",
+        SimpleNamespace(for_inference=calls.append),
+        raising=False,
+    )
+    monkeypatch.setitem(sys.modules, "unsloth", fake_unsloth)
+    monkeypatch.setattr(answer_generation, "load_quantized_base_model", load_base_model)
+    monkeypatch.setattr(
+        answer_generation, "load_approved_tokenizer", load_approved_tokenizer
+    )
+
+    inference_model = load_base_for_inference(sft_settings)
+    loaded_model: object = inference_model.model
+
+    assert calls == [sft_settings.max_total_tokens, base_model, sft_settings]
+    assert loaded_model is base_model
+    assert inference_model.tokenizer is tiny_chat_tokenizer
+    assert inference_model.weight_identity == TRAINED_IDENTITY

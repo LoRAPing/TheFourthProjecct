@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import Protocol, TypedDict, cast
 
 import torch
 from peft import PeftModel
@@ -19,7 +19,11 @@ from .chat_tokenization import (
     resolve_end_of_turn_id,
 )
 from .jsonl_source import QaRecord
-from .model_setup import WeightIdentity, load_quantized_base_model
+from .model_setup import (
+    WeightIdentity,
+    load_approved_tokenizer,
+    load_quantized_base_model,
+)
 from .settings import SftRunSettings
 
 
@@ -46,7 +50,7 @@ class TokenGeneratingModel(Protocol):
 
 @dataclass(frozen=True)
 class InferenceModel:
-    model: PeftModel
+    model: PeftModel | TokenGeneratingModel
     tokenizer: PreTrainedTokenizerBase
     weight_identity: WeightIdentity
 
@@ -168,6 +172,18 @@ def load_adapter_for_inference(
     return InferenceModel(
         model=adapter_model,
         tokenizer=adapter_tokenizer,
+        weight_identity=base_model.weight_identity,
+    )
+
+
+def load_base_for_inference(settings: SftRunSettings) -> InferenceModel:
+    from unsloth import FastLanguageModel
+
+    base_model = load_quantized_base_model(settings, settings.max_total_tokens)
+    FastLanguageModel.for_inference(base_model.model)
+    return InferenceModel(
+        model=cast(TokenGeneratingModel, base_model.model),
+        tokenizer=load_approved_tokenizer(settings),
         weight_identity=base_model.weight_identity,
     )
 
