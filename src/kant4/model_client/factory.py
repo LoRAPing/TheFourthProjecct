@@ -1,6 +1,8 @@
 from collections.abc import Callable
 from typing import NoReturn
 
+from pydantic import SecretStr
+
 from kant4.model_client.decision import TransportBackedYesNoDecider
 from kant4.model_client.embedding import EmbedderSpec, TransportBackedEmbedder
 from kant4.model_client.generation import TransportBackedGenerator
@@ -24,6 +26,7 @@ from kant4.model_client.transports import (
     LocalRerankTransport,
     RerankTransport,
     build_echo_reply,
+    build_openai_chat_body,
     count_whitespace_tokens,
 )
 from kant4.shared_model.errors import InvalidInputError
@@ -86,16 +89,32 @@ def create_rerank_transport(settings: RerankSettings) -> RerankTransport:
     raise_unimplemented_transport(settings.endpoint.transport, "rerank")
 
 
-def create_http_chat_transport(
+def require_chat_endpoint_credentials(
     settings: ChatModelSettings, role: ModelRole
-) -> HttpChatTransport:
+) -> tuple[str, SecretStr]:
     endpoint = settings.endpoint
     variable_prefix = CHAT_VARIABLE_PREFIXES[role]
     if endpoint.base_url is None:
         raise InvalidInputError(f"{variable_prefix}_BASE_URL 값이 필요하다")
     if endpoint.api_token is None:
         raise InvalidInputError(f"{variable_prefix}_API_TOKEN 값이 필요하다")
-    return HttpChatTransport(base_url=endpoint.base_url, api_token=endpoint.api_token)
+    return endpoint.base_url, endpoint.api_token
+
+
+def create_http_chat_transport(
+    settings: ChatModelSettings, role: ModelRole
+) -> HttpChatTransport:
+    base_url, api_token = require_chat_endpoint_credentials(settings, role)
+    return HttpChatTransport(base_url=base_url, api_token=api_token)
+
+
+def create_openai_chat_transport(
+    settings: ChatModelSettings, role: ModelRole
+) -> HttpChatTransport:
+    base_url, api_token = require_chat_endpoint_credentials(settings, role)
+    return HttpChatTransport(
+        base_url=base_url, api_token=api_token, build_body=build_openai_chat_body
+    )
 
 
 def create_chat_transport(
@@ -105,6 +124,8 @@ def create_chat_transport(
         return FakeChatTransport(reply_rule=build_echo_reply)
     if settings.endpoint.transport is TransportKind.HTTP:
         return create_http_chat_transport(settings, role)
+    if settings.endpoint.transport is TransportKind.OPENAI:
+        return create_openai_chat_transport(settings, role)
     raise_unimplemented_transport(settings.endpoint.transport, role.value)
 
 

@@ -81,11 +81,17 @@ select = [
 "src/kant4/finetune/train/chat_tokenization.py" = ["S311"]
 "src/kant4/finetune/train/session_check.py" = ["S603"]
 "src/kant4/finetune/train/optimizer_comparison.py" = ["BLE001"]
+"src/kant4/finetune/evaluate/judge_prompt_text.py" = ["E501"]
+"src/kant4/finetune/evaluate/code_version.py" = ["S603"]
+"src/kant4/finetune/evaluate/eval_settings.py" = ["S105"]
+"src/kant4/finetune/evaluate/output_checks.py" = ["S105"]
+"src/kant4/finetune/evaluate/finetuning_model_evaluation.ipynb" = ["F401", "S603", "S607"]
 "src/kant4/finetune/train/lora_sft.ipynb" = ["F401", "S105", "S603", "S607"]
 "src/kant4/finetune/train/lora_sft_8bit.ipynb" = ["F401", "S105", "S603", "S607"]
 "tests/finetune/**" = ["S105", "S106", "PLR2004"]
 "tests/finetune/train/test_lora_sft_notebook.py" = ["S102"]
 "tests/finetune/train/test_lora_sft_4bit_notebook.py" = ["S102"]
+"tests/finetune/evaluate/test_finetuning_model_evaluation_notebook.py" = ["S102"]
 
 [tool.mypy]
 strict = true

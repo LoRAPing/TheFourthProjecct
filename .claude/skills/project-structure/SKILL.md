@@ -71,7 +71,7 @@ TheFourthProjecct/
 - **`<pkg>/finetune/`** — 데이터 만들기 · 학습 · 평가 · 제출 코드. 노트북은 Colab 진입점으로만 쓰고 로직은 이 폴더의 모듈에 둔다. 담당자가 따로 관리한다.
 - **`contracts/`** — `app/api` 가 내보낸 `openapi.json`(프론트가 읽는 HTTP 계약), 응답 예시 JSON, 계약 변경 기록(`CHANGELOG.md`). 계약을 바꾸면 `CONTRACT_VERSION` 과 `CHANGELOG.md` 를 같은 커밋에서 고친다.
 - **`docker-compose.yml` · `Dockerfile`** — 백엔드(`api` · `cli`)와 인프라(`qdrant` · `redis` · `postgres`)를 구동한다. `cli` 는 `tools` 프로필로만 실행한다. 컨테이너 안에서는 compose 가 서비스 이름 주소(`QDRANT_URL` · `REDIS_URL` · `DATABASE_URL`)를 환경변수로 덮어쓰고, 이미지 태그는 고정한다. 코드의 기본값은 목업(메모리 · JSON 색인, 세션 없음, 캐시 꺼짐)이고 compose 의 환경변수가 실제 서비스로 바꾼다. 계정 · 비밀번호는 `.env` 에만 두고 `.env.example` 에는 이름만 적는다.
-- **`data/`** — `data/raw/` 의 원문과 `data/finetune/` 의 큰 데이터 파일(jsonl · zip)은 커밋하지 않는다. 어떤 문서가 어느 분할(학습 · 개발 · 최종평가)인지 적은 분할 목록은 커밋한다.
+- **`data/`** — `data/raw/` 의 원문과 `data/finetune/` 의 큰 데이터 파일(jsonl · zip)은 커밋하지 않는다. 예외로 평가 노트북이 읽는 dev 셋 `data/finetune/evaluate/dataset/dev.jsonl` 은 커밋한다. 어떤 문서가 어느 분할(학습 · 개발 · 최종평가)인지 적은 분할 목록은 커밋한다.
 - **데이터 분할** — 분할은 문서 단위로 한다. 같은 문서에서 나온 문항은 한 분할에만 둔다. 최종평가 문항은 학습 전에 확정하고, 학습 코드는 최종평가 데이터를 읽지 않는다.
 - **`artifacts/finetune/`** — 작은 리포트(`*.json`, `*.md`, `*.txt`)는 커밋한다. 어댑터 · 체크포인트 · `*.zip` 은 커밋하지 않고 HF Hub 나 Google Drive 에 둔다.
 

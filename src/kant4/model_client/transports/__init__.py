@@ -37,10 +37,11 @@ from kant4.model_client.transports.fake_chat import (
 from kant4.model_client.transports.fake_decision import FakeDecisionTransport
 from kant4.model_client.transports.fake_embedding import FakeEmbeddingTransport
 from kant4.model_client.transports.fake_rerank import FakeRerankTransport
-from kant4.model_client.transports.http_chat import HttpChatTransport
+from kant4.model_client.transports.http_chat import ChatBodyBuilder, HttpChatTransport
 from kant4.model_client.transports.http_decision import HttpDecisionTransport
 from kant4.model_client.transports.http_embedding import HttpEmbeddingTransport
 from kant4.model_client.transports.local_rerank import LocalRerankTransport
+from kant4.model_client.transports.openai_chat import build_openai_chat_body
 from kant4.model_client.transports.protocols import (
     ChatTransport,
     DecisionTransport,
@@ -62,6 +63,7 @@ from kant4.model_client.transports.types import (
 
 __all__ = [
     "ChatAuthenticationError",
+    "ChatBodyBuilder",
     "ChatConnectionError",
     "ChatHttpCallError",
     "ChatRateLimitError",
@@ -112,6 +114,7 @@ __all__ = [
     "RerankRequest",
     "RerankTransport",
     "build_echo_reply",
+    "build_openai_chat_body",
     "count_whitespace_tokens",
     "translate_transport_errors",
 ]

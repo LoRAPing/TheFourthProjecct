@@ -24,6 +24,8 @@ CONNECT_TIMEOUT_SECONDS = 5.0
 ENABLE_THINKING = False
 TOP_P = 1
 
+ChatBodyBuilder = Callable[[ChatRequest], dict[str, object]]
+
 
 def build_chat_completions_url(base_url: str) -> str:
     return f"{base_url.rstrip('/')}{CHAT_COMPLETIONS_PATH}"
@@ -67,6 +69,7 @@ class HttpChatTransport:
         api_token: SecretStr,
         http_transport: httpx.AsyncBaseTransport | None = None,
         sleep_seconds: Callable[[float], Awaitable[None]] = sleep_with_event_loop,
+        build_body: ChatBodyBuilder = build_chat_body,
     ) -> None:
         if not base_url.strip():
             raise InvalidInputError("생성 모델 BASE_URL 값이 필요하다")
@@ -76,6 +79,7 @@ class HttpChatTransport:
         self._api_token = api_token
         self._http_transport = http_transport
         self._sleep_seconds = sleep_seconds
+        self._build_body = build_body
 
     async def send_chat_request(self, request: ChatRequest) -> ChatReply:
         async with httpx.AsyncClient(
@@ -108,7 +112,7 @@ class HttpChatTransport:
                 headers={
                     "Authorization": f"Bearer {self._api_token.get_secret_value()}"
                 },
-                json=build_chat_body(request),
+                json=self._build_body(request),
                 timeout=build_timeout(request),
             )
         except httpx.TransportError as error:
