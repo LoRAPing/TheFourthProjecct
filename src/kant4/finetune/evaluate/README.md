@@ -15,7 +15,7 @@
 ### 평가할 때마다
 
 1. 평가할 내 실행 폴더 경로를 확인한다. 학습 노트북 14번 요약 셀의 `run_dir` 값이다. 예: `/content/drive/MyDrive/TheFourthProjecct/finetune_runs/<이름>/<날짜>/<시각-데이터-프로필>`
-2. Colab 에서 `파일` → `노트북 업로드` 로 `src/kant4/finetune/evaluate/finetuning_model_evaluation.ipynb` 를 연다. `런타임` → `런타임 유형 변경` 에서 GPU 를 A100 으로 고른다.
+2. Colab 에서 `파일` → `노트북 업로드` 로 `src/kant4/finetune/evaluate/finetuning_model_evaluation.ipynb` 를 연다. `런타임` → `런타임 유형 변경` 에서 GPU 를 L4 로 고른다.
 3. 1번 설정 셀에서 두 가지를 채운다. 나머지는 기본값 그대로 둔다(`dev_path` 는 저장소의 dev 셋, `judge_model_name` 은 `gpt-6-luna`).
    - `REPO_BRANCH`: `"feat/finetuning-model-devaluation"` (develop 에 머지된 뒤에는 `"develop"`)
    - `run_dirs`: 1번에서 확인한 내 실행 폴더 경로들(여러 개 가능). Colab 왼쪽 파일 탐색기에서 폴더 우클릭 → `경로 복사` 로도 얻는다
@@ -39,7 +39,7 @@
 
 ### 2.1 Colab 런타임
 
-- GPU: A100 (Qwen3-14B 를 8bit 로 올린다. L4 는 메모리가 모자랄 수 있다)
+- GPU: L4 (Qwen3-14B 를 8bit 로 올린다)
 - 채점만 다시 할 때도 GPU 런타임을 쓴다. 4번 셀의 `import unsloth` 가 GPU 없이는 실패한다.
 
 ### 2.2 Colab Secrets (왼쪽 열쇠 아이콘)
