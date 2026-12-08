@@ -47,6 +47,7 @@ TRAINING_STACK_TEST_FILES = [
     "test_model_setup.py",
     "test_optimizer_comparison.py",
     "test_published_manifests.py",
+    "test_qlora_4bit.py",
     "test_qwen3_chat_template.py",
     "test_session_check.py",
     "test_sft_training.py",
