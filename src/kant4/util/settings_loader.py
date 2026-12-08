@@ -25,6 +25,12 @@ from kant4.util.settings import (
     DEFAULT_EMBEDDING_MAX_INPUT_TOKENS,
     DEFAULT_EMBEDDING_MODEL_NAME,
     DEFAULT_EMBEDDING_QUERY_PREFIX,
+    DEFAULT_EVAL_JUDGE_ATTEMPTS,
+    DEFAULT_EVAL_MAX_CONCURRENCY,
+    DEFAULT_EVAL_MAX_TOKENS,
+    DEFAULT_EVAL_MODEL_NAME,
+    DEFAULT_EVAL_RAGAS_EXTRA,
+    DEFAULT_EVAL_TIMEOUT_SECONDS,
     DEFAULT_INDEX_DIRECTORY,
     DEFAULT_INDEX_NAME,
     DEFAULT_INDEX_WAIT_SECONDS,
@@ -40,6 +46,9 @@ from kant4.util.settings import (
     MAX_RETRIEVAL_COUNT,
     MIN_CACHE_TTL_SECONDS,
     MIN_DATABASE_POOL_MAX,
+    MIN_EVAL_JUDGE_ATTEMPTS,
+    MIN_EVAL_MAX_CONCURRENCY,
+    MIN_EVAL_MAX_TOKENS,
     MIN_PORT,
     MIN_RETRIEVAL_COUNT,
     ApiSettings,
@@ -49,12 +58,14 @@ from kant4.util.settings import (
     ContextSettings,
     DecisionSettings,
     EmbeddingSettings,
+    EvaluationSettings,
     GenerationSettings,
     IndexSettings,
     IndexStoreKind,
     LogLevel,
     ModelEndpointSettings,
     ObservabilitySettings,
+    RagasExtraMetric,
     RerankSettings,
     RetrievalModeSetting,
     RetrievalSettings,
@@ -108,6 +119,16 @@ REDIS_TIMEOUT_SECONDS_NAME = "REDIS_TIMEOUT_SECONDS"
 API_PORT_NAME = "API_PORT"
 LOG_LEVEL_NAME = "LOG_LEVEL"
 MIN_TOKEN_LIMIT = 1
+EVAL_MODEL_NAME = "EVAL_MODEL"
+EVAL_TIMEOUT_SECONDS_NAME = "EVAL_TIMEOUT_S"
+EVAL_MAX_CONCURRENCY_NAME = "EVAL_MAX_CONCURRENCY"
+EVAL_MAX_TOKENS_NAME = "EVAL_MAX_TOKENS"
+EVAL_JUDGE_ATTEMPTS_NAME = "EVAL_JUDGE_ATTEMPTS"
+EVAL_RAGAS_EXTRA_NAME = "EVAL_RAGAS_EXTRA"
+RAGAS_EXTRA_SEPARATOR = ","
+DEFAULT_RAGAS_EXTRA_TEXT = RAGAS_EXTRA_SEPARATOR.join(
+    sorted(metric.value for metric in DEFAULT_EVAL_RAGAS_EXTRA)
+)
 
 
 def load_endpoint_settings(
@@ -426,4 +447,53 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         observability=load_observability_settings(reader),
         api=load_api_settings(reader),
         log_level=reader.read_enum(LOG_LEVEL_NAME, LogLevel, LogLevel.INFO),
+    )
+
+
+def parse_ragas_extra_metric(name: str, raw_metric: str) -> RagasExtraMetric:
+    for metric in RagasExtraMetric:
+        if metric.value == raw_metric.lower():
+            return metric
+    allowed_values = ", ".join(metric.value for metric in RagasExtraMetric)
+    raise SettingsError(name, f"허용 값: {allowed_values}")
+
+
+def read_ragas_extra_metrics(reader: EnvironmentReader) -> frozenset[RagasExtraMetric]:
+    raw_text = reader.read_text_allowing_empty(
+        EVAL_RAGAS_EXTRA_NAME, DEFAULT_RAGAS_EXTRA_TEXT
+    )
+    raw_metrics = [
+        raw_metric.strip()
+        for raw_metric in raw_text.split(RAGAS_EXTRA_SEPARATOR)
+        if raw_metric.strip()
+    ]
+    return frozenset(
+        parse_ragas_extra_metric(EVAL_RAGAS_EXTRA_NAME, raw_metric)
+        for raw_metric in raw_metrics
+    )
+
+
+def load_evaluation_settings(
+    environ: Mapping[str, str] | None = None,
+) -> EvaluationSettings:
+    reader = EnvironmentReader(os.environ if environ is None else environ)
+    return EvaluationSettings(
+        model_name=reader.read_text(EVAL_MODEL_NAME, DEFAULT_EVAL_MODEL_NAME),
+        timeout_seconds=reader.read_positive_float(
+            EVAL_TIMEOUT_SECONDS_NAME, DEFAULT_EVAL_TIMEOUT_SECONDS
+        ),
+        max_concurrency=reader.read_int(
+            EVAL_MAX_CONCURRENCY_NAME,
+            DEFAULT_EVAL_MAX_CONCURRENCY,
+            MIN_EVAL_MAX_CONCURRENCY,
+        ),
+        max_tokens=reader.read_int(
+            EVAL_MAX_TOKENS_NAME, DEFAULT_EVAL_MAX_TOKENS, MIN_EVAL_MAX_TOKENS
+        ),
+        judge_attempts=reader.read_int(
+            EVAL_JUDGE_ATTEMPTS_NAME,
+            DEFAULT_EVAL_JUDGE_ATTEMPTS,
+            MIN_EVAL_JUDGE_ATTEMPTS,
+        ),
+        ragas_extra=read_ragas_extra_metrics(reader),
     )

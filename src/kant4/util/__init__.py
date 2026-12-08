@@ -16,12 +16,14 @@ from kant4.util.settings import (
     ContextSettings,
     DecisionSettings,
     EmbeddingSettings,
+    EvaluationSettings,
     GenerationSettings,
     IndexSettings,
     IndexStoreKind,
     LogLevel,
     ModelEndpointSettings,
     ObservabilitySettings,
+    RagasExtraMetric,
     RerankSettings,
     RetrievalModeSetting,
     RetrievalSettings,
@@ -30,7 +32,7 @@ from kant4.util.settings import (
     Settings,
     TransportKind,
 )
-from kant4.util.settings_loader import load_settings
+from kant4.util.settings_loader import load_evaluation_settings, load_settings
 
 __all__ = [
     "DEFAULT_COOLDOWN_SECONDS",
@@ -42,6 +44,7 @@ __all__ = [
     "ContextSettings",
     "DecisionSettings",
     "EmbeddingSettings",
+    "EvaluationSettings",
     "GenerationSettings",
     "GuardOpenError",
     "GuardedCaller",
@@ -51,6 +54,7 @@ __all__ = [
     "LogLevel",
     "ModelEndpointSettings",
     "ObservabilitySettings",
+    "RagasExtraMetric",
     "RerankSettings",
     "ResourceRegistry",
     "RetrievalModeSetting",
@@ -62,6 +66,7 @@ __all__ = [
     "TransportKind",
     "close_every_resource",
     "configure_logging",
+    "load_evaluation_settings",
     "load_settings",
     "mask_secret_values",
 ]

@@ -53,6 +53,8 @@ EXTERNAL_PACKAGE_OWNER_PREFIXES: dict[str, tuple[tuple[str, ...], ...]] = {
     "redis": (("rag", "session"), ("rag", "cache")),
     "tokenizers": (("model_client", "token_counting"),),
     "httpx": (("model_client", "transports"),),
+    "ragas": (("finetune", "evaluate"),),
+    "openai": (("finetune", "evaluate"),),
 }
 
 
@@ -655,6 +657,18 @@ FORBIDDEN_EXTERNAL_CASES = [
         id="httpx-in-model-client-embedding",
     ),
     pytest.param(
+        "finetune/train/loader.py",
+        "import openai",
+        "kant4.finetune.train.loader → openai",
+        id="openai-in-finetune-train",
+    ),
+    pytest.param(
+        "rag/answering/service.py",
+        "from ragas.metrics.collections import Faithfulness",
+        "kant4.rag.answering.service → ragas.metrics.collections",
+        id="ragas-in-rag-answering",
+    ),
+    pytest.param(
         "rag/indexing_extra/store.py",
         "import qdrant_client",
         "kant4.rag.indexing_extra.store → qdrant_client",
@@ -791,6 +805,11 @@ ALLOWED_IMPORT_CASES = [
         "model_client/token_counting/tokenizer.py",
         "from tokenizers import Tokenizer\n",
         id="tokenizers-in-model-client",
+    ),
+    pytest.param(
+        "finetune/evaluate/judge.py",
+        "import openai\nfrom ragas.llms import llm_factory\n",
+        id="openai-and-ragas-in-finetune-evaluate",
     ),
     pytest.param(
         "rag/answering/service.py",

@@ -3,7 +3,6 @@ from collections.abc import Callable
 from http import HTTPStatus
 from typing import Protocol
 
-import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,6 +15,7 @@ from kant4.observability import NoopTraceRecorder
 from kant4.rag.session import NoSessionStore
 from kant4.shared_model.types import AnswerStatus
 from kant4.util import Settings
+from tests.app.api.client import adapt_test_client
 from tests.app.api.test_session_flow import enable_postgres_session_store
 from tests.app.builders import (
     StubAnswerService,
@@ -138,7 +138,7 @@ def test_the_app_releases_resources_when_the_server_stops_and_not_before() -> No
 
 def test_the_app_without_a_release_callback_starts_and_stops() -> None:
     with TestClient(build_stub_app(lambda: None)) as client:
-        assert httpx.Client.get(client, "/health").status_code == HTTPStatus.OK
+        assert adapt_test_client(client).get("/health").status_code == HTTPStatus.OK
 
 
 def test_create_api_app_hands_its_settings_to_the_release_step(
