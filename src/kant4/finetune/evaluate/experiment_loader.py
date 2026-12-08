@@ -2,7 +2,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from kant4.finetune.evaluate.eval_storage import (
     FINAL_ADAPTER_DIRNAME,
@@ -40,6 +40,11 @@ DEFAULTED_GENERATION_KEYS = (
     "min_new_tokens",
 )
 MANIFEST_READ_ERRORS = (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError)
+QUANTIZATION_CONFIG_KEY = "quantization"
+
+EvalQuantization = Literal["int8", "nf4"]
+
+SUPPORTED_EVAL_QUANTIZATIONS: tuple[EvalQuantization, ...] = ("int8", "nf4")
 
 
 class TrainingPromptRecord(TypedDict):
@@ -61,6 +66,7 @@ class GenerationConfigRecord(TypedDict):
     max_new_tokens: int
     min_new_tokens: int
     do_sample: bool
+    quantization: EvalQuantization
     defaulted_keys: list[str]
     training_prompt: TrainingPromptRecord
 
@@ -113,6 +119,24 @@ def require_completed_training(run_manifest: RunManifest) -> None:
             f"학습이 완료되지 않았다(status={run_manifest['status']}, "
             f"training_steps={training_steps}/{total_steps})"
         )
+
+
+def read_eval_quantization(actual_config: Mapping[str, object]) -> EvalQuantization:
+    recorded_quantization = actual_config.get(QUANTIZATION_CONFIG_KEY)
+    for quantization in SUPPORTED_EVAL_QUANTIZATIONS:
+        if quantization == recorded_quantization:
+            return quantization
+    recorded_text = (
+        "기록 없음"
+        if QUANTIZATION_CONFIG_KEY not in actual_config
+        else repr(recorded_quantization)
+    )
+    raise RunDirNotEvaluableError(
+        "run_manifest 의 actual_config.quantization 으로 기반 모델을 올릴 수 없다"
+        f"(기록 {recorded_text}, 지원하는 값 {list(SUPPORTED_EVAL_QUANTIZATIONS)}). "
+        "학습 때와 같은 양자화로 평가하지 못해 이 폴더는 건너뛴다. "
+        "lora_sft.ipynb(4bit) 나 lora_sft_8bit.ipynb 로 학습한 실행 폴더인지 확인한다."
+    )
 
 
 def build_generation_settings(
@@ -171,7 +195,9 @@ def require_training_prompt_match(
 
 
 def build_generation_config_record(
-    settings: SftRunSettings, training_prompt: TrainingPromptRecord
+    settings: SftRunSettings,
+    training_prompt: TrainingPromptRecord,
+    quantization: EvalQuantization,
 ) -> GenerationConfigRecord:
     return GenerationConfigRecord(
         model_id=settings.model_id,
@@ -186,6 +212,7 @@ def build_generation_config_record(
         max_new_tokens=settings.max_new_tokens,
         min_new_tokens=settings.min_new_tokens,
         do_sample=False,
+        quantization=quantization,
         defaulted_keys=list(DEFAULTED_GENERATION_KEYS),
         training_prompt=training_prompt,
     )
@@ -244,6 +271,7 @@ def load_eval_target(run_dir: Path, dev_path: str, eval_dirname: str) -> EvalTar
         raise RunDirNotEvaluableError(
             f"run_manifest 에 생성 설정 필드가 없다({error})"
         ) from error
+    quantization = read_eval_quantization(run_manifest["actual_config"])
     final_adapter_dir = require_final_adapter(run_dir)
     eval_paths = build_eval_paths(run_dir, eval_dirname)
     return EvalTarget(
@@ -253,7 +281,7 @@ def load_eval_target(run_dir: Path, dev_path: str, eval_dirname: str) -> EvalTar
         final_adapter_file_sha256=compute_final_adapter_file_sha256(final_adapter_dir),
         generation_settings=generation_settings,
         generation_config=build_generation_config_record(
-            generation_settings, training_prompt
+            generation_settings, training_prompt, quantization
         ),
         eval_paths=eval_paths,
     )

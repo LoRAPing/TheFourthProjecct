@@ -33,6 +33,7 @@ SAMPLE_EXPERIMENT_ID = "LJS-20261208-093000-curated-b8x2-r64"
 SAMPLE_EVAL_DIRNAME = "evaluation/dev"
 SAMPLE_DEV_FILE_SHA256 = "2" * 64
 SAMPLE_JUDGE_MODEL_NAME = "judge-model"
+SAMPLE_QUANTIZATION = "int8"
 FINAL_ADAPTER_FILES = (
     "adapter_model.safetensors",
     "adapter_config.json",
@@ -61,18 +62,30 @@ def write_jsonl(path: Path, rows: list[dict[str, object]]) -> Path:
     return path
 
 
-def build_run_manifest_payload(
-    status: RunStatus, training_steps: int | None
-) -> dict[str, object]:
+def build_actual_config_payload(quantization: str | None) -> dict[str, object]:
     settings = SftRunSettings(
         dataset_path="train.jsonl",
         dataset_type="curated",
         total_steps=SAMPLE_TOTAL_STEPS,
         model_id=SAMPLE_MODEL_ID,
     )
-    actual_config = build_actual_config(
-        settings, build_train_profile(settings), settings.max_total_tokens
-    )
+    actual_config: dict[str, object] = {
+        **build_actual_config(
+            settings, build_train_profile(settings), settings.max_total_tokens
+        )
+    }
+    del actual_config["quantization"]
+    if quantization is not None:
+        actual_config["quantization"] = quantization
+    return actual_config
+
+
+def build_run_manifest_payload(
+    status: RunStatus,
+    training_steps: int | None,
+    quantization: str | None = SAMPLE_QUANTIZATION,
+) -> dict[str, object]:
+    actual_config = build_actual_config_payload(quantization)
     return {
         "experiment_id": SAMPLE_EXPERIMENT_ID,
         "dataset_manifest": DATASET_MANIFEST_FILENAME,
@@ -135,10 +148,11 @@ def create_run_dir(
     status: RunStatus = "completed",
     training_steps: int | None = SAMPLE_TOTAL_STEPS,
     with_adapter: bool = True,
+    quantization: str | None = SAMPLE_QUANTIZATION,
 ) -> Path:
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / RUN_MANIFEST_FILENAME).write_text(
-        json.dumps(build_run_manifest_payload(status, training_steps)),
+        json.dumps(build_run_manifest_payload(status, training_steps, quantization)),
         encoding="utf-8",
     )
     (run_dir / DATASET_MANIFEST_FILENAME).write_text(
@@ -152,8 +166,14 @@ def create_run_dir(
     return run_dir
 
 
-def build_eval_target(run_dir: Path) -> EvalTarget:
-    return load_eval_target(create_run_dir(run_dir), "dev.jsonl", SAMPLE_EVAL_DIRNAME)
+def build_eval_target(
+    run_dir: Path, quantization: str = SAMPLE_QUANTIZATION
+) -> EvalTarget:
+    return load_eval_target(
+        create_run_dir(run_dir, quantization=quantization),
+        "dev.jsonl",
+        SAMPLE_EVAL_DIRNAME,
+    )
 
 
 def build_qa_record(record_id: str) -> QaRecord:

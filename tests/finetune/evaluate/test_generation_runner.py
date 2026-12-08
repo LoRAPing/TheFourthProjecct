@@ -8,9 +8,18 @@ import pytest
 from kant4.finetune.evaluate import eval_storage, generation_runner
 from kant4.finetune.evaluate.eval_conditions import EvalConditionsMismatchError
 from kant4.finetune.evaluate.eval_storage import read_jsonl_records
-from kant4.finetune.evaluate.experiment_loader import load_eval_target
+from kant4.finetune.evaluate.experiment_loader import (
+    SUPPORTED_EVAL_QUANTIZATIONS,
+    EvalQuantization,
+    load_eval_target,
+)
 from kant4.finetune.evaluate.generation_runner import run_dev_generation
-from kant4.finetune.train import smoke_pipeline
+from kant4.finetune.train import (
+    answer_generation,
+    model_setup,
+    qlora_4bit,
+    smoke_pipeline,
+)
 from kant4.finetune.train.answer_generation import GenerationResult
 from kant4.finetune.train.jsonl_source import QaRecord
 from kant4.finetune.train.settings import SftRunSettings
@@ -25,12 +34,19 @@ from tests.finetune.evaluate.run_dir_builders import (
 class FakeGenerationStack:
     def __init__(self, skipped_record_ids: frozenset[str] = frozenset()) -> None:
         self.loaded_adapters: list[Path] = []
+        self.loaded_quantizations: list[EvalQuantization] = []
         self.generated_record_ids: list[str | None] = []
         self.release_count = 0
         self.skipped_record_ids = skipped_record_ids
 
-    def load_adapter(self, settings: SftRunSettings, adapter_dir: Path) -> object:
+    def load_adapter(
+        self,
+        settings: SftRunSettings,
+        adapter_dir: Path,
+        quantization: EvalQuantization,
+    ) -> object:
         self.loaded_adapters.append(adapter_dir)
+        self.loaded_quantizations.append(quantization)
         return SimpleNamespace(model="model", tokenizer="tokenizer")
 
     def generate(
@@ -58,7 +74,7 @@ class FakeGenerationStack:
 def fake_stack(monkeypatch: pytest.MonkeyPatch) -> FakeGenerationStack:
     stack = FakeGenerationStack(frozenset({"q3"}))
     monkeypatch.setattr(
-        generation_runner, "load_adapter_for_inference", stack.load_adapter
+        generation_runner, "load_adapter_with_training_quantization", stack.load_adapter
     )
     monkeypatch.setattr(generation_runner, "generate_answer", stack.generate)
     monkeypatch.setattr(generation_runner, "release_gpu_memory", stack.release)
@@ -119,6 +135,7 @@ def test_run_dev_generation_records_conditions_before_first_line(
     assert recorded["generation"]["final_adapter_file_sha256"] == (
         target.final_adapter_file_sha256
     )
+    assert recorded["generation"]["generation_config"]["quantization"] == "int8"
     assert recorded["judging"] is None
 
 
@@ -172,3 +189,101 @@ def test_run_dev_generation_stops_when_generation_config_changes(
 
 def test_final_adapter_dirname_matches_training_pipeline() -> None:
     assert eval_storage.FINAL_ADAPTER_DIRNAME == smoke_pipeline.FINAL_ADAPTER_DIRNAME
+
+
+BASE_LOADER_ATTRIBUTE_NAME = "load_quantized_base_model"
+
+
+def read_answer_generation_base_loader() -> object:
+    return getattr(answer_generation, BASE_LOADER_ATTRIBUTE_NAME)
+
+
+def patch_adapter_loading_recording_base_loaders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, object]]:
+    calls: list[tuple[str, object]] = []
+
+    def load_adapter_recording_base_loader(
+        settings: SftRunSettings, adapter_dir: str | Path
+    ) -> object:
+        calls.append((str(adapter_dir), read_answer_generation_base_loader()))
+        return SimpleNamespace(model="adapter-model", tokenizer="adapter-tokenizer")
+
+    monkeypatch.setattr(
+        generation_runner,
+        "load_adapter_for_inference",
+        load_adapter_recording_base_loader,
+    )
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("quantization", "expected_loader"),
+    [
+        ("int8", model_setup.load_quantized_base_model),
+        ("nf4", qlora_4bit.load_nf4_base_model),
+    ],
+)
+def test_run_dev_generation_loads_base_model_with_training_quantization(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    quantization: str,
+    expected_loader: object,
+) -> None:
+    calls = patch_adapter_loading_recording_base_loaders(monkeypatch)
+    received_models: list[tuple[object, object]] = []
+
+    def generate_with_loaded_model(
+        model: object, tokenizer: object, record: QaRecord, settings: object
+    ) -> GenerationResult:
+        received_models.append((model, tokenizer))
+        return FakeGenerationStack().generate(model, tokenizer, record, settings)
+
+    monkeypatch.setattr(
+        generation_runner, "generate_answer", generate_with_loaded_model
+    )
+    monkeypatch.setattr(generation_runner, "release_gpu_memory", lambda: None)
+    target = build_eval_target(tmp_path / "run", quantization)
+    run_dev_generation(build_eval_inputs([target], [build_qa_record("q1")]))
+    assert calls == [(str(target.final_adapter_dir), expected_loader)]
+    assert received_models == [("adapter-model", "adapter-tokenizer")]
+    assert read_answer_generation_base_loader() is model_setup.load_quantized_base_model
+
+
+def test_supported_eval_quantizations_include_nf4_training_label() -> None:
+    assert qlora_4bit.QUANTIZATION_TYPE_4BIT in SUPPORTED_EVAL_QUANTIZATIONS
+
+
+def test_run_dev_generation_stops_when_quantization_changes(
+    tmp_path: Path, fake_stack: FakeGenerationStack
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    records = [build_qa_record("q1"), build_qa_record("q2")]
+    run_dev_generation(build_eval_inputs([target], records[:1]))
+    nf4_target = dataclasses.replace(
+        target, generation_config={**target.generation_config, "quantization": "nf4"}
+    )
+    with pytest.raises(
+        EvalConditionsMismatchError,
+        match=r"generation_config\.quantization: 기록 'int8' / 지금 'nf4'",
+    ):
+        run_dev_generation(build_eval_inputs([nf4_target], records))
+    assert fake_stack.loaded_quantizations == ["int8"]
+
+
+def test_run_dev_generation_stops_on_results_recorded_without_quantization(
+    tmp_path: Path, fake_stack: FakeGenerationStack
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    records = [build_qa_record("q1"), build_qa_record("q2")]
+    run_dev_generation(build_eval_inputs([target], records[:1]))
+    conditions_path = target.eval_paths.eval_conditions_path
+    recorded = json.loads(conditions_path.read_text("utf-8"))
+    del recorded["generation"]["generation_config"]["quantization"]
+    conditions_path.write_text(json.dumps(recorded), encoding="utf-8")
+    with pytest.raises(
+        EvalConditionsMismatchError,
+        match=r"generation_config\.quantization: 기록 없음 / 지금 'int8'",
+    ):
+        run_dev_generation(build_eval_inputs([target], records))
+    assert fake_stack.generated_record_ids == ["q1"]

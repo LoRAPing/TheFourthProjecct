@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 from kant4.finetune.evaluate.dev_input import require_record_id
 from kant4.finetune.evaluate.eval_conditions import (
@@ -14,15 +15,18 @@ from kant4.finetune.evaluate.eval_storage import (
     read_jsonl_records,
     truncate_partial_last_line,
 )
-from kant4.finetune.evaluate.experiment_loader import EvalTarget
+from kant4.finetune.evaluate.experiment_loader import EvalQuantization, EvalTarget
 from kant4.finetune.train.answer_generation import (
     GenerationResult,
+    InferenceModel,
     generate_answer,
     load_adapter_for_inference,
 )
 from kant4.finetune.train.jsonl_source import QaRecord
 from kant4.finetune.train.manifests import format_utc_timestamp
 from kant4.finetune.train.model_setup import release_gpu_memory
+from kant4.finetune.train.qlora_4bit import use_nf4_loading_path
+from kant4.finetune.train.settings import SftRunSettings
 
 GENERATED_AT_KEY = "generated_at"
 
@@ -34,6 +38,17 @@ class GenerationRunReport:
     newly_generated: int
     skipped_by_budget: int
     truncated_partial_line: bool
+
+
+def load_adapter_with_training_quantization(
+    settings: SftRunSettings, adapter_dir: Path, quantization: EvalQuantization
+) -> InferenceModel:
+    match quantization:
+        case "int8":
+            return load_adapter_for_inference(settings, adapter_dir)
+        case "nf4":
+            with use_nf4_loading_path():
+                return load_adapter_for_inference(settings, adapter_dir)
 
 
 def list_pending_records(
@@ -50,8 +65,10 @@ def list_pending_records(
 def generate_pending_answers(
     target: EvalTarget, pending_records: Sequence[QaRecord]
 ) -> list[GenerationResult]:
-    inference_model = load_adapter_for_inference(
-        target.generation_settings, target.final_adapter_dir
+    inference_model = load_adapter_with_training_quantization(
+        target.generation_settings,
+        target.final_adapter_dir,
+        target.generation_config["quantization"],
     )
     generations: list[GenerationResult] = []
     for record in pending_records:

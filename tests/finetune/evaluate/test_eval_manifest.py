@@ -27,7 +27,7 @@ API_KEY_MARKER = "judge-key-marker-value"
 
 
 def test_build_eval_manifest_records_provenance_fields(tmp_path: Path) -> None:
-    target = build_eval_target(tmp_path / "run")
+    target = build_eval_target(tmp_path / "run", "nf4")
     inputs = build_eval_inputs([target], [build_qa_record("q1")])
     judge_settings = build_judge_run_settings(
         inputs.settings, SecretStr(API_KEY_MARKER)
@@ -46,6 +46,8 @@ def test_build_eval_manifest_records_provenance_fields(tmp_path: Path) -> None:
     assert manifest["experiment_id"] == SAMPLE_EXPERIMENT_ID
     assert manifest["dev"]["eval_rows"] == 1
     assert manifest["conditions"] == conditions
+    generation_config = manifest["conditions"]["generation"]["generation_config"]
+    assert generation_config["quantization"] == "nf4"
     assert manifest["judge_model_ref"]["model_name"] == "judge-model"
     assert manifest["code_git_commit"] is not None
     assert API_KEY_MARKER not in str(manifest)

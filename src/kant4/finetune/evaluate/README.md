@@ -1,6 +1,6 @@
 # 파인튜닝 모델 dev 평가
 
-각자 `lora_sft.ipynb` 로 학습해 **자기 Google Drive** 에 저장한 실행 폴더를, 같은 Drive 에서 평가한다. 그 폴더의 `final_adapter/` 로 dev 셋 답변을 만들고 채점 모델(LLM)로 평가해 그 실행 폴더 안에 보고서를 남긴다.
+각자 학습 노트북(`lora_sft.ipynb` 4bit NF4 QLoRA 기본 · `lora_sft_8bit.ipynb` 8bit)으로 학습해 **자기 Google Drive** 에 저장한 실행 폴더를, 같은 Drive 에서 평가한다. 그 폴더의 `run_manifest.json` 기록을 보고 학습 때와 같은 양자화(4bit · 8bit)로 기반 모델을 올려 `final_adapter/` 로 dev 셋 답변을 만들고 채점 모델(LLM)로 평가해 그 실행 폴더 안에 보고서를 남긴다.
 
 - 노트북: `finetuning_model_evaluation.ipynb` (Colab 진입점. 로직은 이 폴더의 `*.py`)
 - 채점 기준: `data/finetune/evaluate/evaluation_metrics.md` (C1~C4 = pass/fail/na, Q = 1~5점)
@@ -14,7 +14,7 @@
 
 ### 평가할 때마다
 
-1. 평가할 내 실행 폴더 경로를 확인한다. 학습 노트북 14번 요약 셀의 `run_dir` 값이다. 예: `/content/drive/MyDrive/TheFourthProjecct/finetune_runs/<이름>/<날짜>/<시각-데이터-프로필>`
+1. 평가할 내 실행 폴더 경로를 확인한다. 학습 노트북(`lora_sft.ipynb` · `lora_sft_8bit.ipynb` 둘 다) 14번 결과 요약 셀의 `run_dir` 값이다. 예: `/content/drive/MyDrive/TheFourthProjecct/finetune_runs/<이름>/<날짜>/<시각>-<데이터>-nf4-b2x8-r64`(4bit) · `.../<시각>-<데이터>-b8x2-r64`(8bit)
 2. Colab 에서 `파일` → `노트북 업로드` 로 `src/kant4/finetune/evaluate/finetuning_model_evaluation.ipynb` 를 연다. `런타임` → `런타임 유형 변경` 에서 GPU 를 L4 로 고른다.
 3. 1번 설정 셀에서 두 가지를 채운다. 나머지는 기본값 그대로 둔다(`dev_path` 는 저장소의 dev 셋, `judge_model_name` 은 `gpt-6-luna`).
    - `REPO_BRANCH`: `"feat/finetuning-model-devaluation"` (develop 에 머지된 뒤에는 `"develop"`)
@@ -39,7 +39,7 @@
 
 ### 2.1 Colab 런타임
 
-- GPU: L4 (Qwen3-14B 를 8bit 로 올린다)
+- GPU: L4. 4bit(`nf4`) · 8bit(`int8`) 실행 폴더 모두 L4 로 평가한다. 6번 셀이 실행 폴더마다 `run_manifest.json` 의 `actual_config.quantization` 을 보고 학습 때와 같은 양자화로 Qwen3-14B 를 올린다
 - 채점만 다시 할 때도 GPU 런타임을 쓴다. 4번 셀의 `import unsloth` 가 GPU 없이는 실패한다.
 
 ### 2.2 Colab Secrets (왼쪽 열쇠 아이콘)
@@ -55,18 +55,19 @@
 
 3번 셀이 노트북을 실행한 사람의 Drive 를 `/content/drive` 에 연결하고, `/content/drive/MyDrive/...` 경로로 읽고 쓴다.
 
-- **실행 폴더**: 학습 때 쓴 경로 그대로 쓴다. 학습과 같은 Google 계정으로 Drive 를 연결해야 보인다. 예: `/content/drive/MyDrive/TheFourthProjecct/finetune_runs/<이름>/<날짜>/<시각-데이터-프로필>`
+- **실행 폴더**: 학습 때 쓴 경로 그대로 쓴다. 학습과 같은 Google 계정으로 Drive 를 연결해야 보인다. 예: `/content/drive/MyDrive/TheFourthProjecct/finetune_runs/<이름>/<날짜>/<시각>-<데이터>-nf4-b2x8-r64`(4bit, 8bit 는 `nf4-` 없이 `<시각>-<데이터>-b8x2-r64`)
 - **dev 셋**: 저장소에 커밋된 `data/finetune/evaluate/dataset/dev.jsonl`(1,040행)을 clone 한 저장소에서 바로 읽는다. Drive 에 둘 필요가 없다.
 - 경로 확인: Colab 왼쪽 파일 탐색기에서 폴더를 우클릭 → `경로 복사`.
 
 ### 2.4 평가할 실행 폴더 조건
 
-아래를 모두 만족해야 평가한다. 아니면 5번 셀 결과의 `rejected_run_dirs` 에 이유가 나오고 그 폴더는 건너뛴다. 지금 브랜치와 같은 모델 프롬프트로 `lora_sft.ipynb` 를 끝까지 돌린 폴더는 모두 만족한다.
+아래를 모두 만족해야 평가한다. 아니면 5번 셀 결과의 `rejected_run_dirs` 에 이유가 나오고 그 폴더는 건너뛴다. 지금 브랜치와 같은 모델 프롬프트로 `lora_sft.ipynb` 나 `lora_sft_8bit.ipynb` 를 끝까지 돌린 폴더는 모두 만족한다.
 
 - `run_manifest.json` 의 `status` 가 `completed` 이고 `training_steps` 가 `total_steps` 이상
 - `dataset_manifest.json` 이 있음
 - `dataset_manifest.json` 의 학습 프롬프트 기록 `prompt_version` · `system_instruction_sha256` · `clarification_message_sha256` 이 셋 다 있고, 지금 코드 값(학습 코드가 쓰는 `PROMPT_VERSION` · 모델 지시문 해시 · 되묻기 고정 문구 해시)과 같음. 다르거나 없으면 이유에 키마다 `학습 <값> / 지금 코드 <값>` 이 나온다. 학습과 다른 프롬프트로 생성하지 않게 하려는 조건이다. 학습 때 프롬프트가 든 브랜치를 `REPO_BRANCH` 로 쓰거나 다시 학습한다
 - `final_adapter/` 에 어댑터 · 토크나이저 파일이 있음
+- `run_manifest.json` 의 `actual_config.quantization` 이 `nf4`(`lora_sft.ipynb`, 4bit) 또는 `int8`(`lora_sft_8bit.ipynb`, 8bit). 다른 값이거나 없으면 학습 때와 같은 양자화로 올릴 수 없어, 모델을 올리기 전에 이유에 `기록 <값>` 과 지원하는 값을 보여 주고 뺀다
 
 ### 2.5 dev 셋 형식
 
@@ -121,11 +122,11 @@ JSONL 한 줄이 한 문항이다.
 | 셀 | 하는 일 | GPU |
 |---|---|---|
 | 1. 설정 | 3장의 값을 채운다 | - |
-| 2. 설치 | `lora_sft.ipynb` 와 같은 고정 버전 + `httpx` | - |
+| 2. 설치 | 학습 노트북(`lora_sft.ipynb` · `lora_sft_8bit.ipynb`)과 같은 고정 버전 + `httpx` | - |
 | 3. 저장소 준비 | clone(이미 있으면 브랜치 확인 뒤 `git pull --ff-only`), `src` 경로 추가, Drive 연결 | - |
 | 4. import | `unsloth` 먼저, 그다음 평가 모듈 | - |
-| 5. 평가 준비 | dev 검사, 실행 폴더 확인, `final_adapter/` 파일별 sha256 계산(실행 폴더마다 한 번), 평가 대상 표 | 안 씀 |
-| 6. dev 답변 생성 | 생성 조건 확인 · 기록 → 폴더마다 `final_adapter/` 를 불러와 greedy 생성 → `generations.jsonl` | 씀 |
+| 5. 평가 준비 | dev 검사, 실행 폴더 확인(양자화 기록 포함), `final_adapter/` 파일별 sha256 계산(실행 폴더마다 한 번), 평가 대상 표 | 안 씀 |
+| 6. dev 답변 생성 | 생성 조건 확인 · 기록 → 폴더마다 학습 때 양자화(`nf4` → 4bit, `int8` → 8bit)로 기반 모델을 올려 `final_adapter/` 를 불러와 greedy 생성 → `generations.jsonl` | 씀 |
 | 7. 출력 검사 · 채점 | 기계 검사, 생성 · 채점 조건 확인 · 기록, 채점 모델 호출 → `judgements.jsonl` | 안 씀 |
 | 8. 집계 · 저장 | 생성 · 채점 조건 확인, `summary.json` · `summary.md` · `eval_manifest.json` | 안 씀 |
 
@@ -170,7 +171,7 @@ JSONL 한 줄이 한 문항이다.
 |---|---|
 | `generation.dev_file_sha256` · `generation.field_mapping` | dev 파일 해시와 필드 이름 바꾸기 |
 | `generation.final_adapter_file_sha256` | `final_adapter/` 파일 이름별 sha256(5 번에서 실행 폴더마다 한 번 계산) |
-| `generation.generation_config` | 생성에 쓴 설정. `defaulted_keys` 는 `run_manifest.json` 에 없어 기본값을 쓴 키. `training_prompt` 는 학습 · 생성에 쓴 `prompt_version` · `system_instruction_sha256` · `clarification_message_sha256`(2.4 에서 학습 기록과 같다고 확인한 값) |
+| `generation.generation_config` | 생성에 쓴 설정. `quantization` 은 기반 모델을 올린 양자화(`run_manifest.json` 의 `actual_config.quantization`, `nf4` · `int8`). `defaulted_keys` 는 `run_manifest.json` 에 없어 기본값을 쓴 키. `training_prompt` 는 학습 · 생성에 쓴 `prompt_version` · `system_instruction_sha256` · `clarification_message_sha256`(2.4 에서 학습 기록과 같다고 확인한 값) |
 | `judging` | 채점 모델 이름 `judge_model_name` · `judge_transport` · `judge_prompt_version` · 지표 문서 `metrics_document_sha256` · `judge_max_new_tokens` · `judge_temperature`. 7 번 전에는 `null` |
 
 6 번이 처음 쓰기 전에 `generation` 을, 7 번이 채점 전에 `judging` 을 기록한다. 결과 파일이 모두 없거나 비어 있으면 6 · 7 · 8 번이 기록 전체를 지금 값으로 바꾸고, `judgements.jsonl` 만 없거나 비어 있으면 7 · 8 번이 `judging` 을 지금 값으로 바꾼다.
@@ -194,10 +195,10 @@ JSONL 한 줄이 한 문항이다.
 | 3 | `/content/TheFourthProjecct` 가 이미 있고(같은 런타임에서 학습 노트북 등이 먼저 clone) 브랜치가 `REPO_BRANCH` 와 다름 | 다른 코드로 평가하지 않도록 import 전에 멈춘다. `런타임` → `런타임 연결 해제 및 삭제` 후 처음부터 다시 실행하거나, 그 폴더를 지우고 3번부터 다시 실행한다 |
 | 3 | 이미 있는 저장소에서 `git pull --ff-only` 실패(고친 파일이 있거나 원격과 갈라짐) | 메시지의 이유를 보고 `런타임 연결 해제 및 삭제` 후 다시 실행한다 |
 | 5 | dev 형식 오류 · `id` 누락이나 중복 · 학습 프롬프트를 조립할 수 없는 행(2.5) | 메시지의 행 번호 · 사유 코드를 dev 담당자에게 알린다 |
-| 5 | 평가할 수 있는 실행 폴더가 하나도 없음 | `rejected_run_dirs` 의 이유를 보고 경로 · 권한 · 학습 프롬프트 버전(2.4)을 확인한다 |
+| 5 | 평가할 수 있는 실행 폴더가 하나도 없음 | `rejected_run_dirs` 의 이유를 보고 경로 · 권한 · 학습 프롬프트 버전 · 양자화 기록(2.4)을 확인한다 |
 | 7 | `judge_model_name` 이 비어 있음 | 설정 셀을 채운다 |
 | 7 | 채점 서버가 설정 문제로 요청을 거절(`JudgeSettingsRejectedError`: 키 인증 실패 401 · 403, 잘못된 모델 이름 · 주소 · 온도 400 · 404) | 모든 행이 같이 실패하므로 그 자리에서 멈추고 남은 요청을 보내지 않는다. 키 · `judge_base_url` · `judge_model_name` · `judge_temperature` 를 고치고 7 번을 다시 실행한다. 이미 쓴 줄은 남는다 |
-| 6 · 7 · 8 | 다른 생성 조건: dev 파일 · `field_mapping` · `final_adapter/` 파일 · 생성 설정이 `eval_conditions.json` 기록과 다름 | 메시지의 `기록 <값> / 지금 <값>` 을 본다. 새 조건으로 평가하려면 `eval_dirname` 을 새 이름으로 바꾸거나 기존 결과 폴더를 다른 이름으로 옮긴다. 이어 하려면 설정 · 파일을 기록과 같게 되돌린다 |
+| 6 · 7 · 8 | 다른 생성 조건: dev 파일 · `field_mapping` · `final_adapter/` 파일 · 생성 설정(양자화 포함)이 `eval_conditions.json` 기록과 다름 | 메시지의 `기록 <값> / 지금 <값>` 을 본다. 새 조건으로 평가하려면 `eval_dirname` 을 새 이름으로 바꾸거나 기존 결과 폴더를 다른 이름으로 옮긴다. 이어 하려면 설정 · 파일을 기록과 같게 되돌린다 |
 | 7 · 8 | 다른 채점 조건: `judgements.jsonl` 이 있는데 채점 모델 · transport · `JUDGE_PROMPT_VERSION` · 지표 문서 · `judge_max_new_tokens` · `judge_temperature` 가 기록과 다름 | 생성 결과는 그대로 두고 `judgements.jsonl` 을 메시지의 보관 이름으로 바꾼 뒤 7 번부터 다시 실행한다. 이어 채점하려면 채점 설정을 기록과 같게 되돌린다 |
 | 6 · 7 · 8 | 결과 파일(`generations.jsonl` · `judgements.jsonl`)은 있는데 `eval_conditions.json` 이 없음(이전 버전 코드의 결과) | 어떤 조건의 결과인지 알 수 없다. `eval_dirname` 을 새 이름으로 바꾸거나 기존 결과 폴더를 옮긴 뒤 다시 실행한다 |
 
@@ -212,9 +213,9 @@ JSONL 한 줄이 한 문항이다.
 |---|---|
 | `eval_settings.py` | 설정 셀 값 검사, 채점 설정 만들기 |
 | `dev_input.py` | dev 읽기 · 검사 · sha256 |
-| `experiment_loader.py` | 실행 폴더 확인, `run_manifest.json` 으로 생성 설정 만들기 |
+| `experiment_loader.py` | 실행 폴더 확인, `run_manifest.json` 으로 생성 설정 만들기 · 양자화 읽기 |
 | `eval_preparation.py` | 5 번 셀: dev 와 평가 대상 묶기 |
-| `generation_runner.py` | 6 번 셀: 어댑터 로드 · 생성 · 이어 쓰기 |
+| `generation_runner.py` | 6 번 셀: 학습 때 양자화로 기반 모델 · 어댑터 로드, 생성 · 이어 쓰기 |
 | `output_checks.py` | 기계 검사, 채점에 넘길 답변 고르기 |
 | `judge_settings.py` | 채점 모델 연결 |
 | `judge_prompt_text.py` | 채점 프롬프트 문구 전부 |

@@ -6,12 +6,18 @@ import pytest
 
 from kant4.finetune.evaluate.experiment_loader import (
     DEFAULTED_GENERATION_KEYS,
+    SUPPORTED_EVAL_QUANTIZATIONS,
     RunDirNotEvaluableError,
     build_current_training_prompt_record,
     load_eval_target,
     select_eval_targets,
 )
-from kant4.finetune.train.manifests import DATASET_MANIFEST_FILENAME, RunStatus
+from kant4.finetune.train.manifests import (
+    DATASET_MANIFEST_FILENAME,
+    QUANTIZATION_BIT_WIDTHS,
+    RunStatus,
+)
+from kant4.finetune.train.settings import QUANTIZATION_TYPE
 from kant4.rag.prompting import PROMPT_VERSION
 from tests.finetune.evaluate.run_dir_builders import (
     FINAL_ADAPTER_FILES,
@@ -170,3 +176,38 @@ def test_select_eval_targets_fails_when_no_target_is_left(tmp_path: Path) -> Non
         RunDirNotEvaluableError, match="평가할 수 있는 실행 폴더가 없다"
     ):
         select_eval_targets([str(run_dir)], "dev.jsonl", SAMPLE_EVAL_DIRNAME)
+
+
+@pytest.mark.parametrize("quantization", ["int8", "nf4"])
+def test_load_eval_target_records_training_quantization(
+    tmp_path: Path, quantization: str
+) -> None:
+    run_dir = create_run_dir(tmp_path / "run", quantization=quantization)
+    target = load_eval_target(run_dir, "dev.jsonl", SAMPLE_EVAL_DIRNAME)
+    assert target.generation_config["quantization"] == quantization
+
+
+@pytest.mark.parametrize(
+    ("quantization", "recorded_text"), [("fp16", "'fp16'"), (None, "기록 없음")]
+)
+def test_select_eval_targets_rejects_unsupported_quantization(
+    tmp_path: Path, quantization: str | None, recorded_text: str
+) -> None:
+    good_run = create_run_dir(tmp_path / "good")
+    unsupported_run = create_run_dir(
+        tmp_path / "unsupported", quantization=quantization
+    )
+    selection = select_eval_targets(
+        [str(good_run), str(unsupported_run)], "dev.jsonl", SAMPLE_EVAL_DIRNAME
+    )
+    assert [target.run_dir for target in selection.targets] == [good_run]
+    assert [item.run_dir for item in selection.rejected] == [str(unsupported_run)]
+    reason = selection.rejected[0].reason
+    assert "actual_config.quantization" in reason
+    assert f"기록 {recorded_text}" in reason
+    assert "지원하는 값 ['int8', 'nf4']" in reason
+
+
+def test_supported_eval_quantizations_match_training_labels() -> None:
+    assert QUANTIZATION_TYPE in SUPPORTED_EVAL_QUANTIZATIONS
+    assert set(SUPPORTED_EVAL_QUANTIZATIONS) == set(QUANTIZATION_BIT_WIDTHS)
