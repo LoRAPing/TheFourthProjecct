@@ -111,10 +111,18 @@ class AnswerPromptTemplate:
         clarification_reply: str | None = None,
     ) -> ModelInput:
         messages = build_answer_messages(question, context_items, clarification_reply)
+        return self.build_model_input_from_messages(messages, context_items)
+
+    def build_model_input_from_messages(
+        self,
+        messages: Sequence[ChatMessage],
+        context_items: Sequence[ContextItem],
+        token_count: int | None = None,
+    ) -> ModelInput:
         return ModelInput(
-            messages=messages,
+            messages=list(messages),
             chunks_used=[item.chunk.chunk_id for item in context_items],
             prompt_version=PROMPT_VERSION,
-            token_count=None,
+            token_count=token_count,
             input_hash=calculate_input_hash(messages),
         )

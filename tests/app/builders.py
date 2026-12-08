@@ -7,9 +7,10 @@ from kant4.app.api.readiness import ServiceReadiness
 from kant4.app.cli import run_build_index_command
 from kant4.app.service_loader import AnsweringServices
 from kant4.model_client.generation import TransportBackedGenerator
-from kant4.model_client.transports import ChatTransport
+from kant4.model_client.transports import ChatTransport, count_whitespace_tokens
 from kant4.observability import NoopTraceRecorder
 from kant4.rag import assembly
+from kant4.rag.prompting import build_answer_messages, render_chat_template
 from kant4.shared_model.interfaces import AnswerService, Generator
 from kant4.shared_model.types import (
     AnswerStatus,
@@ -29,6 +30,7 @@ from tests.model_client.builders import build_embedder
 from tests.rag.builders import (
     FIXTURE_DOCUMENTS_DIR,
     FIXTURE_INDEX_NAME,
+    SAMPLE_QUESTION,
     SMALL_CHUNK_TOKEN_LIMIT,
     StubRetriever,
     build_manifest_for,
@@ -40,9 +42,13 @@ STUB_REQUEST_ID = "stub-request-id"
 OVER_LIMIT_QUESTION = "소각 " * 40
 UNIQUE_QUESTION_WORD = "고유질문단어"
 UNIQUE_QUESTION = f"가나전자 {UNIQUE_QUESTION_WORD} 소각 예정일은 언제인가요?"
+ONE_TOKEN = 1
+QUESTION_ONLY_PROMPT_TOKENS = count_whitespace_tokens(
+    render_chat_template(build_answer_messages(SAMPLE_QUESTION, []))
+)
 NO_CONTEXT_ENVIRONMENT = {
-    "CONTEXT_MAX_INPUT_TOKENS": "2",
-    "CONTEXT_RESERVED_OUTPUT_TOKENS": "1",
+    "CONTEXT_MAX_INPUT_TOKENS": str(QUESTION_ONLY_PROMPT_TOKENS + ONE_TOKEN * 2),
+    "CONTEXT_RESERVED_OUTPUT_TOKENS": str(ONE_TOKEN),
 }
 
 

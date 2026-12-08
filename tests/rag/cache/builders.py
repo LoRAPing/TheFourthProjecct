@@ -46,6 +46,7 @@ def build_scope() -> AnswerCacheScope:
         gen_config=GenConfig(do_sample=False, max_new_tokens=100),
         context_max_input_tokens=8192,
         context_reserved_output_tokens=1024,
+        context_counter_name="whitespace",
     )
 
 
@@ -81,6 +82,7 @@ def build_other_scopes() -> dict[str, AnswerCacheScope]:
         ),
         "context_input_budget": replace(scope, context_max_input_tokens=4096),
         "context_output_budget": replace(scope, context_reserved_output_tokens=512),
+        "context_token_counter": replace(scope, context_counter_name="tokenizer.json"),
     }
 
 

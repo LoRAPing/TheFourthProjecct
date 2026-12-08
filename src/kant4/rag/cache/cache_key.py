@@ -28,6 +28,7 @@ class AnswerCacheScope:
     gen_config: GenConfig
     context_max_input_tokens: int
     context_reserved_output_tokens: int
+    context_counter_name: str
 
 
 def normalize_question(question: str) -> str:
@@ -59,6 +60,7 @@ def build_key_parts(
         "gen_config": scope.gen_config.model_dump_json(),
         "context_max_input_tokens": scope.context_max_input_tokens,
         "context_reserved_output_tokens": scope.context_reserved_output_tokens,
+        "context_counter_name": scope.context_counter_name,
     }
     if pending_question is not None:
         key_parts[PENDING_QUESTION_KEY] = normalize_question(pending_question)

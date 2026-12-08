@@ -45,7 +45,11 @@ from kant4.rag.indexing import (
     close_qdrant_index_stores,
     create_qdrant_index_store,
 )
-from kant4.rag.prompting import PROMPT_VERSION, extract_source_ids
+from kant4.rag.prompting import (
+    PROMPT_VERSION,
+    build_rendered_prompt_token_counter,
+    extract_source_ids,
+)
 from kant4.rag.retrieval import (
     Bm25Searcher,
     DenseSearcher,
@@ -96,6 +100,7 @@ EMBEDDER_FALLBACK_COUNTER_NAME = "embedder_fallback"
 CHUNK_TARGET_TOKENS_PARAM = "chunk_target_tokens"
 CHUNK_MAX_TOKENS_PARAM = "chunk_max_tokens"
 COUNTER_NAME_PARAM = "token_counter"
+WHITESPACE_COUNTER_NAME = "whitespace"
 FAKE_ANSWER_TEXT = "[가짜 답변] 첫 번째 자료를 근거로 답합니다."
 FAKE_ABSTAIN_TEXT = "[가짜 답변] 근거로 삼을 자료가 없습니다."
 
@@ -236,6 +241,28 @@ def create_answer_generator(settings: Settings, role: ModelRole) -> Generator:
     )
 
 
+def select_context_token_counter(
+    settings: Settings, role: ModelRole
+) -> Callable[[str], int]:
+    tokenizer_file = settings.chunking.tokenizer_file
+    if tokenizer_file is not None:
+        return load_token_counter(tokenizer_file)
+    generation_settings = select_generation_settings(settings, role)
+    if generation_settings.endpoint.transport is TransportKind.FAKE:
+        return count_whitespace_tokens
+    raise InvalidInputError(
+        "생성 모델이 fake 가 아닌데 TOKENIZER_FILE 이 없어 문맥 토큰을 셀 수 없다. "
+        "환경변수 TOKENIZER_FILE 에 Qwen3 tokenizer.json 경로를 채운다"
+    )
+
+
+def name_context_token_counter(settings: Settings) -> str:
+    tokenizer_file = settings.chunking.tokenizer_file
+    if tokenizer_file is None:
+        return WHITESPACE_COUNTER_NAME
+    return load_tokenizer_file_label(tokenizer_file)
+
+
 def build_token_budget(settings: ContextSettings) -> TokenBudget:
     return TokenBudget(
         max_input_tokens=settings.max_input_tokens,
@@ -263,6 +290,7 @@ def build_answer_cache_scope(
         gen_config=defaults.gen_config,
         context_max_input_tokens=settings.context.max_input_tokens,
         context_reserved_output_tokens=settings.context.reserved_output_tokens,
+        context_counter_name=name_context_token_counter(settings),
     )
 
 
@@ -277,6 +305,7 @@ def create_answer_service(
     settings: Settings, retriever: Retriever, role: ModelRole = ModelRole.BASE
 ) -> AnswerService:
     budget = build_token_budget(settings.context)
+    token_counter = select_context_token_counter(settings, role)
     defaults = AnswerDefaults(
         retrieval_mode=RetrievalMode(settings.retrieval.default_mode.value),
         retrieval_count=settings.retrieval.default_count,
@@ -289,7 +318,7 @@ def create_answer_service(
     answer_service: AnswerService = RagAnswerService(
         retriever,
         generator,
-        ContextAssembler(budget, count_whitespace_tokens),
+        ContextAssembler(budget, build_rendered_prompt_token_counter(token_counter)),
         trace_recorder,
         defaults,
     )
