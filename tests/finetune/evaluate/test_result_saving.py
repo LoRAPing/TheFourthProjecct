@@ -12,11 +12,14 @@ from kant4.finetune.evaluate.eval_storage import append_jsonl_record
 from kant4.finetune.evaluate.result_saving import (
     save_evaluation_results,
     summarize_machine_checks_by_run,
+    summarize_target_machine_checks,
 )
 from kant4.shared_model.types import ModelRef, ModelRole
 from tests.finetune.evaluate.builders import SAMPLE_METRICS_DOCUMENT
 from tests.finetune.evaluate.run_dir_builders import (
     FINAL_ADAPTER_FILES,
+    SAMPLE_EVAL_LENGTH,
+    SAMPLE_TRAINING_MAX_TOTAL_TOKENS,
     build_eval_inputs,
     build_eval_target,
     build_generation_line,
@@ -68,6 +71,12 @@ def test_save_evaluation_results_records_same_conditions_as_conditions_file(
     recorded = json.loads(target.eval_paths.eval_conditions_path.read_text("utf-8"))
     assert manifest["conditions"] == recorded
     assert recorded["judging"]["judge_model_name"] == "judge-model"
+    generation_config = manifest["conditions"]["generation"]["generation_config"]
+    assert generation_config["include_over_limit_samples"] is True
+    assert generation_config["training_max_total_tokens"] == (
+        SAMPLE_TRAINING_MAX_TOTAL_TOKENS
+    )
+    assert generation_config["eval_length"] == SAMPLE_EVAL_LENGTH
 
 
 def test_save_evaluation_results_stops_when_dev_changed_after_generation(
@@ -111,3 +120,44 @@ def test_summarize_machine_checks_by_run_reads_generation_file(
     inputs = build_eval_inputs([target], [build_qa_record("q1")])
     machine_checks = summarize_machine_checks_by_run(inputs)
     assert machine_checks[str(target.run_dir)]["total_rows"] == 1
+
+
+def test_summarize_machine_checks_by_run_counts_prompts_over_training_length(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    for record_id, prompt_length in (("q1", 4096), ("q2", 6025), ("q3", 7000)):
+        append_jsonl_record(
+            target.eval_paths.generations_path,
+            build_generation_line(record_id, prompt_length=prompt_length),
+        )
+    inputs = build_eval_inputs([target], [build_qa_record("q1"), build_qa_record("q2")])
+    run_checks = summarize_machine_checks_by_run(inputs)[str(target.run_dir)]
+    assert run_checks["training_max_total_tokens"] == SAMPLE_TRAINING_MAX_TOTAL_TOKENS
+    assert run_checks["prompt_over_training_length_rows"] == 1
+
+
+def test_summarize_target_machine_checks_uses_selected_ids_and_training_limit(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    for record_id, prompt_length in (("q1", 5000), ("q2", 6000)):
+        append_jsonl_record(
+            target.eval_paths.generations_path,
+            build_generation_line(record_id, prompt_length=prompt_length),
+        )
+    machine_checks = summarize_target_machine_checks(target, {"q1"})
+    assert machine_checks["total_rows"] == 1
+    assert machine_checks["training_max_total_tokens"] == (
+        SAMPLE_TRAINING_MAX_TOTAL_TOKENS
+    )
+    assert machine_checks["include_over_limit_samples"] is True
+    assert machine_checks["prompt_over_training_length_rows"] == 1
+
+
+def test_summarize_target_machine_checks_reads_hard_length_policy(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run", include_over_limit_samples=False)
+    machine_checks = summarize_target_machine_checks(target, set())
+    assert machine_checks["include_over_limit_samples"] is False

@@ -8,6 +8,7 @@ from kant4.finetune.evaluate.judging import (
     JudgingOutcome,
     QualityJudgement,
 )
+from kant4.finetune.evaluate.output_checks import summarize_machine_checks
 from kant4.finetune.evaluate.summary import (
     build_eval_summary,
     calculate_criterion_rate,
@@ -80,7 +81,9 @@ def test_build_eval_summary_aggregates_selected_records_only() -> None:
         run_dir="run",
         experiment_id="experiment",
         selected_ids={"q1", "q2", "q3", "q4"},
-        generation_lines=[build_generation_line("q1"), build_generation_line("q9")],
+        machine_checks=summarize_machine_checks(
+            [build_generation_line("q1")], 4096, True
+        ),
         judgement_lines=[
             build_outcome_line("q1", "pass", 5),
             build_outcome_line("q2", "na", 3),
@@ -108,7 +111,9 @@ def test_render_summary_markdown_shows_rates_and_quality_mean() -> None:
         run_dir="run",
         experiment_id="experiment",
         selected_ids={"q1"},
-        generation_lines=[build_generation_line("q1")],
+        machine_checks=summarize_machine_checks(
+            [build_generation_line("q1", prompt_length=5000)], 4096, True
+        ),
         judgement_lines=[build_outcome_line("q1", "pass", 5)],
     )
     markdown = render_summary_markdown(summary)
@@ -116,6 +121,30 @@ def test_render_summary_markdown_shows_rates_and_quality_mean() -> None:
     assert "| C1 | 100.0% | 1 | 0 | 0 |" in markdown
     assert "| C4 | - | 0 | 0 | 1 |" in markdown
     assert "Q 평균: 5.0" in markdown
+    assert (
+        "- 학습 기준 길이(max_total_tokens 4096)를 넘는 입력 1행 "
+        "(소프트 기준: 학습처럼 이 행도 자르지 않고 생성 · 채점)"
+    ) in markdown
+
+
+def test_render_summary_markdown_shows_hard_length_policy_for_excluded_training() -> (
+    None
+):
+    summary = build_eval_summary(
+        run_dir="run",
+        experiment_id="experiment",
+        selected_ids={"q1"},
+        machine_checks=summarize_machine_checks(
+            [build_generation_line("q1", prompt_length=5000, skip_reason="예산 부족")],
+            4096,
+            False,
+        ),
+        judgement_lines=[],
+    )
+    assert (
+        "- 학습 기준 길이(max_total_tokens 4096)를 넘는 입력 1행 "
+        "(하드 기준: 학습처럼 이 행은 생성하지 않고 건너뜀)"
+    ) in render_summary_markdown(summary)
 
 
 def test_build_eval_summary_counts_unusable_reply_failures_by_kind() -> None:
@@ -123,7 +152,7 @@ def test_build_eval_summary_counts_unusable_reply_failures_by_kind() -> None:
         run_dir="run",
         experiment_id="experiment",
         selected_ids={"q1", "q2", "q3"},
-        generation_lines=[],
+        machine_checks=summarize_machine_checks([], 4096, True),
         judgement_lines=[
             build_outcome_line("q1", None, failure_kind="reply_unusable"),
             build_outcome_line("q2", None),

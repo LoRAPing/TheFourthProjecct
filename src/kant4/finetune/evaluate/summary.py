@@ -15,10 +15,7 @@ from kant4.finetune.evaluate.judging import (
     CriterionJudgement,
     JudgingOutcome,
 )
-from kant4.finetune.evaluate.output_checks import (
-    MachineCheckSummary,
-    summarize_machine_checks,
-)
+from kant4.finetune.evaluate.output_checks import MachineCheckSummary
 from kant4.finetune.train.jsonl_source import JsonObject
 
 CRITERION_READERS: dict[str, Callable[[AnswerJudgement], CriterionJudgement]] = {
@@ -119,7 +116,7 @@ def build_eval_summary(
     run_dir: str,
     experiment_id: str,
     selected_ids: set[str],
-    generation_lines: Sequence[JsonObject],
+    machine_checks: MachineCheckSummary,
     judgement_lines: Sequence[JsonObject],
 ) -> EvalSummary:
     outcomes = [
@@ -130,9 +127,7 @@ def build_eval_summary(
         run_dir=run_dir,
         experiment_id=experiment_id,
         eval_rows=len(selected_ids),
-        machine_checks=summarize_machine_checks(
-            keep_selected_lines(generation_lines, selected_ids)
-        ),
+        machine_checks=machine_checks,
         judging=summarize_judgements(outcomes, len(selected_ids)),
     )
 
@@ -149,10 +144,19 @@ def render_criterion_rows(criteria: dict[str, CriterionRate]) -> list[str]:
     ]
 
 
+def describe_training_length_policy(include_over_limit_samples: bool) -> str:
+    if include_over_limit_samples:
+        return "소프트 기준: 학습처럼 이 행도 자르지 않고 생성 · 채점"
+    return "하드 기준: 학습처럼 이 행은 생성하지 않고 건너뜀"
+
+
 def render_summary_markdown(summary: EvalSummary) -> str:
     judging = summary["judging"]
     machine_checks = summary["machine_checks"]
     quality_mean = judging["quality_mean"]
+    length_policy = describe_training_length_policy(
+        machine_checks["include_over_limit_samples"]
+    )
     lines = [
         f"# dev 평가 요약: {summary['experiment_id']}",
         "",
@@ -172,6 +176,9 @@ def render_summary_markdown(summary: EvalSummary) -> str:
         "",
         f"- 생성 {machine_checks['generated_rows']} · "
         f"건너뜀 {machine_checks['skipped_rows']}",
+        "- 학습 기준 길이(max_total_tokens "
+        f"{machine_checks['training_max_total_tokens']})를 넘는 입력 "
+        f"{machine_checks['prompt_over_training_length_rows']}행 ({length_policy})",
         f"- RAG JSON 통과 {machine_checks['rag_json_valid_rows']} · "
         f"실패 {machine_checks['rag_json_invalid_rows']}",
         f"- status 분포: {machine_checks['status_counts']}",

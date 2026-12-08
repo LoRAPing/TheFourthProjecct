@@ -1,6 +1,6 @@
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, TypedDict
 
@@ -39,6 +39,7 @@ DEFAULTED_GENERATION_KEYS = (
     "max_new_tokens",
     "min_new_tokens",
 )
+INCLUDE_OVER_LIMIT_SAMPLES_KEY = "include_over_limit_samples"
 MANIFEST_READ_ERRORS = (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError)
 QUANTIZATION_CONFIG_KEY = "quantization"
 
@@ -53,13 +54,20 @@ class TrainingPromptRecord(TypedDict):
     clarification_message_sha256: str
 
 
+class EvalLengthRecord(TypedDict):
+    eval_max_total_tokens: int
+    dev_longest_prompt_length: int
+
+
 class GenerationConfigRecord(TypedDict):
     model_id: str
     model_revision: str | None
     tokenizer_id: str | None
     tokenizer_revision: str | None
     use_exact_model_name: bool
-    max_total_tokens: int
+    training_max_total_tokens: int
+    include_over_limit_samples: bool
+    eval_length: EvalLengthRecord | None
     bf16: bool
     end_of_turn_token: str
     enable_thinking: bool
@@ -139,10 +147,28 @@ def read_eval_quantization(actual_config: Mapping[str, object]) -> EvalQuantizat
     )
 
 
+def read_recorded_include_over_limit_samples(
+    dataset_manifest: Mapping[str, object],
+) -> bool | None:
+    if INCLUDE_OVER_LIMIT_SAMPLES_KEY not in dataset_manifest:
+        return None
+    recorded_value = dataset_manifest[INCLUDE_OVER_LIMIT_SAMPLES_KEY]
+    if not isinstance(recorded_value, bool):
+        raise RunDirNotEvaluableError(
+            "dataset_manifest 의 include_over_limit_samples 가 true · false 가 "
+            f"아니다({recorded_value!r}). 학습 길이 정책을 알 수 없어 이 폴더는 "
+            "건너뛴다. 학습 노트북이 쓴 dataset_manifest.json 인지 확인한다."
+        )
+    return recorded_value
+
+
 def build_generation_settings(
-    actual_config: ActualConfig, dataset_type: DatasetType, dev_path: str
+    actual_config: ActualConfig,
+    dataset_type: DatasetType,
+    dev_path: str,
+    recorded_include_over_limit_samples: bool | None,
 ) -> SftRunSettings:
-    return SftRunSettings(
+    generation_settings = SftRunSettings(
         dataset_path=dev_path,
         dataset_type=dataset_type,
         model_id=actual_config["model_id"],
@@ -154,6 +180,20 @@ def build_generation_settings(
         bf16=actual_config["bf16"],
         gradient_checkpointing=actual_config["gradient_checkpointing"],
     )
+    if recorded_include_over_limit_samples is None:
+        return generation_settings
+    return replace(
+        generation_settings,
+        include_over_limit_samples=recorded_include_over_limit_samples,
+    )
+
+
+def list_defaulted_generation_keys(
+    recorded_include_over_limit_samples: bool | None,
+) -> list[str]:
+    if recorded_include_over_limit_samples is None:
+        return [*DEFAULTED_GENERATION_KEYS, INCLUDE_OVER_LIMIT_SAMPLES_KEY]
+    return list(DEFAULTED_GENERATION_KEYS)
 
 
 def build_current_training_prompt_record() -> TrainingPromptRecord:
@@ -198,6 +238,7 @@ def build_generation_config_record(
     settings: SftRunSettings,
     training_prompt: TrainingPromptRecord,
     quantization: EvalQuantization,
+    defaulted_keys: list[str],
 ) -> GenerationConfigRecord:
     return GenerationConfigRecord(
         model_id=settings.model_id,
@@ -205,7 +246,9 @@ def build_generation_config_record(
         tokenizer_id=settings.tokenizer_id,
         tokenizer_revision=settings.tokenizer_revision,
         use_exact_model_name=settings.use_exact_model_name,
-        max_total_tokens=settings.max_total_tokens,
+        training_max_total_tokens=settings.max_total_tokens,
+        include_over_limit_samples=settings.include_over_limit_samples,
+        eval_length=None,
         bf16=settings.bf16,
         end_of_turn_token=settings.end_of_turn_token,
         enable_thinking=settings.enable_thinking,
@@ -213,7 +256,7 @@ def build_generation_config_record(
         min_new_tokens=settings.min_new_tokens,
         do_sample=False,
         quantization=quantization,
-        defaulted_keys=list(DEFAULTED_GENERATION_KEYS),
+        defaulted_keys=defaulted_keys,
         training_prompt=training_prompt,
     )
 
@@ -262,10 +305,16 @@ def load_eval_target(run_dir: Path, dev_path: str, eval_dirname: str) -> EvalTar
     run_manifest, dataset_manifest = read_eval_manifests(run_dir)
     dataset_type = read_dataset_type(dataset_manifest["dataset_type"])
     training_prompt = require_training_prompt_match(dataset_manifest)
+    recorded_include_over_limit_samples = read_recorded_include_over_limit_samples(
+        dataset_manifest
+    )
     try:
         require_completed_training(run_manifest)
         generation_settings = build_generation_settings(
-            run_manifest["actual_config"], dataset_type, dev_path
+            run_manifest["actual_config"],
+            dataset_type,
+            dev_path,
+            recorded_include_over_limit_samples,
         )
     except KeyError as error:
         raise RunDirNotEvaluableError(
@@ -281,7 +330,10 @@ def load_eval_target(run_dir: Path, dev_path: str, eval_dirname: str) -> EvalTar
         final_adapter_file_sha256=compute_final_adapter_file_sha256(final_adapter_dir),
         generation_settings=generation_settings,
         generation_config=build_generation_config_record(
-            generation_settings, training_prompt, quantization
+            generation_settings,
+            training_prompt,
+            quantization,
+            list_defaulted_generation_keys(recorded_include_over_limit_samples),
         ),
         eval_paths=eval_paths,
     )

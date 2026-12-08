@@ -17,7 +17,7 @@ from kant4.finetune.train.manifests import (
     QUANTIZATION_BIT_WIDTHS,
     RunStatus,
 )
-from kant4.finetune.train.settings import QUANTIZATION_TYPE
+from kant4.finetune.train.settings import QUANTIZATION_TYPE, SftRunSettings
 from kant4.rag.prompting import PROMPT_VERSION
 from tests.finetune.evaluate.run_dir_builders import (
     FINAL_ADAPTER_FILES,
@@ -25,6 +25,7 @@ from tests.finetune.evaluate.run_dir_builders import (
     SAMPLE_EXPERIMENT_ID,
     SAMPLE_MODEL_ID,
     create_run_dir,
+    rewrite_include_over_limit_samples,
 )
 
 
@@ -43,6 +44,67 @@ def test_load_eval_target_builds_generation_settings_from_actual_config(
     assert target.generation_config["training_prompt"] == (
         build_current_training_prompt_record()
     )
+
+
+def rewrite_actual_config(run_dir: Path, changed_values: dict[str, int]) -> None:
+    manifest_path = run_dir / "run_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["actual_config"].update(changed_values)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_load_eval_target_records_training_limit_and_leaves_eval_length_unmeasured(
+    tmp_path: Path,
+) -> None:
+    run_dir = create_run_dir(tmp_path / "run")
+    rewrite_actual_config(run_dir, {"max_total_tokens": 3000})
+    target = load_eval_target(run_dir, "dev.jsonl", SAMPLE_EVAL_DIRNAME)
+    assert target.generation_config["training_max_total_tokens"] == 3000
+    assert target.generation_settings.max_total_tokens == 3000
+    assert target.generation_config["eval_length"] is None
+    assert "max_total_tokens" not in target.generation_config
+
+
+@pytest.mark.parametrize("include_over_limit_samples", [True, False])
+def test_load_eval_target_reads_include_over_limit_samples_from_dataset_manifest(
+    tmp_path: Path, include_over_limit_samples: bool
+) -> None:
+    run_dir = create_run_dir(tmp_path / "run")
+    rewrite_include_over_limit_samples(run_dir, include_over_limit_samples)
+    target = load_eval_target(run_dir, "dev.jsonl", SAMPLE_EVAL_DIRNAME)
+    assert target.generation_config["include_over_limit_samples"] is (
+        include_over_limit_samples
+    )
+    assert target.generation_settings.include_over_limit_samples is (
+        include_over_limit_samples
+    )
+    assert target.generation_config["defaulted_keys"] == list(DEFAULTED_GENERATION_KEYS)
+
+
+def test_load_eval_target_defaults_include_over_limit_samples_when_not_recorded(
+    tmp_path: Path,
+) -> None:
+    run_dir = create_run_dir(tmp_path / "run")
+    rewrite_include_over_limit_samples(run_dir, None)
+    target = load_eval_target(run_dir, "dev.jsonl", SAMPLE_EVAL_DIRNAME)
+    default_settings = SftRunSettings(dataset_path="x.jsonl", dataset_type="curated")
+    assert target.generation_config["include_over_limit_samples"] is (
+        default_settings.include_over_limit_samples
+    )
+    assert target.generation_config["include_over_limit_samples"] is True
+    assert target.generation_config["defaulted_keys"] == [
+        *DEFAULTED_GENERATION_KEYS,
+        "include_over_limit_samples",
+    ]
+
+
+def test_load_eval_target_rejects_non_boolean_include_over_limit_samples(
+    tmp_path: Path,
+) -> None:
+    run_dir = create_run_dir(tmp_path / "run")
+    rewrite_dataset_manifest(run_dir, {"include_over_limit_samples": "yes"})
+    with pytest.raises(RunDirNotEvaluableError, match="include_over_limit_samples"):
+        load_eval_target(run_dir, "dev.jsonl", SAMPLE_EVAL_DIRNAME)
 
 
 def test_load_eval_target_hashes_each_final_adapter_file(tmp_path: Path) -> None:

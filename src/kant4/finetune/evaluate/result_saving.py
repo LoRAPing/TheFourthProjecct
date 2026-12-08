@@ -32,14 +32,27 @@ class SavedEvaluation:
     saved_files: list[str]
 
 
+def summarize_target_machine_checks(
+    target: EvalTarget, selected_ids: set[str]
+) -> MachineCheckSummary:
+    return summarize_machine_checks(
+        keep_selected_lines(
+            read_jsonl_records(target.eval_paths.generations_path), selected_ids
+        ),
+        target.generation_config["training_max_total_tokens"],
+        target.generation_config["include_over_limit_samples"],
+    )
+
+
 def summarize_target_files(
     target: EvalTarget, records: Sequence[QaRecord]
 ) -> EvalSummary:
+    selected_ids = {require_record_id(record) for record in records}
     return build_eval_summary(
         run_dir=str(target.run_dir),
         experiment_id=target.experiment_id,
-        selected_ids={require_record_id(record) for record in records},
-        generation_lines=read_jsonl_records(target.eval_paths.generations_path),
+        selected_ids=selected_ids,
+        machine_checks=summarize_target_machine_checks(target, selected_ids),
         judgement_lines=read_jsonl_records(target.eval_paths.judgements_path),
     )
 
@@ -101,10 +114,6 @@ def summarize_machine_checks_by_run(
 ) -> dict[str, MachineCheckSummary]:
     selected_ids = {require_record_id(record) for record in inputs.records}
     return {
-        str(target.run_dir): summarize_machine_checks(
-            keep_selected_lines(
-                read_jsonl_records(target.eval_paths.generations_path), selected_ids
-            )
-        )
+        str(target.run_dir): summarize_target_machine_checks(target, selected_ids)
         for target in inputs.targets
     }

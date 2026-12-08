@@ -14,13 +14,17 @@ from kant4.finetune.evaluate.eval_conditions import (
     confirm_generation_conditions,
     confirm_judging_conditions,
     describe_condition_differences,
+    fill_unmeasured_eval_length_from_record,
     read_recorded_conditions,
 )
+from kant4.finetune.evaluate.eval_length import apply_eval_length_to_target
 from kant4.finetune.evaluate.eval_storage import append_jsonl_record
 from kant4.finetune.evaluate.experiment_loader import EvalTarget
 from kant4.finetune.evaluate.judge_prompt_text import JUDGE_PROMPT_VERSION
 from tests.finetune.evaluate.builders import SAMPLE_METRICS_DOCUMENT
 from tests.finetune.evaluate.run_dir_builders import (
+    SAMPLE_EVAL_LENGTH,
+    SAMPLE_TRAINING_MAX_TOTAL_TOKENS,
     build_eval_inputs,
     build_eval_target,
     build_generation_line,
@@ -48,6 +52,20 @@ def test_build_generation_conditions_collects_dev_adapter_and_config(
     assert conditions["field_mapping"] == {"q": "a"}
     assert conditions["final_adapter_file_sha256"] == target.final_adapter_file_sha256
     assert conditions["generation_config"] == target.generation_config
+
+
+def test_build_generation_conditions_records_length_policy_and_eval_length(
+    tmp_path: Path,
+) -> None:
+    target = apply_eval_length_to_target(
+        build_eval_target(tmp_path / "run"), SAMPLE_EVAL_LENGTH
+    )
+    generation_config = build_sample_generation_conditions(target)["generation_config"]
+    assert generation_config["include_over_limit_samples"] is True
+    assert generation_config["training_max_total_tokens"] == (
+        SAMPLE_TRAINING_MAX_TOTAL_TOKENS
+    )
+    assert generation_config["eval_length"] == SAMPLE_EVAL_LENGTH
 
 
 def test_build_judging_conditions_collects_judge_settings_and_document_hash() -> None:
@@ -159,6 +177,89 @@ def test_confirm_judging_conditions_keeps_generation_and_adds_judging(
     recorded = read_recorded_conditions(target.eval_paths.eval_conditions_path)
     assert conditions == {"generation": generation, "judging": judging}
     assert recorded == json.loads(json.dumps(conditions))
+
+
+def record_measured_generation_with_result(target: EvalTarget) -> None:
+    confirm_generation_conditions(
+        target.eval_paths,
+        build_sample_generation_conditions(
+            apply_eval_length_to_target(target, SAMPLE_EVAL_LENGTH)
+        ),
+    )
+    append_jsonl_record(target.eval_paths.generations_path, build_generation_line("q1"))
+
+
+def test_confirm_judging_conditions_keeps_recorded_eval_length_for_results(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    record_measured_generation_with_result(target)
+    conditions = confirm_judging_conditions(
+        target.eval_paths,
+        build_sample_generation_conditions(target),
+        build_judging_conditions(build_judge_settings(), SAMPLE_METRICS_DOCUMENT),
+    )
+    recorded = read_recorded_conditions(target.eval_paths.eval_conditions_path)
+    assert conditions["generation"]["generation_config"]["eval_length"] == (
+        SAMPLE_EVAL_LENGTH
+    )
+    assert recorded is not None
+    assert recorded == json.loads(json.dumps(conditions))
+
+
+def test_confirm_judging_conditions_stops_when_length_policy_differs_from_record(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    record_measured_generation_with_result(target)
+    hard_limit_target = build_eval_target(
+        tmp_path / "hard-limit-run", include_over_limit_samples=False
+    )
+    with pytest.raises(
+        EvalConditionsMismatchError,
+        match=r"generation_config\.include_over_limit_samples: 기록 True / 지금 False",
+    ):
+        confirm_judging_conditions(
+            target.eval_paths,
+            build_sample_generation_conditions(hard_limit_target),
+            build_judging_conditions(build_judge_settings(), SAMPLE_METRICS_DOCUMENT),
+        )
+
+
+def test_confirm_judging_conditions_leaves_eval_length_unmeasured_without_results(
+    tmp_path: Path,
+) -> None:
+    target = build_eval_target(tmp_path / "run")
+    confirm_generation_conditions(
+        target.eval_paths,
+        build_sample_generation_conditions(
+            apply_eval_length_to_target(target, SAMPLE_EVAL_LENGTH)
+        ),
+    )
+    conditions = confirm_judging_conditions(
+        target.eval_paths,
+        build_sample_generation_conditions(target),
+        build_judging_conditions(build_judge_settings(), SAMPLE_METRICS_DOCUMENT),
+    )
+    assert conditions["generation"]["generation_config"]["eval_length"] is None
+
+
+def test_fill_unmeasured_eval_length_from_record_keeps_measured_value(
+    tmp_path: Path,
+) -> None:
+    measured_target = apply_eval_length_to_target(
+        build_eval_target(tmp_path / "run"), SAMPLE_EVAL_LENGTH
+    )
+    current_generation = build_sample_generation_conditions(measured_target)
+    recorded_generation = json.loads(json.dumps(current_generation))
+    recorded_generation["generation_config"]["eval_length"] = {
+        "eval_max_total_tokens": 1,
+        "dev_longest_prompt_length": 1,
+    }
+    filled = fill_unmeasured_eval_length_from_record(
+        current_generation, {"generation": recorded_generation}
+    )
+    assert filled == current_generation
 
 
 def test_confirm_judging_conditions_replaces_judging_when_no_judgements_remain(

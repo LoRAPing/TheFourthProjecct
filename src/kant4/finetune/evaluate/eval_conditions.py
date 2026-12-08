@@ -11,6 +11,7 @@ from kant4.finetune.evaluate.eval_storage import (
     has_file_content,
 )
 from kant4.finetune.evaluate.experiment_loader import (
+    EvalLengthRecord,
     EvalTarget,
     GenerationConfigRecord,
 )
@@ -21,6 +22,8 @@ from kant4.finetune.train.manifests import write_json_atomically
 
 GENERATION_SECTION = "generation"
 JUDGING_SECTION = "judging"
+GENERATION_CONFIG_KEY = "generation_config"
+EVAL_LENGTH_KEY = "eval_length"
 ARCHIVED_JUDGEMENTS_TIME_FORMAT = "%Y%m%dT%H%M%SZ"
 
 
@@ -206,6 +209,45 @@ def require_matching_judging_conditions(
         )
 
 
+def read_recorded_eval_length(recorded: JsonObject) -> EvalLengthRecord | None:
+    generation_section = recorded.get(GENERATION_SECTION)
+    if not isinstance(generation_section, dict):
+        return None
+    generation_config = generation_section.get(GENERATION_CONFIG_KEY)
+    if not isinstance(generation_config, dict):
+        return None
+    eval_length = generation_config.get(EVAL_LENGTH_KEY)
+    if not isinstance(eval_length, dict):
+        return None
+    eval_max_total_tokens = eval_length.get("eval_max_total_tokens")
+    dev_longest_prompt_length = eval_length.get("dev_longest_prompt_length")
+    if not isinstance(eval_max_total_tokens, int) or not isinstance(
+        dev_longest_prompt_length, int
+    ):
+        return None
+    return EvalLengthRecord(
+        eval_max_total_tokens=eval_max_total_tokens,
+        dev_longest_prompt_length=dev_longest_prompt_length,
+    )
+
+
+def fill_unmeasured_eval_length_from_record(
+    current_generation: GenerationConditions, recorded: JsonObject
+) -> GenerationConditions:
+    if current_generation["generation_config"]["eval_length"] is not None:
+        return current_generation
+    generation_config: GenerationConfigRecord = {
+        **current_generation["generation_config"],
+        "eval_length": read_recorded_eval_length(recorded),
+    }
+    return GenerationConditions(
+        dev_file_sha256=current_generation["dev_file_sha256"],
+        field_mapping=current_generation["field_mapping"],
+        final_adapter_file_sha256=current_generation["final_adapter_file_sha256"],
+        generation_config=generation_config,
+    )
+
+
 def write_eval_conditions(conditions_path: Path, conditions: EvalConditions) -> None:
     write_json_atomically(conditions_path, conditions)
 
@@ -230,11 +272,15 @@ def confirm_judging_conditions(
     current_judging: JudgingConditions,
 ) -> EvalConditions:
     existing_names = find_existing_result_names(eval_paths)
+    generation = current_generation
     if existing_names:
         recorded = read_conditions_of_existing_results(eval_paths, existing_names)
-        require_matching_generation_conditions(eval_paths, recorded, current_generation)
+        generation = fill_unmeasured_eval_length_from_record(
+            current_generation, recorded
+        )
+        require_matching_generation_conditions(eval_paths, recorded, generation)
         if has_file_content(eval_paths.judgements_path):
             require_matching_judging_conditions(eval_paths, recorded, current_judging)
-    conditions = EvalConditions(generation=current_generation, judging=current_judging)
+    conditions = EvalConditions(generation=generation, judging=current_judging)
     write_eval_conditions(eval_paths.eval_conditions_path, conditions)
     return conditions

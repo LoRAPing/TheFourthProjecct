@@ -12,6 +12,7 @@ SKIP_REASON_KEY = "skip_reason"
 RAG_JSON_VALID_KEY = "rag_json_valid"
 STOPPED_BY_END_TOKEN_KEY = "stopped_by_end_token"
 GENERATED_TOKEN_COUNT_KEY = "generated_token_count"
+PROMPT_LENGTH_KEY = "prompt_length"
 ANSWER_FIELD = "answer"
 STATUS_FIELD = "status"
 UNPARSED_STATUS_LABEL = "unparsed"
@@ -34,6 +35,9 @@ class MachineCheckSummary(TypedDict):
     not_stopped_rows: int
     mean_generated_tokens: float | None
     max_generated_tokens: int | None
+    training_max_total_tokens: int
+    include_over_limit_samples: bool
+    prompt_over_training_length_rows: int
 
 
 def read_optional_text_field(line: Mapping[str, JsonValue], key: str) -> str | None:
@@ -86,8 +90,19 @@ def count_answer_statuses(generated_lines: Sequence[JsonObject]) -> dict[str, in
     return dict(sorted(status_counter.items()))
 
 
+def count_prompts_over_training_length(
+    generation_lines: Sequence[JsonObject], training_max_total_tokens: int
+) -> int:
+    return sum(
+        read_int_field_or_zero(line, PROMPT_LENGTH_KEY) > training_max_total_tokens
+        for line in generation_lines
+    )
+
+
 def summarize_machine_checks(
     generation_lines: Sequence[JsonObject],
+    training_max_total_tokens: int,
+    include_over_limit_samples: bool,
 ) -> MachineCheckSummary:
     generated_lines = [
         line for line in generation_lines if line.get(SKIP_REASON_KEY) is None
@@ -116,4 +131,9 @@ def summarize_machine_checks(
             sum(token_counts) / len(token_counts) if token_counts else None
         ),
         max_generated_tokens=max(token_counts) if token_counts else None,
+        training_max_total_tokens=training_max_total_tokens,
+        include_over_limit_samples=include_over_limit_samples,
+        prompt_over_training_length_rows=count_prompts_over_training_length(
+            generation_lines, training_max_total_tokens
+        ),
     )

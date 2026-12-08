@@ -1,4 +1,5 @@
 from kant4.finetune.evaluate.output_checks import (
+    count_prompts_over_training_length,
     extract_answer_field_or_raw_text,
     read_generated_answer_fields,
     select_judged_model_answer,
@@ -33,7 +34,7 @@ def test_summarize_machine_checks_counts_json_status_stop_and_skips() -> None:
         build_generation_line("q3", stopped_by_end_token=False),
         build_generation_line("q4", skip_reason="예산 부족"),
     ]
-    summary = summarize_machine_checks(lines)
+    summary = summarize_machine_checks(lines, 4096, True)
     assert summary["total_rows"] == 4
     assert summary["skipped_rows"] == 1
     assert summary["generated_rows"] == 3
@@ -47,6 +48,27 @@ def test_summarize_machine_checks_counts_json_status_stop_and_skips() -> None:
 
 
 def test_summarize_machine_checks_handles_no_generated_rows() -> None:
-    summary = summarize_machine_checks([])
+    summary = summarize_machine_checks([], 4096, True)
     assert summary["mean_generated_tokens"] is None
     assert summary["max_generated_tokens"] is None
+
+
+def test_summarize_machine_checks_counts_prompts_over_training_length() -> None:
+    lines = [
+        build_generation_line("q1", prompt_length=4096),
+        build_generation_line("q2", prompt_length=4097),
+        build_generation_line("q3", prompt_length=6025, skip_reason="예산 부족"),
+    ]
+    summary = summarize_machine_checks(lines, 4096, True)
+    assert summary["training_max_total_tokens"] == 4096
+    assert summary["include_over_limit_samples"] is True
+    assert summary["prompt_over_training_length_rows"] == 2
+
+
+def test_count_prompts_over_training_length_counts_strictly_longer_prompts() -> None:
+    lines = [
+        build_generation_line("q1", prompt_length=4095),
+        build_generation_line("q2", prompt_length=4096),
+        build_generation_line("q3", prompt_length=4097),
+    ]
+    assert count_prompts_over_training_length(lines, 4096) == 1

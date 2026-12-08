@@ -3,10 +3,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from transformers import AutoTokenizer, PreTrainedTokenizerBase
+
 from kant4.finetune.evaluate.dev_input import require_record_id
 from kant4.finetune.evaluate.eval_conditions import (
     build_generation_conditions,
     confirm_generation_conditions,
+)
+from kant4.finetune.evaluate.eval_length import (
+    apply_eval_length_to_target,
+    build_eval_length_record,
 )
 from kant4.finetune.evaluate.eval_preparation import EvalInputs
 from kant4.finetune.evaluate.eval_storage import (
@@ -34,6 +40,7 @@ GENERATED_AT_KEY = "generated_at"
 @dataclass(frozen=True)
 class GenerationRunReport:
     run_dir: str
+    eval_max_total_tokens: int
     already_generated: int
     newly_generated: int
     skipped_by_budget: int
@@ -49,6 +56,24 @@ def load_adapter_with_training_quantization(
         case "nf4":
             with use_nf4_loading_path():
                 return load_adapter_for_inference(settings, adapter_dir)
+
+
+def load_adapter_tokenizer(adapter_dir: Path) -> PreTrainedTokenizerBase:
+    adapter_tokenizer: PreTrainedTokenizerBase = AutoTokenizer.from_pretrained(
+        str(adapter_dir)
+    )
+    return adapter_tokenizer
+
+
+def measure_eval_length_for_target(
+    target: EvalTarget, dev_records: Sequence[QaRecord]
+) -> EvalTarget:
+    eval_length = build_eval_length_record(
+        load_adapter_tokenizer(target.final_adapter_dir),
+        dev_records,
+        target.generation_config,
+    )
+    return apply_eval_length_to_target(target, eval_length)
 
 
 def list_pending_records(
@@ -100,6 +125,7 @@ def generate_target_answers(
         release_gpu_memory()
     return GenerationRunReport(
         run_dir=str(target.run_dir),
+        eval_max_total_tokens=target.generation_settings.max_total_tokens,
         already_generated=len(records) - len(pending_records),
         newly_generated=len(pending_records),
         skipped_by_budget=sum(
@@ -109,8 +135,10 @@ def generate_target_answers(
     )
 
 
-def confirm_all_generation_conditions(inputs: EvalInputs) -> None:
-    for target in inputs.targets:
+def confirm_all_generation_conditions(
+    inputs: EvalInputs, measured_targets: Sequence[EvalTarget]
+) -> None:
+    for target in measured_targets:
         confirm_generation_conditions(
             target.eval_paths,
             build_generation_conditions(
@@ -120,9 +148,13 @@ def confirm_all_generation_conditions(inputs: EvalInputs) -> None:
 
 
 def run_dev_generation(inputs: EvalInputs) -> list[GenerationRunReport]:
-    confirm_all_generation_conditions(inputs)
+    measured_targets = [
+        measure_eval_length_for_target(target, inputs.dev_dataset.records)
+        for target in inputs.targets
+    ]
+    confirm_all_generation_conditions(inputs, measured_targets)
     reports: list[GenerationRunReport] = []
-    for target in inputs.targets:
+    for target in measured_targets:
         release_gpu_memory()
         reports.append(generate_target_answers(target, inputs.records))
     return reports

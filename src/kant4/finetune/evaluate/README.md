@@ -40,6 +40,7 @@
 ### 2.1 Colab 런타임
 
 - GPU: L4. 4bit(`nf4`) · 8bit(`int8`) 실행 폴더 모두 L4 로 평가한다. 6번 셀이 실행 폴더마다 `run_manifest.json` 의 `actual_config.quantization` 을 보고 학습 때와 같은 양자화로 Qwen3-14B 를 올린다
+- 메모리: 지금 dev 의 최장 입력은 6,025 토큰이라 한 행이 최대 약 6,537 토큰(6,025 + `max_new_tokens` 512)이다. 학습 때도 4,096 을 넘는 행을 자르지 않고 통째로 올렸으므로 같은 L4 에서 생성할 수 있을 것으로 보지만, 실측한 값은 아니다
 - 채점만 다시 할 때도 GPU 런타임을 쓴다. 4번 셀의 `import unsloth` 가 GPU 없이는 실패한다.
 
 ### 2.2 Colab Secrets (왼쪽 열쇠 아이콘)
@@ -107,7 +108,10 @@ JSONL 한 줄이 한 문항이다.
 | `eval_dirname` | `"evaluation/dev"` | 실행 폴더 안 결과 폴더 이름. dev · 어댑터 · 생성 설정을 바꿔 새로 평가할 때만 새 이름으로 바꾼다 |
 | `max_eval_rows` | `None` | 앞에서부터 이 행 수만 평가. 처음 시험할 때 `5` 처럼 작게 둔다. 조건 기록에 들어가지 않아 바꿔도 이어서 한다 |
 
-생성 설정(모델 id · `max_total_tokens` 등)은 적지 않는다. 각 실행 폴더의 `run_manifest.json` 에서 읽는다.
+생성 설정(모델 id · `max_total_tokens` 등)은 적지 않는다. 각 실행 폴더의 `run_manifest.json` 에서 읽는다. 길이 설정도 없다. 평가는 실행 폴더의 학습 길이 정책(`dataset_manifest.json` 의 `include_over_limit_samples`)을 그대로 따른다.
+
+- `true`(기본, 기록이 없을 때도): 학습처럼 `max_total_tokens`(4,096)는 소프트 기준이다. 긴 dev 행도 자르거나 건너뛰지 않고 모든 행이 답변 최대 길이(`max_new_tokens` 512)를 온전히 쓴다
+- `false`: 학습이 4,096 을 넘는 행을 뺐으므로 평가도 4,096 을 하드 한도로 쓴다. 출력 예산이 `min_new_tokens`(64)보다 작은 행은 생성하지 않고 `skip_reason` 을 남긴다
 
 ### 채점 모델 바꾸기
 
@@ -126,7 +130,7 @@ JSONL 한 줄이 한 문항이다.
 | 3. 저장소 준비 | clone(이미 있으면 브랜치 확인 뒤 `git pull --ff-only`), `src` 경로 추가, Drive 연결 | - |
 | 4. import | `unsloth` 먼저, 그다음 평가 모듈 | - |
 | 5. 평가 준비 | dev 검사, 실행 폴더 확인(양자화 기록 포함), `final_adapter/` 파일별 sha256 계산(실행 폴더마다 한 번), 평가 대상 표 | 안 씀 |
-| 6. dev 답변 생성 | 생성 조건 확인 · 기록 → 폴더마다 학습 때 양자화(`nf4` → 4bit, `int8` → 8bit)로 기반 모델을 올려 `final_adapter/` 를 불러와 greedy 생성 → `generations.jsonl` | 씀 |
+| 6. dev 답변 생성 | 폴더마다 `final_adapter/` 토크나이저만 올려 dev 전체의 최장 입력을 재고 평가 생성 길이를 정함 → 모든 폴더의 생성 조건 확인 · 기록 → 폴더마다 그 길이와 학습 때 양자화(`nf4` → 4bit, `int8` → 8bit)로 기반 모델을 올려 `final_adapter/` 를 불러와 greedy 생성 → `generations.jsonl` | 씀 |
 | 7. 출력 검사 · 채점 | 기계 검사, 생성 · 채점 조건 확인 · 기록, 채점 모델 호출 → `judgements.jsonl` | 안 씀 |
 | 8. 집계 · 저장 | 생성 · 채점 조건 확인, `summary.json` · `summary.md` · `eval_manifest.json` | 안 씀 |
 
@@ -140,7 +144,7 @@ JSONL 한 줄이 한 문항이다.
 
 | 파일 | 한 줄 설명 |
 |---|---|
-| `summary.md` | 사람이 읽는 보고서. 지표별 합격률 · Q 평균 · 기계 검사 |
+| `summary.md` | 사람이 읽는 보고서. 지표별 합격률 · Q 평균 · 기계 검사 · 학습 기준 길이를 넘는 입력 행 수 |
 | `summary.json` | `summary.md` 와 같은 내용의 JSON. 실험끼리 비교할 때 읽는다 |
 | `eval_manifest.json` | 이 평가를 어떤 입력 · 설정으로 했는지 |
 | `eval_conditions.json` | 결과를 만든 생성 · 채점 조건 기록. 6 · 7 · 8 번이 이어 쓰기 전에 비교한다 |
@@ -152,7 +156,8 @@ JSONL 한 줄이 한 문항이다.
 - 지표 C1~C4: pass · fail · na 수와 합격률. 합격률 = pass / (pass + fail), na 는 분모에서 뺀다. 모두 na 면 `-`
 - Q: 채점에 성공한 문항의 평균과 점수(1~5)별 개수
 - 채점 성공 · 실패(종류별) · 미채점 문항 수
-- 기계 검사: 생성 · 건너뜀 수, 출력 JSON 형식 통과 · 실패, 답변 `status` 분포, 끝 토큰에서 멈춘 수, 생성 토큰 평균 · 최대
+- 기계 검사: 생성 · 건너뜀 수, 출력 JSON 형식 통과 · 실패, 답변 `status` 분포, 끝 토큰에서 멈춘 수, 생성 토큰 평균 · 최대. 건너뜀은 학습 길이 정책이 `false` 일 때만 생기고, 출력 예산(`training_max_total_tokens - 입력 길이`)이 `min_new_tokens`(64)보다 작은 행이다
+- 학습 기준 길이를 넘는 입력: `generations.jsonl` 의 `prompt_length` 가 학습 기준 길이 `training_max_total_tokens` 보다 큰 행 수(`summary.json` 의 `machine_checks.prompt_over_training_length_rows`, 학습 기준 길이는 `machine_checks.training_max_total_tokens`, 정책은 `machine_checks.include_over_limit_samples`). 7 번 기계 검사 출력에도 나온다. 개수만 보여 주고 점수를 따로 나누지 않는다. 정책이 `true` 면 학습처럼 이 행들도 생성 · 채점되고, `false` 면 학습처럼 건너뛴다. `summary.md` 문구에 어느 쪽인지 나온다.
 
 ### `eval_manifest.json`
 
@@ -160,7 +165,7 @@ JSONL 한 줄이 한 문항이다.
 |---|---|
 | `run_dir` · `experiment_id` | 평가한 실행 폴더와 학습 실행 ID |
 | `dev` | dev 경로 · 전체 행 수 · 평가 행 수 · `max_eval_rows` |
-| `conditions` | 8 번이 `eval_conditions.json` 과 비교해 통과한 생성 · 채점 조건. `eval_conditions.json` 과 같은 함수로 만들어 같은 값이다(아래 표) |
+| `conditions` | 8 번이 `eval_conditions.json` 과 비교해 통과한 생성 · 채점 조건. `eval_conditions.json` 과 같은 함수로 만들어 같은 값이다(아래 표). 학습 길이 정책 · 학습 기준 길이 · 평가 생성 길이 · dev 최장 입력 길이도 `conditions.generation.generation_config` 에 있다 |
 | `judge_model_ref` | 채점 모델 `ModelRef` |
 | `code_git_commit` | 평가 코드 커밋 |
 | `created_at` | 저장 시각(UTC) |
@@ -171,14 +176,14 @@ JSONL 한 줄이 한 문항이다.
 |---|---|
 | `generation.dev_file_sha256` · `generation.field_mapping` | dev 파일 해시와 필드 이름 바꾸기 |
 | `generation.final_adapter_file_sha256` | `final_adapter/` 파일 이름별 sha256(5 번에서 실행 폴더마다 한 번 계산) |
-| `generation.generation_config` | 생성에 쓴 설정. `quantization` 은 기반 모델을 올린 양자화(`run_manifest.json` 의 `actual_config.quantization`, `nf4` · `int8`). `defaulted_keys` 는 `run_manifest.json` 에 없어 기본값을 쓴 키. `training_prompt` 는 학습 · 생성에 쓴 `prompt_version` · `system_instruction_sha256` · `clarification_message_sha256`(2.4 에서 학습 기록과 같다고 확인한 값) |
+| `generation.generation_config` | 생성에 쓴 설정. `quantization` 은 기반 모델을 올린 양자화(`run_manifest.json` 의 `actual_config.quantization`, `nf4` · `int8`). `include_over_limit_samples` 는 학습 길이 정책(`dataset_manifest.json`), `training_max_total_tokens` 는 학습 기준 길이(`actual_config.max_total_tokens`). `eval_length` 는 6 번이 정한 값으로 `eval_max_total_tokens`(생성 · 모델 로드에 쓴 길이. 정책이 `true` 면 `max(training_max_total_tokens, dev_longest_prompt_length + max_new_tokens)`, `false` 면 `training_max_total_tokens`)와 `dev_longest_prompt_length`(`max_eval_rows` 와 상관없이 dev 전체에서 잰 최장 입력 토큰 수)다. dev 해시 · `final_adapter/` 해시(토크나이저 포함) · 학습 길이 정책 · 생성 설정이 같으면 같은 값이라 7 · 8 번은 다시 재지 않고 결과 파일이 있을 때 기록 값을 이어 쓴다. 결과 파일이 없으면 7 · 8 번은 `null` 로 남긴다. `defaulted_keys` 는 기록에 없어 `SftRunSettings` 기본값을 쓴 키(`dataset_manifest.json` 에 `include_over_limit_samples` 가 없으면 이 키도 들어간다). `training_prompt` 는 학습 · 생성에 쓴 `prompt_version` · `system_instruction_sha256` · `clarification_message_sha256`(2.4 에서 학습 기록과 같다고 확인한 값) |
 | `judging` | 채점 모델 이름 `judge_model_name` · `judge_transport` · `judge_prompt_version` · 지표 문서 `metrics_document_sha256` · `judge_max_new_tokens` · `judge_temperature`. 7 번 전에는 `null` |
 
 6 번이 처음 쓰기 전에 `generation` 을, 7 번이 채점 전에 `judging` 을 기록한다. 결과 파일이 모두 없거나 비어 있으면 6 · 7 · 8 번이 기록 전체를 지금 값으로 바꾸고, `judgements.jsonl` 만 없거나 비어 있으면 7 · 8 번이 `judging` 을 지금 값으로 바꾼다.
 
 ### `generations.jsonl` (한 줄 = 한 문항)
 
-`record_id`, 답변 원문 `answer_text`, 프롬프트 · 생성 토큰 수, `stopped_by_end_token`, 출력 JSON 검사 결과(`rag_json_valid` · `rag_json_error`), 생성하지 않았으면 `skip_reason`(입력이 길어 출력 예산이 모자람), `generated_at`.
+`record_id`, 답변 원문 `answer_text`, 프롬프트 · 생성 토큰 수, `stopped_by_end_token`, 출력 JSON 검사 결과(`rag_json_valid` · `rag_json_error`), 생성하지 않았으면 `skip_reason`(학습 길이 정책이 `false` 이고 출력 예산이 `min_new_tokens` 보다 작음), `generated_at`. 입력 토큰 수 `prompt_length` 로 학습 기준 길이를 넘는 입력을 센다.
 
 ### `judgements.jsonl` (한 줄 = 한 문항)
 
@@ -198,7 +203,7 @@ JSONL 한 줄이 한 문항이다.
 | 5 | 평가할 수 있는 실행 폴더가 하나도 없음 | `rejected_run_dirs` 의 이유를 보고 경로 · 권한 · 학습 프롬프트 버전 · 양자화 기록(2.4)을 확인한다 |
 | 7 | `judge_model_name` 이 비어 있음 | 설정 셀을 채운다 |
 | 7 | 채점 서버가 설정 문제로 요청을 거절(`JudgeSettingsRejectedError`: 키 인증 실패 401 · 403, 잘못된 모델 이름 · 주소 · 온도 400 · 404) | 모든 행이 같이 실패하므로 그 자리에서 멈추고 남은 요청을 보내지 않는다. 키 · `judge_base_url` · `judge_model_name` · `judge_temperature` 를 고치고 7 번을 다시 실행한다. 이미 쓴 줄은 남는다 |
-| 6 · 7 · 8 | 다른 생성 조건: dev 파일 · `field_mapping` · `final_adapter/` 파일 · 생성 설정(양자화 포함)이 `eval_conditions.json` 기록과 다름 | 메시지의 `기록 <값> / 지금 <값>` 을 본다. 새 조건으로 평가하려면 `eval_dirname` 을 새 이름으로 바꾸거나 기존 결과 폴더를 다른 이름으로 옮긴다. 이어 하려면 설정 · 파일을 기록과 같게 되돌린다 |
+| 6 · 7 · 8 | 다른 생성 조건: dev 파일 · `field_mapping` · `final_adapter/` 파일 · 생성 설정(양자화 · 학습 길이 정책 · 평가 생성 길이 포함)이 `eval_conditions.json` 기록과 다름. 학습 길이 정책을 따르기 전 코드로 만든 결과 폴더는 기록에 `generation_config.max_total_tokens` 가 있고 `include_over_limit_samples` · `training_max_total_tokens` · `eval_length` 가 없어 항상 여기에 걸린다 | 메시지의 `기록 <값> / 지금 <값>` 을 본다. 새 조건으로 평가하려면 `eval_dirname` 을 새 이름으로 바꾸거나 기존 결과 폴더를 다른 이름으로 옮긴다. 이어 하려면 설정 · 파일을 기록과 같게 되돌린다 |
 | 7 · 8 | 다른 채점 조건: `judgements.jsonl` 이 있는데 채점 모델 · transport · `JUDGE_PROMPT_VERSION` · 지표 문서 · `judge_max_new_tokens` · `judge_temperature` 가 기록과 다름 | 생성 결과는 그대로 두고 `judgements.jsonl` 을 메시지의 보관 이름으로 바꾼 뒤 7 번부터 다시 실행한다. 이어 채점하려면 채점 설정을 기록과 같게 되돌린다 |
 | 6 · 7 · 8 | 결과 파일(`generations.jsonl` · `judgements.jsonl`)은 있는데 `eval_conditions.json` 이 없음(이전 버전 코드의 결과) | 어떤 조건의 결과인지 알 수 없다. `eval_dirname` 을 새 이름으로 바꾸거나 기존 결과 폴더를 옮긴 뒤 다시 실행한다 |
 
@@ -213,9 +218,10 @@ JSONL 한 줄이 한 문항이다.
 |---|---|
 | `eval_settings.py` | 설정 셀 값 검사, 채점 설정 만들기 |
 | `dev_input.py` | dev 읽기 · 검사 · sha256 |
-| `experiment_loader.py` | 실행 폴더 확인, `run_manifest.json` 으로 생성 설정 만들기 · 양자화 읽기 |
+| `experiment_loader.py` | 실행 폴더 확인, `run_manifest.json` 으로 생성 설정 만들기 · 양자화와 학습 길이 정책 읽기 |
 | `eval_preparation.py` | 5 번 셀: dev 와 평가 대상 묶기 |
-| `generation_runner.py` | 6 번 셀: 학습 때 양자화로 기반 모델 · 어댑터 로드, 생성 · 이어 쓰기 |
+| `eval_length.py` | dev 최장 입력 재기, 학습 길이 정책으로 평가 생성 길이 정하기 |
+| `generation_runner.py` | 6 번 셀: 어댑터 토크나이저로 평가 생성 길이 정하기, 학습 때 양자화로 기반 모델 · 어댑터 로드, 생성 · 이어 쓰기 |
 | `output_checks.py` | 기계 검사, 채점에 넘길 답변 고르기 |
 | `judge_settings.py` | 채점 모델 연결 |
 | `judge_prompt_text.py` | 채점 프롬프트 문구 전부 |

@@ -6,9 +6,11 @@ from kant4.finetune.evaluate.eval_conditions import (
     build_generation_conditions,
     confirm_generation_conditions,
 )
+from kant4.finetune.evaluate.eval_length import apply_eval_length_to_target
 from kant4.finetune.evaluate.eval_preparation import EvalInputs
 from kant4.finetune.evaluate.eval_settings import EvalRunSettings
 from kant4.finetune.evaluate.experiment_loader import (
+    EvalLengthRecord,
     EvalTarget,
     build_current_training_prompt_record,
     load_eval_target,
@@ -34,6 +36,10 @@ SAMPLE_EVAL_DIRNAME = "evaluation/dev"
 SAMPLE_DEV_FILE_SHA256 = "2" * 64
 SAMPLE_JUDGE_MODEL_NAME = "judge-model"
 SAMPLE_QUANTIZATION = "int8"
+SAMPLE_TRAINING_MAX_TOTAL_TOKENS = 4096
+SAMPLE_EVAL_LENGTH = EvalLengthRecord(
+    eval_max_total_tokens=6537, dev_longest_prompt_length=6025
+)
 FINAL_ADAPTER_FILES = (
     "adapter_model.safetensors",
     "adapter_config.json",
@@ -139,6 +145,7 @@ def build_dataset_manifest_payload() -> dict[str, object]:
         "required_fields": ["context", "question", "answer|reference_answer"],
         "max_total_tokens": 4096,
         **build_current_training_prompt_record(),
+        "include_over_limit_samples": True,
         "created_at": "2026-12-08T00:00:00+00:00",
     }
 
@@ -166,14 +173,24 @@ def create_run_dir(
     return run_dir
 
 
+def rewrite_include_over_limit_samples(run_dir: Path, value: bool | None) -> None:
+    manifest_path = run_dir / DATASET_MANIFEST_FILENAME
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if value is None:
+        del manifest["include_over_limit_samples"]
+    else:
+        manifest["include_over_limit_samples"] = value
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
 def build_eval_target(
-    run_dir: Path, quantization: str = SAMPLE_QUANTIZATION
+    run_dir: Path,
+    quantization: str = SAMPLE_QUANTIZATION,
+    include_over_limit_samples: bool | None = True,
 ) -> EvalTarget:
-    return load_eval_target(
-        create_run_dir(run_dir, quantization=quantization),
-        "dev.jsonl",
-        SAMPLE_EVAL_DIRNAME,
-    )
+    create_run_dir(run_dir, quantization=quantization)
+    rewrite_include_over_limit_samples(run_dir, include_over_limit_samples)
+    return load_eval_target(run_dir, "dev.jsonl", SAMPLE_EVAL_DIRNAME)
 
 
 def build_qa_record(record_id: str) -> QaRecord:
@@ -183,6 +200,21 @@ def build_qa_record(record_id: str) -> QaRecord:
         reference_answer="1조 2,345억원",
         record_id=record_id,
         doc_id="doc-1",
+    )
+
+
+def build_promptable_qa_record(
+    record_id: str, context: str = "연결 매출액은 1조 2,345억원이다."
+) -> QaRecord:
+    return QaRecord(
+        context=context,
+        question="매출액은?",
+        reference_answer="1조 2,345억원",
+        record_id=record_id,
+        doc_id="doc-1",
+        source="가나전자_사업보고서.md",
+        company="가나전자",
+        doc_type="사업보고서",
     )
 
 
@@ -216,7 +248,11 @@ def record_generation_conditions(
     inputs = build_eval_inputs([target], [], dev_file_sha256=dev_file_sha256)
     confirm_generation_conditions(
         target.eval_paths,
-        build_generation_conditions(target, inputs.dev_dataset, {}),
+        build_generation_conditions(
+            apply_eval_length_to_target(target, SAMPLE_EVAL_LENGTH),
+            inputs.dev_dataset,
+            {},
+        ),
     )
 
 
@@ -238,6 +274,7 @@ def build_generation_line(
     answer_text: str | None = None,
     skip_reason: str | None = None,
     stopped_by_end_token: bool = True,
+    prompt_length: int = 100,
 ) -> JsonObject:
     rag_answer = json.dumps(
         {"status": "answered", "answer": f"{record_id} 답변", "source_ids": ["S1"]},
@@ -246,7 +283,7 @@ def build_generation_line(
     text = None if skip_reason is not None else answer_text or rag_answer
     return {
         "record_id": record_id,
-        "prompt_length": 100,
+        "prompt_length": prompt_length,
         "max_new_tokens": 512,
         "skip_reason": skip_reason,
         "generated_token_count": 0 if text is None else 20,
