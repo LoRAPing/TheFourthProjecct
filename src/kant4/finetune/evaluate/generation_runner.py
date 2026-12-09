@@ -27,10 +27,14 @@ from kant4.finetune.train.answer_generation import (
     InferenceModel,
     generate_answer,
     load_adapter_for_inference,
+    load_base_for_inference,
 )
 from kant4.finetune.train.jsonl_source import QaRecord
 from kant4.finetune.train.manifests import format_utc_timestamp
-from kant4.finetune.train.model_setup import release_gpu_memory
+from kant4.finetune.train.model_setup import (
+    load_approved_tokenizer,
+    release_gpu_memory,
+)
 from kant4.finetune.train.qlora_4bit import use_nf4_loading_path
 from kant4.finetune.train.settings import SftRunSettings
 
@@ -58,6 +62,26 @@ def load_adapter_with_training_quantization(
                 return load_adapter_for_inference(settings, adapter_dir)
 
 
+def load_base_with_quantization(
+    settings: SftRunSettings, quantization: EvalQuantization
+) -> InferenceModel:
+    match quantization:
+        case "int8":
+            return load_base_for_inference(settings)
+        case "nf4":
+            with use_nf4_loading_path():
+                return load_base_for_inference(settings)
+
+
+def load_target_inference_model(target: EvalTarget) -> InferenceModel:
+    quantization = target.generation_config["quantization"]
+    if target.final_adapter_dir is None:
+        return load_base_with_quantization(target.generation_settings, quantization)
+    return load_adapter_with_training_quantization(
+        target.generation_settings, target.final_adapter_dir, quantization
+    )
+
+
 def load_adapter_tokenizer(adapter_dir: Path) -> PreTrainedTokenizerBase:
     adapter_tokenizer: PreTrainedTokenizerBase = AutoTokenizer.from_pretrained(
         str(adapter_dir)
@@ -65,11 +89,17 @@ def load_adapter_tokenizer(adapter_dir: Path) -> PreTrainedTokenizerBase:
     return adapter_tokenizer
 
 
+def load_target_tokenizer(target: EvalTarget) -> PreTrainedTokenizerBase:
+    if target.final_adapter_dir is None:
+        return load_approved_tokenizer(target.generation_settings)
+    return load_adapter_tokenizer(target.final_adapter_dir)
+
+
 def measure_eval_length_for_target(
     target: EvalTarget, dev_records: Sequence[QaRecord]
 ) -> EvalTarget:
     eval_length = build_eval_length_record(
-        load_adapter_tokenizer(target.final_adapter_dir),
+        load_target_tokenizer(target),
         dev_records,
         target.generation_config,
     )
@@ -90,11 +120,7 @@ def list_pending_records(
 def generate_pending_answers(
     target: EvalTarget, pending_records: Sequence[QaRecord]
 ) -> list[GenerationResult]:
-    inference_model = load_adapter_with_training_quantization(
-        target.generation_settings,
-        target.final_adapter_dir,
-        target.generation_config["quantization"],
-    )
+    inference_model = load_target_inference_model(target)
     generations: list[GenerationResult] = []
     for record in pending_records:
         generation = generate_answer(

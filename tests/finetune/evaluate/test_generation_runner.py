@@ -8,6 +8,10 @@ import pytest
 import torch
 
 from kant4.finetune.evaluate import eval_storage, generation_runner
+from kant4.finetune.evaluate.base_target import (
+    BaseModelEvalSettings,
+    build_base_eval_target,
+)
 from kant4.finetune.evaluate.eval_conditions import EvalConditionsMismatchError
 from kant4.finetune.evaluate.eval_storage import read_jsonl_records
 from kant4.finetune.evaluate.experiment_loader import (
@@ -348,7 +352,7 @@ def test_run_dev_generation_stops_when_adapter_file_changes(
     target = build_eval_target(tmp_path / "run")
     records = [build_short_record("q1"), build_short_record("q2")]
     run_dev_generation(build_eval_inputs([target], records[:1]))
-    (target.final_adapter_dir / "adapter_model.safetensors").write_text(
+    (target.run_dir / "final_adapter" / "adapter_model.safetensors").write_text(
         "retrained", encoding="utf-8"
     )
     reloaded_target = load_eval_target(target.run_dir, "dev.jsonl", SAMPLE_EVAL_DIRNAME)
@@ -646,3 +650,107 @@ def test_run_dev_generation_stops_on_results_recorded_without_quantization(
     ):
         run_dev_generation(build_eval_inputs([target], records))
     assert fake_stack.generated_record_ids == ["q1"]
+
+
+def build_base_target(
+    base_output_dir: Path, quantization: EvalQuantization
+) -> EvalTarget:
+    settings = BaseModelEvalSettings(
+        dev_path="dev.jsonl",
+        base_quantization=quantization,
+        base_output_dir=str(base_output_dir),
+    )
+    return build_base_eval_target(settings, quantization)
+
+
+class FakeBaseLoadingStack:
+    def __init__(self) -> None:
+        self.tokenizer_settings: list[SftRunSettings] = []
+        self.base_loads: list[tuple[int, object]] = []
+        self.adapter_loads: list[object] = []
+
+    def load_approved_tokenizer(self, settings: SftRunSettings) -> FakeQwenTokenizer:
+        self.tokenizer_settings.append(settings)
+        return FakeQwenTokenizer()
+
+    def load_base(self, settings: SftRunSettings) -> object:
+        self.base_loads.append(
+            (settings.max_total_tokens, read_answer_generation_base_loader())
+        )
+        return SimpleNamespace(model="base-model", tokenizer="base-tokenizer")
+
+    def load_adapter(self, settings: SftRunSettings, adapter_dir: Path) -> object:
+        self.adapter_loads.append(adapter_dir)
+        return SimpleNamespace(model="adapter-model", tokenizer="adapter-tokenizer")
+
+
+@pytest.fixture
+def fake_base_stack(monkeypatch: pytest.MonkeyPatch) -> FakeBaseLoadingStack:
+    stack = FakeBaseLoadingStack()
+    monkeypatch.setattr(
+        generation_runner, "load_approved_tokenizer", stack.load_approved_tokenizer
+    )
+    monkeypatch.setattr(generation_runner, "load_base_for_inference", stack.load_base)
+    monkeypatch.setattr(
+        generation_runner, "load_adapter_for_inference", stack.load_adapter
+    )
+    monkeypatch.setattr(
+        generation_runner, "generate_answer", FakeGenerationStack().generate
+    )
+    monkeypatch.setattr(generation_runner, "release_gpu_memory", lambda: None)
+    return stack
+
+
+@pytest.mark.parametrize(
+    ("quantization", "expected_loader"),
+    [
+        ("int8", model_setup.load_quantized_base_model),
+        ("nf4", qlora_4bit.load_nf4_base_model),
+    ],
+)
+def test_run_dev_generation_loads_base_model_without_adapter_for_base_target(
+    tmp_path: Path,
+    fake_base_stack: FakeBaseLoadingStack,
+    quantization: EvalQuantization,
+    expected_loader: object,
+) -> None:
+    target = build_base_target(tmp_path / "base", quantization)
+    records = [build_short_record("q1"), build_long_record("q2")]
+    expected_eval_length = (
+        measure_fake_prompt_length(records[1]) + SAMPLE_MAX_NEW_TOKENS
+    )
+    reports = run_dev_generation(build_eval_inputs([target], records))
+    lines = read_jsonl_records(target.eval_paths.generations_path)
+    assert fake_base_stack.base_loads == [(expected_eval_length, expected_loader)]
+    assert fake_base_stack.adapter_loads == []
+    assert fake_base_stack.tokenizer_settings == [target.generation_settings]
+    assert [line["record_id"] for line in lines] == ["q1", "q2"]
+    assert reports[0].run_dir == str(tmp_path / "base" / f"base-{quantization}")
+    assert read_answer_generation_base_loader() is model_setup.load_quantized_base_model
+
+
+def test_run_dev_generation_records_base_conditions_without_adapter_hashes(
+    tmp_path: Path, fake_base_stack: FakeBaseLoadingStack
+) -> None:
+    target = build_base_target(tmp_path / "base", "nf4")
+    run_dev_generation(build_eval_inputs([target], [build_short_record("q1")]))
+    recorded = json.loads(target.eval_paths.eval_conditions_path.read_text("utf-8"))
+    generation_config = recorded["generation"]["generation_config"]
+    assert recorded["generation"]["final_adapter_file_sha256"] == {}
+    assert generation_config["evaluated_model"] == "base"
+    assert generation_config["quantization"] == "nf4"
+
+
+def test_run_dev_generation_evaluates_both_base_quantizations_in_order(
+    tmp_path: Path, fake_base_stack: FakeBaseLoadingStack
+) -> None:
+    targets = [
+        build_base_target(tmp_path / "base", quantization)
+        for quantization in ("nf4", "int8")
+    ]
+    run_dev_generation(build_eval_inputs(targets, [build_short_record("q1")]))
+    assert [loader for _, loader in fake_base_stack.base_loads] == [
+        qlora_4bit.load_nf4_base_model,
+        model_setup.load_quantized_base_model,
+    ]
+    assert all(target.eval_paths.generations_path.is_file() for target in targets)

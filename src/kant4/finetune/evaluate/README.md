@@ -5,6 +5,7 @@
 - 노트북: `finetuning_model_evaluation.ipynb` (Colab 진입점. 로직은 이 폴더의 `*.py`)
 - 채점 기준: `data/finetune/evaluate/evaluation_metrics.md` (C1~C4 = pass/fail/na, Q = 1~5점)
 - 결과 위치: `<실행 폴더>/evaluation/dev/`
+- 어댑터 없이 기반 모델(Qwen3-14B)만 평가할 때: `base_model_evaluation.ipynb` (8장)
 
 ## 빠른 시작
 
@@ -221,7 +222,8 @@ JSONL 한 줄이 한 문항이다.
 | `experiment_loader.py` | 실행 폴더 확인, `run_manifest.json` 으로 생성 설정 만들기 · 양자화와 학습 길이 정책 읽기 |
 | `eval_preparation.py` | 5 번 셀: dev 와 평가 대상 묶기 |
 | `eval_length.py` | dev 최장 입력 재기, 학습 길이 정책으로 평가 생성 길이 정하기 |
-| `generation_runner.py` | 6 번 셀: 어댑터 토크나이저로 평가 생성 길이 정하기, 학습 때 양자화로 기반 모델 · 어댑터 로드, 생성 · 이어 쓰기 |
+| `generation_runner.py` | 6 번 셀: 어댑터 토크나이저(기반 모델 평가는 승인 토크나이저)로 평가 생성 길이 정하기, 학습 때 양자화로 기반 모델 · 어댑터 로드(기반 모델 평가는 기반 모델만), 생성 · 이어 쓰기 |
+| `base_target.py` | 기반 모델 평가: 설정 검사(`BASE_QUANTIZATION`), 양자화마다 평가 대상 만들기, 5 번 셀 입력 묶기 |
 | `output_checks.py` | 기계 검사, 채점에 넘길 답변 고르기 |
 | `judge_settings.py` | 채점 모델 연결 |
 | `judge_prompt_text.py` | 채점 프롬프트 문구 전부 |
@@ -232,3 +234,39 @@ JSONL 한 줄이 한 문항이다.
 | `eval_conditions.py` | `eval_conditions.json` 조건 만들기 · 비교 · 기록 |
 | `eval_manifest.py` · `code_version.py` | `eval_manifest.json` 필드, 코드 커밋 읽기 |
 | `eval_storage.py` · `result_saving.py` | 결과 폴더 경로 · JSONL 이어 쓰기 · 파일 저장 |
+
+## 8. 기반 모델 평가 (어댑터 없음)
+
+학습 전 기준선으로, 어댑터 없이 기반 모델(`unsloth/Qwen3-14B`)만으로 같은 dev 셋 답변을 만들고 같은 기계 검사 · 채점을 한다. 어댑터 평가 노트북과 동작 · 결과 형식은 같고, 실행 폴더 대신 양자화를 고른다.
+
+- 노트북: `base_model_evaluation.ipynb` (셀 구성은 어댑터 평가 노트북과 같다: 설정 → 설치 → 저장소 준비 · Drive → import → 준비 → 생성 → 출력 검사 · 채점 → 집계 · 저장)
+- 실행 폴더 · `run_manifest.json` · `dataset_manifest.json` · `final_adapter/` 가 필요 없다.
+
+### 8.1 설정
+
+| 키 | 기본값 | 설명 |
+|---|---|---|
+| `BASE_QUANTIZATION` | `"both"` | `"both"`: nf4(4bit)와 int8(8bit)를 차례로 평가. `"nf4"`: `lora_sft.ipynb`(4bit) 로 학습한 어댑터와 비교할 때. `"int8"`: `lora_sft_8bit.ipynb`(8bit) 로 학습한 어댑터와 비교할 때. 다른 값이면 4 번 셀이 허용값을 보여 주고 멈춘다 |
+| `base_output_dir` | `"/content/drive/MyDrive/TheFourthProjecct/finetune_runs/base"` | 결과를 저장할 폴더. 노트북을 실행한 사람의 Drive 다 |
+| `dev_path` · `field_mapping` · `judge_*` · `eval_dirname` · `max_eval_rows` | 어댑터 평가와 같음 | 3장과 같은 뜻 · 같은 기본값 |
+
+- 생성 설정은 적지 않는다. 학습 노트북 설정 셀과 같은 `SftRunSettings` 기본값(model_id `unsloth/Qwen3-14B`, `max_total_tokens` 4,096, `include_over_limit_samples=true`, `max_new_tokens` 512 등)을 쓴다. 프롬프트는 지금 코드의 학습 프롬프트다.
+- 양자화마다 학습 노트북과 같은 로드 경로로 기반 모델을 올린다(`nf4` → 4bit NF4 · BF16 연산, `int8` → 8bit). 어댑터 결과와 비교할 때는 그 어댑터를 학습한 양자화의 결과를 쓴다.
+
+### 8.2 모델과 결과 위치
+
+- 기반 모델은 Colab 런타임이 HF Hub 에서 내려받는다(비공개 모델이면 2.2 의 `HF_TOKEN`). Drive 에는 평가 결과만 남는다.
+- 결과: 양자화마다 `<base_output_dir>/base-<양자화>/evaluation/dev/` (예: `.../finetune_runs/base/base-nf4/evaluation/dev/` · `.../base/base-int8/evaluation/dev/`). 파일 구성과 뜻은 5장과 같다.
+- `eval_manifest.json` 의 `run_dir` 은 `<base_output_dir>/base-<양자화>`, `experiment_id` 는 `base-Qwen3-14B-<양자화>` 다.
+
+### 8.3 조건 기록의 차이
+
+`eval_conditions.json` · `eval_manifest.json` 의 생성 조건은 어댑터 평가와 같은 형식이고 아래만 다르다.
+
+- `generation.final_adapter_file_sha256`: 어댑터가 없어 빈 객체 `{}`
+- `generation.generation_config.evaluated_model`: `"base"`. 기반 모델 평가 결과에만 있는 키다. 어댑터 평가 결과에는 이 키가 없어 기존 결과 폴더의 조건 비교는 그대로다
+- `generation.generation_config.defaulted_keys`: 읽을 기록이 없어 모든 값이 `SftRunSettings` 기본값이므로 빈 목록
+- `generation.generation_config.training_prompt`: 학습 기록이 아니라 지금 코드의 학습 프롬프트 값
+- 평가 생성 길이(`eval_length`)는 `final_adapter/` 토크나이저 대신 승인 토크나이저(`tokenizer_id` 가 없으면 `model_id` 의 토크나이저)로 잰다
+
+이어 쓰기 · 조건이 달라 멈추는 경우 · 채점만 다시 하는 방법은 4장 · 6장과 같다.

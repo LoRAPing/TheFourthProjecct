@@ -2,7 +2,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from kant4.finetune.evaluate.eval_storage import (
     FINAL_ADAPTER_DIRNAME,
@@ -77,13 +77,14 @@ class GenerationConfigRecord(TypedDict):
     quantization: EvalQuantization
     defaulted_keys: list[str]
     training_prompt: TrainingPromptRecord
+    evaluated_model: NotRequired[Literal["base"]]
 
 
 @dataclass(frozen=True)
 class EvalTarget:
     run_dir: Path
     experiment_id: str
-    final_adapter_dir: Path
+    final_adapter_dir: Path | None
     final_adapter_file_sha256: dict[str, str]
     generation_settings: SftRunSettings
     generation_config: GenerationConfigRecord

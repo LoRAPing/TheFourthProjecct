@@ -17,10 +17,9 @@ PARENT_DIRECTORY_PART = ".."
 
 
 @dataclass(frozen=True, kw_only=True)
-class EvalRunSettings:
+class DevEvalCommonSettings:
     dev_path: str
     field_mapping: Mapping[str, str] = field(default_factory=dict[str, str])
-    run_dirs: tuple[str, ...]
     judge_transport: str = TransportKind.OPENAI.value
     judge_base_url: str | None = None
     judge_model_name: str = ""
@@ -33,8 +32,6 @@ class EvalRunSettings:
     max_eval_rows: int | None = None
 
     def __post_init__(self) -> None:
-        if not self.run_dirs:
-            raise ValueError("run_dirs 에 평가할 실행 폴더를 하나 이상 적는다")
         if self.max_eval_rows is not None and self.max_eval_rows < 1:
             raise ValueError(
                 f"max_eval_rows 는 None 또는 1 이상이어야 한다: {self.max_eval_rows}"
@@ -59,8 +56,18 @@ class EvalRunSettings:
             )
 
 
+@dataclass(frozen=True, kw_only=True)
+class EvalRunSettings(DevEvalCommonSettings):
+    run_dirs: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not self.run_dirs:
+            raise ValueError("run_dirs 에 평가할 실행 폴더를 하나 이상 적는다")
+        super().__post_init__()
+
+
 def build_judge_run_settings(
-    settings: EvalRunSettings, api_key: SecretStr | None
+    settings: DevEvalCommonSettings, api_key: SecretStr | None
 ) -> JudgeRunSettings:
     if not settings.judge_model_name.strip():
         raise ValueError(
