@@ -1,0 +1,200 @@
+[build-system]
+requires = ["uv_build>=0.12.1,<0.13"]
+build-backend = "uv_build"
+
+[project]
+name = "kant4"
+version = "0.1.0"
+description = "KANT 4번째 팀프로젝트: Qwen3-14B SFT 와 FastAPI + LangChain RAG 서비스"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "langfuse>=5.2",
+    "psycopg[binary,pool]>=3.3.9",
+    "pydantic>=2.11",
+    "qdrant-client>=1.20.0",
+    "redis>=8.2.0",
+    "tokenizers>=0.22.2,<0.24",
+    "uvicorn>=0.34",
+]
+
+[dependency-groups]
+dev = [
+    "fakeredis>=2.41.0",
+    "httpx>=0.28,<0.29",
+    "mypy>=1.15",
+    "pyright>=1.1.400",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.26",
+    "ruff>=0.11",
+]
+finetune-cpu = [
+    "torch",
+    "transformers==5.17.0",
+    "trl==1.15.0",
+    "peft==0.22.0",
+    "datasets>=4.7,<5",
+    "accelerate",
+]
+finetune-eval = [
+    "openai>=1.0",
+    "ragas>=0.4",
+]
+
+rerank-local = [
+    "torch",
+    "transformers==5.17.0",
+]
+
+[tool.uv.build-backend]
+module-name = "kant4"
+module-root = "src"
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "N",
+    "UP",
+    "B",
+    "ANN",
+    "BLE",
+    "S",
+    "T20",
+    "C90",
+    "PLR",
+    "RUF",
+    "TID",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+"src/kant4/finetune/evaluate/rag/evaluator.py" = ["BLE001"]
+"src/kant4/finetune/evaluate/rag/judge_prompt.py" = ["E501"]
+"src/kant4/finetune/evaluate/rag/answer_collection.py" = ["BLE001"]
+"src/kant4/finetune/evaluate/rag/ragas_metrics.py" = ["BLE001"]
+"tests/finetune/evaluate/rag/builders.py" = ["PLR0913"]
+"src/kant4/finetune/train/settings.py" = ["S105"]
+"src/kant4/finetune/train/hub_publishing.py" = ["S105"]
+"src/kant4/finetune/train/chat_tokenization.py" = ["S311"]
+"src/kant4/finetune/train/session_check.py" = ["S603"]
+"src/kant4/finetune/train/optimizer_comparison.py" = ["BLE001"]
+"src/kant4/finetune/evaluate/judge_prompt_text.py" = ["E501"]
+"src/kant4/finetune/evaluate/code_version.py" = ["S603"]
+"src/kant4/finetune/evaluate/eval_settings.py" = ["S105"]
+"src/kant4/finetune/evaluate/output_checks.py" = ["S105"]
+"src/kant4/finetune/evaluate/finetuning_model_evaluation.ipynb" = ["F401", "S603", "S607"]
+"src/kant4/finetune/evaluate/base_model_evaluation.ipynb" = ["F401", "S603", "S607"]
+"src/kant4/finetune/train/lora_sft.ipynb" = ["F401", "S105", "S603", "S607"]
+"src/kant4/finetune/train/lora_sft_8bit.ipynb" = ["F401", "S105", "S603", "S607"]
+"tests/finetune/**" = ["S105", "S106", "PLR2004"]
+"tests/finetune/train/test_lora_sft_notebook.py" = ["S102"]
+"tests/finetune/train/test_lora_sft_4bit_notebook.py" = ["S102"]
+"tests/finetune/evaluate/test_finetuning_model_evaluation_notebook.py" = ["S102"]
+"tests/finetune/evaluate/test_base_model_evaluation_notebook.py" = ["S102"]
+
+[tool.mypy]
+strict = true
+disallow_any_explicit = true
+files = ["src", "tests"]
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["datasets", "datasets.*", "google.colab", "psutil", "unsloth", "wandb"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["tests.finetune.train.stack_builders"]
+disallow_untyped_calls = false
+
+[[tool.mypy.overrides]]
+module = ["torch", "torch.*", "transformers", "transformers.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "tokenizers"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["openai", "openai.*", "ragas", "ragas.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "kant4.finetune.evaluate.rag.ragas_metrics"
+disallow_subclassing_any = false
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.pyright]
+typeCheckingMode = "strict"
+include = ["src", "tests"]
+pythonVersion = "3.12"
+
+[[tool.pyright.executionEnvironments]]
+root = "src/kant4/rag/cache"
+reportUnknownMemberType = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "src/kant4/rag/session"
+reportUnknownMemberType = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "src/kant4/finetune/evaluate/rag"
+reportMissingImports = "none"
+reportMissingTypeStubs = "none"
+reportUnknownArgumentType = "none"
+reportUnknownMemberType = "none"
+reportUnknownVariableType = "none"
+reportUnknownParameterType = "none"
+reportUntypedBaseClass = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "src/kant4/finetune"
+reportMissingImports = "none"
+reportMissingTypeStubs = "none"
+reportUnknownArgumentType = "none"
+reportUnknownMemberType = "none"
+reportUnknownVariableType = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "tests/finetune/evaluate/rag"
+extraPaths = ["src", "."]
+reportMissingImports = "none"
+reportUnknownArgumentType = "none"
+reportUnknownMemberType = "none"
+reportUnknownVariableType = "none"
+reportUnknownParameterType = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "tests/finetune"
+extraPaths = ["src", "."]
+reportUnknownArgumentType = "none"
+reportUnknownMemberType = "none"
+reportUnknownVariableType = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "src/kant4/model_client/token_counting"
+reportUnknownMemberType = "none"
+reportUnknownVariableType = "none"
+reportUnknownArgumentType = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "src/kant4/model_client/transports"
+reportMissingImports = "none"
+reportUnknownMemberType = "none"
+reportUnknownVariableType = "none"
+reportUnknownArgumentType = "none"
+
+[[tool.pyright.executionEnvironments]]
+root = "."
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["src"]
+testpaths = ["tests"]

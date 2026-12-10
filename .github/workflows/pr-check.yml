@@ -1,0 +1,83 @@
+name: PR size guidance
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  size:
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    concurrency:
+      group: pr-size-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Count changed lines and update the size comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_SIZE_WARNING_LINES: '500'
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const { readFileSync } = require('node:fs');
+
+          const limit = Number(process.env.PR_SIZE_WARNING_LINES);
+          const marker = '<!-- pr-size-guidance -->';
+          const { number } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const repository = `repos/${process.env.GITHUB_REPOSITORY}`;
+          const pull = `${repository}/pulls/${number}`;
+          const issueComments = `${repository}/issues/${number}/comments`;
+          const api = (...args) => JSON.parse(execFileSync('gh', ['api', ...args],
+            { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
+          const pages = (endpoint) => api('--paginate', '--slurp', `${endpoint}?per_page=100`).flat();
+          const write = (method, endpoint, body) => execFileSync('gh',
+            ['api', '--method', method, '--silent', endpoint, '--input', '-'],
+            { input: JSON.stringify({ body }), stdio: ['pipe', 'ignore', 'inherit'] });
+
+          const excluded = path => path === 'contracts/openapi.json'
+            || path.startsWith('src/kant4/demo/src/api/generated/')
+            || ['uv.lock', 'package-lock.json'].includes(path.split('/').at(-1));
+
+          const pr = api(pull);
+          if (pr.state === 'closed') process.exit(0);
+
+          const stats = execFileSync('gh', ['api', '--paginate', `${pull}/files?per_page=100`,
+            '--jq', '.[] | {filename, previous_filename, additions, deletions}'],
+            { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).trim();
+          const files = stats ? stats.split('\n').map(line => JSON.parse(line)) : [];
+          let additions = 0;
+          let deletions = 0;
+          for (const file of files) {
+            if (excluded(file.filename) && excluded(file.previous_filename ?? file.filename)) continue;
+            additions += file.additions;
+            deletions += file.deletions;
+          }
+          const latest = api(pull);
+          if (latest.state === 'closed' || latest.head.sha !== pr.head.sha || latest.base.sha !== pr.base.sha) {
+            console.log('PR changed while reading the diff.');
+            process.exit(0);
+          }
+
+          const partial = files.length < latest.changed_files;
+          const total = additions + deletions;
+          const count = `${total}줄 (+${additions}, -${deletions})`;
+          console.log(`PR 변경량 ${count} / 경고 기준 ${limit}줄`);
+          if (partial) console.log('::warning::GitHub API에서 모든 변경 파일을 읽지 못했습니다. 집계는 부분 결과입니다.');
+
+          const comment = pages(issueComments).find(item =>
+            item.user?.type === 'Bot' && item.user.login === 'github-actions[bot]' && item.body?.startsWith(marker));
+          const commentPath = comment && `${repository}/issues/comments/${comment.id}`;
+          if (total > limit) {
+            console.log(`::warning::PR 변경량 ${count}이(가) 팀 기준 ${limit}줄을 넘습니다.`);
+            const coverage = partial ? ' (GitHub API에서 제공한 파일 기준 최소 집계)' : '';
+            const body = `${marker}\n### PR 크기 안내\n\n변경량 ${count}${coverage}이(가) 팀의 ${limit}줄 권장 기준을 넘었습니다. 독립적으로 검토하고 테스트할 수 있는 단위로 나눌 수 있는지 확인해 주세요. 초기 프로젝트 구성이나 한 번에 검토해야 하는 변경은 PR에 이유와 검토 순서를 적어 주세요. 이 안내는 병합을 제한하지 않습니다.`;
+            if (!comment) write('POST', issueComments, body);
+            else if (comment.body !== body) write('PATCH', commentPath, body);
+          } else if (comment && !partial) {
+            execFileSync('gh', ['api', '--method', 'DELETE', '--silent', commentPath], { stdio: 'inherit' });
+          }
+          NODE

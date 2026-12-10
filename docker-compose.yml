@@ -1,0 +1,135 @@
+# 인프라(qdrant · postgres)와 백엔드(api · cli)를 구동한다. 모든 서비스가 같은 네트워크에서 서비스 이름으로 서로를 찾는다.
+# redis 는 기본으로 뜨지 않는다. 쓰려면 선택 프로필 cache 로 띄우고, api 에 CACHE_ENABLED · SESSION_CACHE_ENABLED 와 REDIS_URL 을 준다.
+#   docker compose up -d --build                                   # 전체 구동 (.env 에 POSTGRES_PASSWORD 필요)
+#   docker compose --profile tools run --rm cli index --rebuild    # 색인. 끝나면 docker compose restart api
+#   docker compose --profile cache up -d redis                     # (선택) Redis. 기본 흐름에서는 쓰지 않는다
+#   docker compose down                                            # 중지 (볼륨 유지). down -v 는 색인 · 데이터 볼륨까지 삭제
+# POSTGRES_PASSWORD 는 api 의 DATABASE_URL 에 그대로 들어가므로 URL 에 안전한 값(영문 · 숫자 · - _ . ~)이어야 한다.
+# api 는 재순위를 컨테이너 안에서 CPU 로 실행한다(RERANK_TRANSPORT=local). 모델은 이미지에 없고 호스트 HF 캐시(HF_CACHE_DIR, 기본 ~/.cache/huggingface)를
+# 읽기 전용으로 마운트해 쓴다. 호스트에서 BAAI/bge-reranker-v2-m3 를 미리 내려받아 둔다. 컨테이너는 HF_HUB_OFFLINE=1 이라 내려받지 않는다.
+# 답변 캐시를 켜면 적중 시 모델을 부르지 않아 평가의 시간 · 토큰 지표가 왜곡된다. 평가에서는 꺼 둔다(기본 꺼짐).
+
+name: kant4
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.3
+    ports:
+      - "127.0.0.1:${QDRANT_HTTP_PORT:-6333}:6333"
+      - "127.0.0.1:${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\r\n\r\n' >&3 && head -n 1 <&3 | grep -q ' 200 '
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  redis:
+    profiles: ["cache"]
+    image: redis:7.4.12-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16.16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kant4}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 가 없다. .env.example 을 .env 로 복사해 POSTGRES_PASSWORD 를 채우거나 셸 환경변수로 준다. down · run 에도 필요하다}
+      POSTGRES_DB: ${POSTGRES_DB:-kant4}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kant4-app:local
+    command: ["uvicorn", "kant4.app.api:create_api_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      INDEX_DIR: /index
+      INDEX_NAME: ${INDEX_NAME:-default}
+      INDEX_STORE: ${INDEX_STORE:-qdrant}
+      QDRANT_URL: http://qdrant:6333
+      INDEX_WAIT_SECONDS: ${INDEX_WAIT_SECONDS:-30}
+      SESSION_STORE: ${SESSION_STORE:-postgres}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-kant4}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kant4}
+      CACHE_ENABLED: ${CACHE_ENABLED:-false}
+      SESSION_CACHE_ENABLED: ${SESSION_CACHE_ENABLED:-false}
+      RERANK_TRANSPORT: ${RERANK_TRANSPORT:-local}
+      RERANK_MODEL_NAME: ${RERANK_MODEL_NAME:-BAAI/bge-reranker-v2-m3}
+      HF_HOME: /hf-cache
+      HF_HUB_OFFLINE: "1"
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - index_data:/index
+      - ./data:/data:ro
+      - ${HF_CACHE_DIR:-~/.cache/huggingface}:/hf-cache:ro
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+
+  cli:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kant4-app:local
+    entrypoint: ["python", "-m", "kant4.app.cli"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      INDEX_DIR: /index
+      INDEX_NAME: ${INDEX_NAME:-default}
+      INDEX_STORE: ${INDEX_STORE:-qdrant}
+      QDRANT_URL: http://qdrant:6333
+      DOCUMENTS_DIR: /data/raw
+    volumes:
+      - index_data:/index
+      - ./data:/data:ro
+    depends_on:
+      qdrant:
+        condition: service_healthy
+
+volumes:
+  qdrant_data:
+  redis_data:
+  postgres_data:
+  index_data:

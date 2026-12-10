@@ -1,0 +1,34 @@
+# Logs (src/kant4/demo/logs/ 폴더만 저장소에 둔다. 없으면 Linux 에서 Docker 가 root 소유로 만들어 log-server 가 쓸 수 없다)
+**/logs/*
+!/logs/.gitkeep
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+.env
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Claude Code 로컬 설정
+.claude/
+
+# 저장소 루트 .gitignore 의 lib/ · build/ · dist/ 가 src/lib 같은 소스 폴더를 가리지 않게 다시 포함한다
+!/src/lib/
+!/src/lib/**
+
